@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Edit3, Lock, Plus, RefreshCw, Trash2, Unlock, UserX } from 'lucide-react';
+import { Edit3, Lock, Plus, RefreshCw, Trash2, Unlock, UserX, X } from 'lucide-react';
 import { api, PppProfile, PppSecret, RouterItem, SyncReport } from '../lib/api';
+import { MapPicker } from '../components/MapPicker';
 
 type PppTab = 'secrets' | 'profiles' | 'active';
 type ActivePppRow = Record<string, string>;
@@ -154,68 +155,152 @@ export const PppPage: React.FC = () => {
       )}
 
       {showAdd && tab === 'secrets' && (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const payload = {
-              name: secretForm.name,
-              password: secretForm.password,
-              service: secretForm.service,
-              profile: secretForm.profile,
-              remote_address: secretForm.remote_address,
-              comment: secretForm.comment,
-              nama_pengguna: secretForm.nama_pengguna.trim() || null,
-              alamat: secretForm.alamat.trim() || null,
-              no_hp: secretForm.no_hp.trim() || null,
-              lat: secretForm.lat.trim() === '' ? null : Number(secretForm.lat),
-              lang: secretForm.lang.trim() === '' ? null : Number(secretForm.lang),
-            };
-            if (editingSecretId) {
-              await api(`/api/routers/${rid}/ppp/secrets/${encodeURIComponent(editingSecretId)}`, { method: 'PUT', body: JSON.stringify(payload) });
-            } else {
-              await api(`/api/routers/${rid}/ppp/secrets`, { method: 'POST', body: JSON.stringify(payload) });
-            }
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => {
             setShowAdd(false);
             setEditingSecretId(null);
-            await load();
           }}
-          className="bg-slate-900 border border-slate-800 rounded-xl p-4 grid grid-cols-2 md:grid-cols-3 gap-3 text-sm"
         >
-          <input required placeholder="Name (username PPP)" value={secretForm.name} onChange={(e) => setSecretForm({ ...secretForm, name: e.target.value })} className="px-3 py-2 rounded bg-slate-950 border border-slate-700" />
-          <input required placeholder="Password" value={secretForm.password} onChange={(e) => setSecretForm({ ...secretForm, password: e.target.value })} className="px-3 py-2 rounded bg-slate-950 border border-slate-700" />
-          <select value={secretForm.service} onChange={(e) => setSecretForm({ ...secretForm, service: e.target.value })} className="px-3 py-2 rounded bg-slate-950 border border-slate-700">
-            <option value="pppoe">pppoe</option>
-            <option value="any">any</option>
-            <option value="l2tp">l2tp</option>
-            <option value="pptp">pptp</option>
-          </select>
-          <div>
-            <input
-              list="ppp-profiles-list"
-              placeholder="Profile"
-              value={secretForm.profile}
-              onChange={(e) => setSecretForm({ ...secretForm, profile: e.target.value })}
-              className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700"
-            />
-            <datalist id="ppp-profiles-list">
-              <option value="default" />
-              {profiles.map((p) => <option key={p.id} value={p.name} />)}
-            </datalist>
-          </div>
-          <input placeholder="Remote Address (opsional)" value={secretForm.remote_address} onChange={(e) => setSecretForm({ ...secretForm, remote_address: e.target.value })} className="px-3 py-2 rounded bg-slate-950 border border-slate-700" />
-          <input placeholder="Comment" value={secretForm.comment} onChange={(e) => setSecretForm({ ...secretForm, comment: e.target.value })} className="px-3 py-2 rounded bg-slate-950 border border-slate-700" />
-          <input placeholder="Nama Pengguna (opsional, lokal DB)" value={secretForm.nama_pengguna} onChange={(e) => setSecretForm({ ...secretForm, nama_pengguna: e.target.value })} className="px-3 py-2 rounded bg-slate-950 border border-slate-700" />
-          <input placeholder="No. HP (opsional, lokal DB)" value={secretForm.no_hp} onChange={(e) => setSecretForm({ ...secretForm, no_hp: e.target.value })} className="px-3 py-2 rounded bg-slate-950 border border-slate-700" />
-          <input placeholder="Alamat (opsional, lokal DB)" value={secretForm.alamat} onChange={(e) => setSecretForm({ ...secretForm, alamat: e.target.value })} className="px-3 py-2 rounded bg-slate-950 border border-slate-700" />
-          <input type="number" step="any" placeholder="Latitude / lat (opsional)" value={secretForm.lat} onChange={(e) => setSecretForm({ ...secretForm, lat: e.target.value })} className="px-3 py-2 rounded bg-slate-950 border border-slate-700" />
-          <input type="number" step="any" placeholder="Longitude / lang (opsional)" value={secretForm.lang} onChange={(e) => setSecretForm({ ...secretForm, lang: e.target.value })} className="px-3 py-2 rounded bg-slate-950 border border-slate-700" />
-          <div className="col-span-full flex justify-end gap-2">
-            <button type="button" onClick={() => { setShowAdd(false); setEditingSecretId(null); }} className="px-4 py-2 rounded bg-slate-800 cursor-pointer">Batal</button>
-            <button type="submit" className="px-4 py-2 rounded bg-sky-600 font-semibold cursor-pointer">
-              {editingSecretId ? 'Update Secret' : 'Simpan Secret'}
-            </button>
-          </div>
-        </form>
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setStatusMsg(null);
+              try {
+                const payload = {
+                  name: secretForm.name,
+                  password: secretForm.password,
+                  service: secretForm.service,
+                  profile: secretForm.profile,
+                  remote_address: secretForm.remote_address,
+                  comment: secretForm.comment,
+                  nama_pengguna: secretForm.nama_pengguna.trim() || null,
+                  alamat: secretForm.alamat.trim() || null,
+                  no_hp: secretForm.no_hp.trim() || null,
+                  lat: secretForm.lat.trim() === '' ? null : Number(secretForm.lat),
+                  lang: secretForm.lang.trim() === '' ? null : Number(secretForm.lang),
+                };
+                if (editingSecretId) {
+                  await api(`/api/routers/${rid}/ppp/secrets/${encodeURIComponent(editingSecretId)}`, { method: 'PUT', body: JSON.stringify(payload) });
+                } else {
+                  await api(`/api/routers/${rid}/ppp/secrets`, { method: 'POST', body: JSON.stringify(payload) });
+                }
+                setShowAdd(false);
+                setEditingSecretId(null);
+                await load();
+              } catch (err: unknown) {
+                setStatusMsg(err instanceof Error ? err.message : 'Gagal menyimpan secret PPP');
+              }
+            }}
+            className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-4xl shadow-2xl overflow-hidden text-sm"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
+              <div>
+                <h2 className="text-lg font-bold">
+                  {editingSecretId ? 'Edit Pengguna PPP' : 'Tambah Pengguna PPP Baru'}
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Data PPP dikirim ke MikroTik; data pelanggan &amp; titik peta hanya disimpan di database lokal.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAdd(false);
+                  setEditingSecretId(null);
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Username PPP *</label>
+                  <input required placeholder="Name (username PPP)" value={secretForm.name} onChange={(e) => setSecretForm({ ...secretForm, name: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700" />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Password *</label>
+                  <input required placeholder="Password" value={secretForm.password} onChange={(e) => setSecretForm({ ...secretForm, password: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700" />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Service</label>
+                  <select value={secretForm.service} onChange={(e) => setSecretForm({ ...secretForm, service: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700">
+                    <option value="pppoe">pppoe</option>
+                    <option value="any">any</option>
+                    <option value="l2tp">l2tp</option>
+                    <option value="pptp">pptp</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Profile</label>
+                  <input
+                    list="ppp-profiles-list"
+                    placeholder="Profile"
+                    value={secretForm.profile}
+                    onChange={(e) => setSecretForm({ ...secretForm, profile: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                  <datalist id="ppp-profiles-list">
+                    <option value="default" />
+                    {profiles.map((p) => <option key={p.id} value={p.name} />)}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Remote Address</label>
+                  <input placeholder="Opsional" value={secretForm.remote_address} onChange={(e) => setSecretForm({ ...secretForm, remote_address: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700" />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Comment</label>
+                  <input placeholder="Opsional" value={secretForm.comment} onChange={(e) => setSecretForm({ ...secretForm, comment: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700" />
+                </div>
+
+                <div className="sm:col-span-2 border-t border-slate-800 pt-3 mt-1">
+                  <span className="text-xs font-semibold text-slate-300">Data Pelanggan (Database Lokal)</span>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Nama Pengguna</label>
+                  <input placeholder="Nama lengkap pelanggan" value={secretForm.nama_pengguna} onChange={(e) => setSecretForm({ ...secretForm, nama_pengguna: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700" />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">No. HP</label>
+                  <input placeholder="08xxxxxxxxxx" value={secretForm.no_hp} onChange={(e) => setSecretForm({ ...secretForm, no_hp: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700" />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs text-slate-400 mb-1">Alamat</label>
+                  <input placeholder="Alamat pemasangan" value={secretForm.alamat} onChange={(e) => setSecretForm({ ...secretForm, alamat: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700" />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Latitude (lat)</label>
+                  <input type="number" step="any" placeholder="Pilih di peta / ketik" value={secretForm.lat} onChange={(e) => setSecretForm({ ...secretForm, lat: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Longitude (lang)</label>
+                  <input type="number" step="any" placeholder="Pilih di peta / ketik" value={secretForm.lang} onChange={(e) => setSecretForm({ ...secretForm, lang: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-xs" />
+                </div>
+              </div>
+
+              <div className="lg:col-span-5 bg-slate-950/60 border border-slate-800 rounded-xl p-3 flex flex-col">
+                <MapPicker
+                  lat={secretForm.lat}
+                  lang={secretForm.lang}
+                  onChange={(newLat, newLang) => setSecretForm((f) => ({ ...f, lat: newLat, lang: newLang }))}
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-800 flex justify-end gap-2 bg-slate-950/40">
+              <button type="button" onClick={() => { setShowAdd(false); setEditingSecretId(null); }} className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 cursor-pointer">Batal</button>
+              <button type="submit" className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
+                {editingSecretId ? 'Update Secret' : 'Simpan Secret'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {showAdd && tab === 'profiles' && (
