@@ -1,0 +1,58 @@
+import React from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { Layout } from './components/Layout';
+import { getToken } from './lib/api';
+import { DashboardPage } from './pages/DashboardPage';
+import { HotspotActivePage } from './pages/HotspotActivePage';
+import { HotspotProfilesPage } from './pages/HotspotProfilesPage';
+import { HotspotUsersPage } from './pages/HotspotUsersPage';
+import { LoginPage } from './pages/LoginPage';
+import { NetworkToolsPage } from './pages/NetworkToolsPage';
+import { PppPage } from './pages/PppPage';
+import { PublicStatusPage } from './pages/PublicStatusPage';
+import { QuickPrintPage } from './pages/QuickPrintPage';
+import { ReportsPage } from './pages/ReportsPage';
+import { SessionsPage } from './pages/SessionsPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { VoucherBatchesPage } from './pages/VoucherBatchesPage';
+
+const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  if (!getToken()) {
+    return <Navigate to="/login" replace />;
+  }
+  return <>{children}</>;
+};
+
+export function App() {
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/status-check" element={<PublicStatusPage />} />
+        <Route
+          path="/"
+          element={
+            <RequireAuth>
+              <Layout />
+            </RequireAuth>
+          }
+        >
+          <Route index element={<Navigate to="/sessions" replace />} />
+          <Route path="sessions" element={<SessionsPage />} />
+          <Route path="settings" element={<SettingsPage />} />
+          <Route path="r/:routerId/dashboard" element={<DashboardPage />} />
+          <Route path="r/:routerId/users" element={<HotspotUsersPage />} />
+          <Route path="r/:routerId/profiles" element={<HotspotProfilesPage />} />
+          <Route path="r/:routerId/quick-print" element={<QuickPrintPage />} />
+          <Route path="r/:routerId/vouchers" element={<VoucherBatchesPage />} />
+          <Route path="r/:routerId/active" element={<HotspotActivePage />} />
+          <Route path="r/:routerId/ppp" element={<PppPage />} />
+          <Route path="r/:routerId/network" element={<NetworkToolsPage />} />
+          <Route path="r/:routerId/reports" element={<ReportsPage />} />
+        </Route>
+      </Routes>
+    </BrowserRouter>
+  );
+}
+
+export default App;

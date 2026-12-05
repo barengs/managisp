@@ -1,0 +1,174 @@
+export interface RouterItem {
+  id: number;
+  session_name: string;
+  host: string;
+  port: number;
+  use_ssl: boolean;
+  api_user: string;
+  hotspot_name: string;
+  dns_name: string;
+  currency: string;
+  auto_reload_sec: number;
+  traffic_iface: number;
+  idle_timeout_min: number;
+  live_report: boolean;
+  info_landing: string;
+  logo_filename: string | null;
+}
+
+export interface HotspotProfile {
+  id: string;
+  name: string;
+  address_pool: string;
+  shared_users: string;
+  rate_limit: string;
+  parent_queue: string;
+  expmode: string;
+  validity: string;
+  price: number;
+  selling_price: number;
+  lock_user: string;
+  monitor_active: boolean;
+}
+
+export interface HotspotUser {
+  id: string;
+  server: string;
+  name: string;
+  password: string;
+  profile: string;
+  mac_address: string;
+  uptime: string;
+  bytes_in: string;
+  bytes_out: string;
+  limit_uptime: string;
+  limit_bytes_total: number;
+  limit_bytes_fmt: string;
+  comment: string;
+  disabled: boolean;
+}
+
+export interface QuickPrintPreset {
+  id: number;
+  router_id: number;
+  package_name: string;
+  server_name: string;
+  user_mode: string;
+  user_length: number;
+  prefix: string;
+  char_set: string;
+  profile_name: string;
+  time_limit: string;
+  data_limit_bytes: number;
+  comment: string;
+  validity: string;
+  price: number;
+  selling_price: number;
+  lock_user: boolean;
+}
+
+export interface VoucherBatch {
+  id: number;
+  router_id: number;
+  batch_code: string;
+  user_mode: string;
+  qty: number;
+  profile_name: string;
+  server_name: string;
+  validity: string;
+  price: number;
+  selling_price: number;
+  time_limit: string;
+  data_limit_bytes: number;
+  lock_user: boolean;
+  comment: string;
+  created_at: string;
+}
+
+export interface VoucherTemplate {
+  id: number;
+  slug: string;
+  name: string;
+  html_body: string;
+  css_body: string;
+  is_default: boolean;
+}
+
+export interface SalesRecord {
+  id: number;
+  router_id: number;
+  sale_date: string;
+  sale_time: string;
+  month_key: string;
+  username: string;
+  price: number;
+  ip_address: string;
+  mac_address: string;
+  validity: string;
+  profile_name: string;
+  comment: string;
+}
+
+export function getToken(): string | null {
+  return localStorage.getItem('managisp_token');
+}
+
+export function setToken(token: string) {
+  localStorage.setItem('managisp_token', token);
+}
+
+export function clearToken() {
+  localStorage.removeItem('managisp_token');
+}
+
+export async function api<T = unknown>(path: string, init?: RequestInit): Promise<T> {
+  const token = getToken();
+  const headers: Record<string, string> = {
+    ...(init?.headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  if (!(init?.body instanceof FormData) && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const res = await fetch(path, { ...init, headers });
+  if (res.status === 401 && !path.includes('/api/auth/login')) {
+    clearToken();
+    window.location.href = '/login';
+    throw new Error('Unauthorized');
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    let msg = text;
+    try {
+      const parsed = JSON.parse(text);
+      msg = parsed.description || parsed.error || parsed.message || text;
+    } catch {
+      // keep raw text
+    }
+    throw new Error(msg || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export function formatCurrency(val: number, currency = 'Rp'): string {
+  const isIndo = ['rp', 'rp.', 'idr', 'idr.'].includes(currency.toLowerCase());
+  if (isIndo) {
+    return `${currency} ${Math.round(val).toLocaleString('id-ID')}`;
+  }
+  return `${currency} ${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+export function formatBps(bps: number): string {
+  const units = ['bps', 'kbps', 'Mbps', 'Gbps', 'Tbps'];
+  if (bps <= 0) return '0 bps';
+  let i = 0;
+  let val = bps;
+  while (val >= 1000 && i < units.length - 1) {
+    val /= 1000;
+    i++;
+  }
+  return `${val.toFixed(2)} ${units[i]}`;
+}
