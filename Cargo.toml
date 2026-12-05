@@ -30,6 +30,7 @@ hex = "0.4"
 tracing = "0.1"
 tokio-rustls = "0.26"
 rustls-pki-types = "1"
+dotenvy = "0.15"
 
 [dev-dependencies]
 tokio = { version = "1.45", features = ["full", "test-util"] }

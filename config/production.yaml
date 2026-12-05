@@ -4,7 +4,7 @@ logger:
   format: json
 
 server:
-  port: 5150
+  port: <%= get_env(name="APP_PORT", default="5150") %>
   binding: 0.0.0.0
   host: <%= get_env(name="APP_HOST", default="http://localhost:5150") %>
   middlewares:
