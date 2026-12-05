@@ -1,0 +1,27 @@
+# Rust & Cargo
+/target
+**/*.rs.bk
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Node / Frontend
+/frontend/node_modules
+/frontend/dist
+/frontend/.vite
+
+# Uploads & Runtime
+/uploads/*
+!/uploads/.gitkeep
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# OS & Editor
+.DS_Store
+.vscode/
+.idea/

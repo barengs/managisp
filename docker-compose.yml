@@ -1,0 +1,14 @@
+version: "3.8"
+services:
+  routeros:
+    image: evilfreelancer/docker-routeros
+    container_name: managisp_routeros_lab
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun
+    ports:
+      - "8728:8728"
+      - "8729:8729"
+      - "8081:80"
