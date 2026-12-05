@@ -5,8 +5,8 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrde
 use serde::Deserialize;
 
 use crate::{
-    mikrotik::{format::generate_voucher_credentials, scripts::parse_profile_on_login},
-    models::{quick_prints, users, voucher_batches},
+    mikrotik::format::generate_voucher_credentials,
+    models::{hotspot_profiles, hotspot_vouchers, quick_prints, users},
     services::router_conn::connect_router,
 };
 
@@ -22,6 +22,28 @@ pub struct QuickPrintPayload {
     pub time_limit: Option<String>,
     pub data_limit_bytes: Option<i64>,
     pub comment: Option<String>,
+}
+
+async fn get_local_profile_meta(
+    db: &DatabaseConnection,
+    router_id: i32,
+    profile_name: &str,
+) -> Result<(String, f64, f64, bool)> {
+    let prof = hotspot_profiles::Entity::find()
+        .filter(hotspot_profiles::Column::RouterId.eq(router_id))
+        .filter(hotspot_profiles::Column::Name.eq(profile_name))
+        .one(db)
+        .await?;
+    Ok(prof
+        .map(|p| {
+            (
+                p.validity,
+                p.price,
+                p.selling_price,
+                p.lock_user.eq_ignore_ascii_case("Enable"),
+            )
+        })
+        .unwrap_or_default())
 }
 
 async fn list_quick_prints(
@@ -43,16 +65,8 @@ async fn create_quick_print(
     State(ctx): State<AppContext>,
     Json(body): Json<QuickPrintPayload>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
-    let prof_rows = cli
-        .comm("/ip/hotspot/user/profile/print", &[("?name", &body.profile_name)])
-        .await
-        .map_err(|e| Error::BadRequest(e.to_string()))?;
-    let meta = prof_rows
-        .first()
-        .and_then(|r| r.get("on-login"))
-        .map(|s| parse_profile_on_login(s))
-        .unwrap_or_default();
+    let (validity, price, selling_price, lock_user) =
+        get_local_profile_meta(&ctx.db, router_id, &body.profile_name).await?;
 
     let now = Utc::now().fixed_offset();
     let created = quick_prints::ActiveModel {
@@ -67,10 +81,10 @@ async fn create_quick_print(
         time_limit: Set(body.time_limit.filter(|s| !s.is_empty()).unwrap_or_else(|| "0".into())),
         data_limit_bytes: Set(body.data_limit_bytes.unwrap_or(0)),
         comment: Set(body.comment.unwrap_or_default()),
-        validity: Set(meta.validity),
-        price: Set(meta.price),
-        selling_price: Set(meta.selling_price),
-        lock_user: Set(meta.lock_user.eq_ignore_ascii_case("Enable")),
+        validity: Set(validity),
+        price: Set(price),
+        selling_price: Set(selling_price),
+        lock_user: Set(lock_user),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
@@ -93,16 +107,8 @@ async fn update_quick_print(
         .await?
         .ok_or(Error::NotFound)?;
 
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
-    let prof_rows = cli
-        .comm("/ip/hotspot/user/profile/print", &[("?name", &body.profile_name)])
-        .await
-        .map_err(|e| Error::BadRequest(e.to_string()))?;
-    let meta = prof_rows
-        .first()
-        .and_then(|r| r.get("on-login"))
-        .map(|s| parse_profile_on_login(s))
-        .unwrap_or_default();
+    let (validity, price, selling_price, lock_user) =
+        get_local_profile_meta(&ctx.db, router_id, &body.profile_name).await?;
 
     let mut am: quick_prints::ActiveModel = existing.into_active_model();
     am.package_name = Set(body.package_name.trim().to_string());
@@ -115,10 +121,10 @@ async fn update_quick_print(
     am.time_limit = Set(body.time_limit.filter(|s| !s.is_empty()).unwrap_or_else(|| "0".into()));
     am.data_limit_bytes = Set(body.data_limit_bytes.unwrap_or(0));
     am.comment = Set(body.comment.unwrap_or_default());
-    am.validity = Set(meta.validity);
-    am.price = Set(meta.price);
-    am.selling_price = Set(meta.selling_price);
-    am.lock_user = Set(meta.lock_user.eq_ignore_ascii_case("Enable"));
+    am.validity = Set(validity);
+    am.price = Set(price);
+    am.selling_price = Set(selling_price);
+    am.lock_user = Set(lock_user);
     am.updated_at = Set(Utc::now().fixed_offset());
 
     let updated = am.update(&ctx.db).await?;
@@ -152,7 +158,6 @@ async fn execute_quick_print(
         .await?
         .ok_or(Error::NotFound)?;
 
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let (username, password) = generate_voucher_credentials(
         &qp.user_mode,
         qp.user_length as usize,
@@ -164,20 +169,58 @@ async fn execute_quick_print(
     let commt = format!("{}-{rand_code}-{date_tag}-{}", qp.user_mode, qp.comment);
     let dlimit_str = qp.data_limit_bytes.to_string();
 
-    cli.comm(
-        "/ip/hotspot/user/add",
-        &[
-            ("server", &qp.server_name),
-            ("name", &username),
-            ("password", &password),
-            ("profile", &qp.profile_name),
-            ("limit-uptime", &qp.time_limit),
-            ("limit-bytes-total", &dlimit_str),
-            ("comment", &commt),
-        ],
-    )
-    .await
-    .map_err(|e| Error::BadRequest(e.to_string()))?;
+    let mut mikrotik_id = None;
+    let mut sync_status = "pending_push".to_string();
+    let mut last_synced = None;
+    let now = Utc::now().fixed_offset();
+
+    if let Ok((_router, mut cli)) = connect_router(&ctx.db, router_id).await {
+        if cli
+            .comm(
+                "/ip/hotspot/user/add",
+                &[
+                    ("server", &qp.server_name),
+                    ("name", &username),
+                    ("password", &password),
+                    ("profile", &qp.profile_name),
+                    ("limit-uptime", &qp.time_limit),
+                    ("limit-bytes-total", &dlimit_str),
+                    ("comment", &commt),
+                ],
+            )
+            .await
+            .is_ok()
+        {
+            if let Ok(found) = cli.comm("/ip/hotspot/user/print", &[("?name", &username)]).await {
+                mikrotik_id = found.first().and_then(|r| r.get(".id").cloned());
+            }
+            sync_status = "synced".to_string();
+            last_synced = Some(now);
+        }
+    }
+
+    hotspot_vouchers::ActiveModel {
+        router_id: Set(router_id),
+        mikrotik_id: Set(mikrotik_id),
+        server: Set(qp.server_name),
+        name: Set(username.clone()),
+        password: Set(password.clone()),
+        profile: Set(qp.profile_name.clone()),
+        mac_address: Set(String::new()),
+        uptime: Set("0s".into()),
+        bytes_in: Set(0),
+        bytes_out: Set(0),
+        limit_uptime: Set(if qp.time_limit == "0" { String::new() } else { qp.time_limit.clone() }),
+        limit_bytes_total: Set(qp.data_limit_bytes),
+        comment: Set(commt.clone()),
+        disabled: Set(false),
+        sync_status: Set(sync_status.clone()),
+        last_synced_at: Set(last_synced),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&ctx.db)
+    .await?;
 
     format::json(serde_json::json!({
         "username": username,
@@ -190,6 +233,7 @@ async fn execute_quick_print(
         "selling_price": qp.selling_price,
         "comment": commt,
         "user_mode": qp.user_mode,
+        "sync_status": sync_status,
     }))
 }
 
@@ -198,9 +242,9 @@ async fn list_batches(
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let items = voucher_batches::Entity::find()
-        .filter(voucher_batches::Column::RouterId.eq(router_id))
-        .order_by_desc(voucher_batches::Column::Id)
+    let items = crate::models::voucher_batches::Entity::find()
+        .filter(crate::models::voucher_batches::Column::RouterId.eq(router_id))
+        .order_by_desc(crate::models::voucher_batches::Column::Id)
         .all(&ctx.db)
         .await?;
     format::json(items)

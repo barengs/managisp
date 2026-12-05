@@ -13,7 +13,10 @@ use loco_rs::{
 use migration::Migrator;
 use std::path::Path;
 
-use crate::{controllers, seed, services::telemetry::TelemetryHub};
+use crate::{
+    controllers, seed,
+    services::{sync_service::spawn_auto_sync_loop, telemetry::TelemetryHub},
+};
 
 pub struct App;
 
@@ -58,6 +61,7 @@ impl Hooks for App {
 
     async fn before_run(ctx: &AppContext) -> Result<()> {
         seed::ensure_initial_data(&ctx.db).await?;
+        spawn_auto_sync_loop(ctx.db.clone());
         Ok(())
     }
 

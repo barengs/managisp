@@ -1,4 +1,8 @@
 pub mod app_settings;
+pub mod hotspot_profiles;
+pub mod hotspot_vouchers;
+pub mod ppp_profiles;
+pub mod ppp_secrets;
 pub mod quick_prints;
 pub mod routers;
 pub mod sales_records;

@@ -14,10 +14,36 @@ export interface RouterItem {
   live_report: boolean;
   info_landing: string;
   logo_filename: string | null;
+  sync_interval_sec: number;
+  last_synced_at: string | null;
+  last_sync_status: string;
+  last_sync_error: string | null;
+}
+
+export interface SyncStatusInfo {
+  last_synced_at: string | null;
+  last_sync_status: string;
+  last_sync_error: string | null;
+  sync_interval_sec: number;
+}
+
+export interface SyncReport {
+  router_id: number;
+  ok: boolean;
+  pushed_pending: number;
+  deleted_pending: number;
+  hotspot_profiles: number;
+  hotspot_vouchers: number;
+  ppp_profiles: number;
+  ppp_secrets: number;
+  sales_synced: number;
+  error: string | null;
+  last_synced_at: string | null;
 }
 
 export interface HotspotProfile {
   id: string;
+  mikrotik_id: string;
   name: string;
   address_pool: string;
   shared_users: string;
@@ -29,10 +55,12 @@ export interface HotspotProfile {
   selling_price: number;
   lock_user: string;
   monitor_active: boolean;
+  sync_status: string;
 }
 
 export interface HotspotUser {
   id: string;
+  mikrotik_id: string;
   server: string;
   name: string;
   password: string;
@@ -46,6 +74,35 @@ export interface HotspotUser {
   limit_bytes_fmt: string;
   comment: string;
   disabled: boolean;
+  sync_status: string;
+}
+
+export interface PppProfile {
+  id: string;
+  mikrotik_id: string;
+  name: string;
+  local_address: string;
+  remote_address: string;
+  rate_limit: string;
+  sync_status: string;
+}
+
+export interface PppSecret {
+  id: string;
+  mikrotik_id: string;
+  name: string;
+  password: string;
+  service: string;
+  profile: string;
+  remote_address: string;
+  comment: string;
+  disabled: boolean;
+  nama_pengguna: string | null;
+  alamat: string | null;
+  no_hp: string | null;
+  lat: number | null;
+  lang: number | null;
+  sync_status: string;
 }
 
 export interface QuickPrintPreset {

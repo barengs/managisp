@@ -22,6 +22,10 @@ pub struct Model {
     pub live_report: bool,
     pub info_landing: String,
     pub logo_filename: Option<String>,
+    pub sync_interval_sec: i32,
+    pub last_synced_at: Option<DateTimeWithTimeZone>,
+    pub last_sync_status: String,
+    pub last_sync_error: Option<String>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
 }

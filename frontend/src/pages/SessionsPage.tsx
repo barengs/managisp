@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Activity, Edit3, ExternalLink, Image, Plus, Server, Trash2, Wifi } from 'lucide-react';
-import { api, RouterItem } from '../lib/api';
+import { Activity, Edit3, ExternalLink, Image, Plus, RefreshCw, Server, Trash2, Wifi } from 'lucide-react';
+import { api, RouterItem, SyncReport } from '../lib/api';
 
 const emptyForm = {
   session_name: '',
@@ -17,6 +17,7 @@ const emptyForm = {
   traffic_iface: 1,
   idle_timeout_min: 10,
   live_report: true,
+  sync_interval_sec: 300,
 };
 
 export const SessionsPage: React.FC = () => {
@@ -76,6 +77,7 @@ export const SessionsPage: React.FC = () => {
       traffic_iface: r.traffic_iface,
       idle_timeout_min: r.idle_timeout_min,
       live_report: r.live_report,
+      sync_interval_sec: r.sync_interval_sec ?? 300,
     });
     setShowForm(true);
   };
@@ -93,16 +95,24 @@ export const SessionsPage: React.FC = () => {
     );
   };
 
-  const handleConnect = async (r: RouterItem) => {
-    setStatusMsg(`Menghubungkan ke ${r.hotspot_name}...`);
-    const res = await api<{ connected: boolean; identity?: string; version?: string; error?: string }>(
-      `/api/routers/${r.id}/connect`,
-      { method: 'POST' },
-    );
-    if (res.connected) {
-      navigate(`/r/${r.id}/dashboard`);
-    } else {
-      setStatusMsg(`Koneksi RouterOS gagal: ${res.error}`);
+  const handleOpen = (r: RouterItem) => {
+    navigate(`/r/${r.id}/dashboard`);
+  };
+
+  const handleSync = async (r: RouterItem) => {
+    setStatusMsg(`Menyinkronkan data ${r.hotspot_name} dengan MikroTik...`);
+    try {
+      const res = await api<SyncReport>(`/api/routers/${r.id}/sync`, { method: 'POST' });
+      if (res.ok) {
+        setStatusMsg(
+          `Sync OK (${r.hotspot_name}): ${res.hotspot_profiles} profil hotspot, ${res.hotspot_vouchers} voucher, ${res.ppp_profiles} profil PPP, ${res.ppp_secrets} secret PPP (${res.pushed_pending} push, ${res.deleted_pending} hapus).`,
+        );
+      } else {
+        setStatusMsg(`Sync gagal (${r.hotspot_name}): ${res.error ?? 'Unknown error'}`);
+      }
+      await load();
+    } catch (err: unknown) {
+      setStatusMsg(err instanceof Error ? err.message : 'Sync gagal');
     }
   };
 
@@ -262,6 +272,21 @@ export const SessionsPage: React.FC = () => {
                 className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700"
               />
             </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Auto Sync MikroTik</label>
+              <select
+                value={form.sync_interval_sec}
+                onChange={(e) => setForm({ ...form, sync_interval_sec: Number(e.target.value) })}
+                className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700"
+              >
+                <option value={0}>Manual (Nonaktif)</option>
+                <option value={60}>Setiap 1 menit</option>
+                <option value={300}>Setiap 5 menit</option>
+                <option value={900}>Setiap 15 menit</option>
+                <option value={1800}>Setiap 30 menit</option>
+                <option value={3600}>Setiap 1 jam</option>
+              </select>
+            </div>
           </div>
 
           <div className="flex gap-2 justify-end">
@@ -293,6 +318,33 @@ export const SessionsPage: React.FC = () => {
                 <h3 className="font-semibold text-base truncate">{r.hotspot_name}</h3>
                 <p className="text-xs text-slate-400">Session: {r.session_name}</p>
                 <p className="text-xs text-slate-500 mt-0.5">{r.host}:{r.port} ({r.use_ssl ? 'TLS' : 'TCP'})</p>
+                <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[11px]">
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-medium ${
+                      r.last_sync_status === 'ok'
+                        ? 'bg-emerald-950 text-emerald-300 border border-emerald-800/60'
+                        : r.last_sync_status === 'error'
+                        ? 'bg-rose-950 text-rose-300 border border-rose-800/60'
+                        : 'bg-slate-800 text-slate-300'
+                    }`}
+                    title={r.last_sync_error ?? undefined}
+                  >
+                    Sync: {r.last_sync_status || 'never'}
+                  </span>
+                  <span className="text-slate-500">
+                    {r.sync_interval_sec > 0 ? `Auto ${Math.round(r.sync_interval_sec / 60)}m` : 'Manual'}
+                  </span>
+                  {r.last_synced_at && (
+                    <span className="text-slate-500">
+                      • {new Date(r.last_synced_at).toLocaleString('id-ID', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })}
+                    </span>
+                  )}
+                </div>
+                {r.last_sync_status === 'error' && r.last_sync_error && (
+                  <p className="text-[11px] text-rose-400 mt-1 truncate" title={r.last_sync_error}>
+                    {r.last_sync_error}
+                  </p>
+                )}
               </div>
               {r.logo_filename && (
                 <img
@@ -305,10 +357,16 @@ export const SessionsPage: React.FC = () => {
 
             <div className="flex flex-wrap gap-2 text-xs">
               <button
-                onClick={() => handleConnect(r)}
+                onClick={() => handleOpen(r)}
                 className="flex items-center gap-1 px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 font-medium cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" /> Open
+              </button>
+              <button
+                onClick={() => handleSync(r)}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-sky-700 hover:bg-sky-600 font-medium cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Sync
               </button>
               <button
                 onClick={() => handlePing(r)}

@@ -1,14 +1,14 @@
 use chrono::Utc;
 use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
 use crate::{
     crypto::decrypt_secret,
     mikrotik::RouterosClient,
-    models::{routers, sales_records, users},
-    services::router_conn::connect_router,
+    models::{hotspot_vouchers, routers, sales_records, users},
+    services::{router_conn::connect_router, sync_service::sync_sales_scripts},
 };
 
 #[derive(Deserialize)]
@@ -18,82 +18,13 @@ pub struct SalesQuery {
     pub prefix: Option<String>,
 }
 
-/// Syncs Mikhmon sales scripts (`/system/script` with `comment=mikhmon`) into local DB idempotently.
 async fn sync_sales(
     _auth: auth_ext::JWTWithUser<users::Model>,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
-    let scripts = cli
-        .comm("/system/script/print", &[("?comment", "mikhmon")])
-        .await
-        .map_err(|e| Error::BadRequest(e.to_string()))?;
-
-    let mut inserted = 0usize;
-    let now = Utc::now().fixed_offset();
-
-    for row in scripts {
-        let Some(raw_name) = row.get("name") else {
-            continue;
-        };
-        let parts: Vec<&str> = raw_name.split("-|-").collect();
-        if parts.len() < 4 {
-            continue;
-        }
-        let sale_date = parts[0].trim().to_string();
-        let sale_time = parts[1].trim().to_string();
-        let username = parts[2].trim().to_string();
-        let price = parts[3].trim().parse::<f64>().unwrap_or(0.0);
-        let ip_address = parts.get(4).copied().unwrap_or("").to_string();
-        let mac_address = parts.get(5).copied().unwrap_or("").to_string();
-        let validity = parts.get(6).copied().unwrap_or("").to_string();
-        let profile_name = parts.get(7).copied().unwrap_or("").to_string();
-        let comment = parts.get(8).copied().unwrap_or("").to_string();
-        let month_key = row
-            .get("owner")
-            .cloned()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                let dparts: Vec<&str> = sale_date.split('/').collect();
-                if dparts.len() == 3 {
-                    format!("{}{}", dparts[0], dparts[2])
-                } else {
-                    String::new()
-                }
-            });
-
-        let exists = sales_records::Entity::find()
-            .filter(sales_records::Column::RouterId.eq(router_id))
-            .filter(sales_records::Column::SaleDate.eq(&sale_date))
-            .filter(sales_records::Column::SaleTime.eq(&sale_time))
-            .filter(sales_records::Column::Username.eq(&username))
-            .one(&ctx.db)
-            .await?;
-
-        if exists.is_none() {
-            sales_records::ActiveModel {
-                router_id: Set(router_id),
-                mikrotik_script_id: Set(row.get(".id").cloned()),
-                sale_date: Set(sale_date),
-                sale_time: Set(sale_time),
-                month_key: Set(month_key),
-                username: Set(username),
-                price: Set(price),
-                ip_address: Set(ip_address),
-                mac_address: Set(mac_address),
-                validity: Set(validity),
-                profile_name: Set(profile_name),
-                comment: Set(comment),
-                created_at: Set(now),
-                ..Default::default()
-            }
-            .insert(&ctx.db)
-            .await?;
-            inserted += 1;
-        }
-    }
-
+    let inserted = sync_sales_scripts(&ctx.db, router_id, &mut cli).await?;
     format::json(serde_json::json!({ "synced": inserted }))
 }
 
@@ -228,7 +159,7 @@ async fn delete_sale_record(
     format::json(serde_json::json!({ "deleted": true }))
 }
 
-/// Public endpoint replacing `status/status.php` for captive portal voucher expiry checks.
+/// Public endpoint replacing `status/status.php`: checks local DB cache first, then falls back to MikroTik.
 async fn public_voucher_status(
     Path((session_name, username)): Path<(String, String)>,
     State(ctx): State<AppContext>,
@@ -238,6 +169,25 @@ async fn public_voucher_status(
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
+
+    if let Some(cached) = hotspot_vouchers::Entity::find()
+        .filter(hotspot_vouchers::Column::RouterId.eq(router.id))
+        .filter(hotspot_vouchers::Column::Name.eq(&username))
+        .one(&ctx.db)
+        .await?
+    {
+        if cached.comment.len() >= 10
+            && cached.comment.as_bytes().get(3) == Some(&b'/')
+            && cached.comment.as_bytes().get(6) == Some(&b'/')
+        {
+            return format::json(serde_json::json!({
+                "hotspot_name": router.hotspot_name,
+                "username": username,
+                "status": cached.comment,
+                "source": "db_cache",
+            }));
+        }
+    }
 
     let password = decrypt_secret(&router.api_password_enc).map_err(|_| Error::InternalServerError)?;
     let mut cli = RouterosClient::connect(
@@ -278,6 +228,7 @@ async fn public_voucher_status(
         "hotspot_name": router.hotspot_name,
         "username": username,
         "status": expired_info,
+        "source": "mikrotik",
     }))
 }
 

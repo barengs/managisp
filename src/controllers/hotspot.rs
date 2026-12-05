@@ -1,20 +1,20 @@
 use chrono::Utc;
 use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
 use rand::Rng;
-use sea_orm::{ActiveModelTrait, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::{
     mikrotik::{
         format::{format_bytes, format_dtm, generate_voucher_credentials},
-        scripts::{
-            build_profile_bgservice, build_profile_on_login, parse_profile_on_login,
-            random_scheduler_timing,
-        },
+        scripts::build_profile_on_login,
     },
-    models::{users, voucher_batches},
-    services::router_conn::connect_router,
+    models::{hotspot_profiles, hotspot_vouchers, routers, users, voucher_batches},
+    services::{
+        router_conn::connect_router,
+        sync_service::{sync_router, upsert_profile_scheduler},
+    },
 };
 
 #[derive(Deserialize)]
@@ -22,6 +22,12 @@ pub struct UserFilterQuery {
     pub profile: Option<String>,
     pub comment: Option<String>,
     pub expired: Option<bool>,
+    pub refresh: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct ProfileFilterQuery {
+    pub refresh: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +89,7 @@ pub struct ProfilePayload {
 #[derive(Serialize)]
 pub struct ProfileDto {
     pub id: String,
+    pub mikrotik_id: Option<String>,
     pub name: String,
     pub address_pool: String,
     pub shared_users: String,
@@ -94,112 +101,124 @@ pub struct ProfileDto {
     pub selling_price: f64,
     pub lock_user: String,
     pub monitor_active: bool,
+    pub sync_status: String,
+}
+
+async fn find_local_profile(
+    db: &DatabaseConnection,
+    router_id: i32,
+    key: &str,
+) -> Result<Option<hotspot_profiles::Model>> {
+    if let Ok(num_id) = key.parse::<i32>() {
+        if let Some(m) = hotspot_profiles::Entity::find_by_id(num_id)
+            .filter(hotspot_profiles::Column::RouterId.eq(router_id))
+            .one(db)
+            .await?
+        {
+            return Ok(Some(m));
+        }
+    }
+    let m = hotspot_profiles::Entity::find()
+        .filter(hotspot_profiles::Column::RouterId.eq(router_id))
+        .filter(hotspot_profiles::Column::MikrotikId.eq(key))
+        .one(db)
+        .await?;
+    Ok(m)
+}
+
+async fn find_local_voucher(
+    db: &DatabaseConnection,
+    router_id: i32,
+    key: &str,
+) -> Result<Option<hotspot_vouchers::Model>> {
+    if let Ok(num_id) = key.parse::<i32>() {
+        if let Some(m) = hotspot_vouchers::Entity::find_by_id(num_id)
+            .filter(hotspot_vouchers::Column::RouterId.eq(router_id))
+            .one(db)
+            .await?
+        {
+            return Ok(Some(m));
+        }
+    }
+    let m = hotspot_vouchers::Entity::find()
+        .filter(hotspot_vouchers::Column::RouterId.eq(router_id))
+        .filter(hotspot_vouchers::Column::MikrotikId.eq(key))
+        .one(db)
+        .await?;
+    Ok(m)
 }
 
 async fn list_profiles(
     _auth: auth_ext::JWTWithUser<users::Model>,
     Path(router_id): Path<i32>,
+    Query(q): Query<ProfileFilterQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
-    let profiles = cli.comm("/ip/hotspot/user/profile/print", &[]).await.map_err(|e| Error::BadRequest(e.to_string()))?;
-    let schedulers = cli.comm("/system/scheduler/print", &[]).await.unwrap_or_default();
+    if q.refresh.unwrap_or(false) {
+        let _ = sync_router(&ctx.db, router_id).await;
+    }
 
-    let mut sch_map: HashMap<String, bool> = HashMap::new();
-    for s in schedulers {
-        if let Some(name) = s.get("name") {
-            let disabled = s.get("disabled").is_some_and(|v| v == "true");
-            sch_map.insert(name.clone(), !disabled);
+    let router = routers::Entity::find_by_id(router_id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    let local_profiles = hotspot_profiles::Entity::find()
+        .filter(hotspot_profiles::Column::RouterId.eq(router_id))
+        .filter(hotspot_profiles::Column::SyncStatus.ne("pending_delete"))
+        .order_by_asc(hotspot_profiles::Column::Id)
+        .all(&ctx.db)
+        .await?;
+
+    let mut pools = Vec::new();
+    let mut queues = Vec::new();
+    let mut servers = Vec::new();
+    if q.refresh.unwrap_or(false) {
+        if let Ok((_r, mut cli)) = connect_router(&ctx.db, router_id).await {
+            if let Ok(rows) = cli.comm("/ip/pool/print", &[]).await {
+                pools = rows.into_iter().filter_map(|p| p.get("name").cloned()).collect();
+            }
+            if let Ok(rows) = cli.comm("/queue/simple/print", &[("?dynamic", "false")]).await {
+                queues = rows.into_iter().filter_map(|q| q.get("name").cloned()).collect();
+            }
+            if let Ok(rows) = cli.comm("/ip/hotspot/print", &[]).await {
+                servers = rows.into_iter().filter_map(|s| s.get("name").cloned()).collect();
+            }
         }
     }
 
-    let pools = cli.comm("/ip/pool/print", &[]).await.unwrap_or_default();
-    let queues = cli.comm("/queue/simple/print", &[("?dynamic", "false")]).await.unwrap_or_default();
-    let servers = cli.comm("/ip/hotspot/print", &[]).await.unwrap_or_default();
-
-    let items: Vec<ProfileDto> = profiles
+    let items: Vec<ProfileDto> = local_profiles
         .into_iter()
-        .map(|p| {
-            let name = p.get("name").cloned().unwrap_or_default();
-            let meta = parse_profile_on_login(p.get("on-login").map(String::as_str).unwrap_or(""));
-            let monitor_active = sch_map.get(&name).copied().unwrap_or(false);
-            ProfileDto {
-                id: p.get(".id").cloned().unwrap_or_default(),
-                name,
-                address_pool: p.get("address-pool").cloned().unwrap_or_else(|| "none".into()),
-                shared_users: p.get("shared-users").cloned().unwrap_or_else(|| "1".into()),
-                rate_limit: p.get("rate-limit").cloned().unwrap_or_default(),
-                parent_queue: p.get("parent-queue").cloned().unwrap_or_else(|| "none".into()),
-                expmode: meta.expmode,
-                validity: meta.validity,
-                price: meta.price,
-                selling_price: meta.selling_price,
-                lock_user: meta.lock_user,
-                monitor_active,
-            }
+        .map(|p| ProfileDto {
+            id: p.id.to_string(),
+            mikrotik_id: p.mikrotik_id,
+            name: p.name,
+            address_pool: p.address_pool,
+            shared_users: p.shared_users,
+            rate_limit: p.rate_limit,
+            parent_queue: p.parent_queue,
+            expmode: p.expmode,
+            validity: p.validity,
+            price: p.price,
+            selling_price: p.selling_price,
+            lock_user: p.lock_user,
+            monitor_active: p.monitor_active,
+            sync_status: p.sync_status,
         })
         .collect();
 
     format::json(serde_json::json!({
         "profiles": items,
-        "pools": pools.iter().filter_map(|p| p.get("name")).collect::<Vec<_>>(),
-        "queues": queues.iter().filter_map(|q| q.get("name")).collect::<Vec<_>>(),
-        "servers": servers.iter().filter_map(|s| s.get("name")).collect::<Vec<_>>(),
-    }))
-}
-
-async fn upsert_profile_scheduler(
-    cli: &mut crate::mikrotik::RouterosClient,
-    name: &str,
-    expmode: &str,
-    mode_cmd: Option<&'static str>,
-) -> Result<()> {
-    let existing = cli
-        .comm("/system/scheduler/print", &[("?name", name)])
-        .await
-        .unwrap_or_default();
-    let mon_id = existing.first().and_then(|r| r.get(".id").cloned());
-
-    if expmode != "0" {
-        if let Some(cmd) = mode_cmd {
-            let (start_time, interval) = random_scheduler_timing();
-            let bg = build_profile_bgservice(name, cmd);
-            let comment = format!("Monitor Profile {name}");
-            if let Some(id) = mon_id {
-                cli.comm(
-                    "/system/scheduler/set",
-                    &[
-                        (".id", &id),
-                        ("name", name),
-                        ("start-time", &start_time),
-                        ("interval", &interval),
-                        ("on-event", &bg),
-                        ("disabled", "no"),
-                        ("comment", &comment),
-                    ],
-                )
-                .await
-                .map_err(|e| Error::BadRequest(e.to_string()))?;
-            } else {
-                cli.comm(
-                    "/system/scheduler/add",
-                    &[
-                        ("name", name),
-                        ("start-time", &start_time),
-                        ("interval", &interval),
-                        ("on-event", &bg),
-                        ("disabled", "no"),
-                        ("comment", &comment),
-                    ],
-                )
-                .await
-                .map_err(|e| Error::BadRequest(e.to_string()))?;
-            }
+        "pools": pools,
+        "queues": queues,
+        "servers": servers,
+        "sync": {
+            "last_synced_at": router.last_synced_at,
+            "last_sync_status": router.last_sync_status,
+            "last_sync_error": router.last_sync_error,
+            "sync_interval_sec": router.sync_interval_sec,
         }
-    } else if let Some(id) = mon_id {
-        let _ = cli.comm("/system/scheduler/remove", &[(".id", &id)]).await;
-    }
-    Ok(())
+    }))
 }
 
 async fn create_profile(
@@ -208,95 +227,204 @@ async fn create_profile(
     State(ctx): State<AppContext>,
     Json(body): Json<ProfilePayload>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let name = body.name.trim().replace(' ', "-");
+    if name.is_empty() {
+        return bad_request("Profile name cannot be empty");
+    }
     let pool = body.address_pool.unwrap_or_else(|| "none".into());
     let rate = body.rate_limit.unwrap_or_default();
     let parent = body.parent_queue.unwrap_or_else(|| "none".into());
     let validity = body.validity.unwrap_or_default();
-    let price_str = body.price.map(|v| v.to_string()).unwrap_or_else(|| "0".into());
-    let sprice_str = body.selling_price.map(|v| v.to_string()).unwrap_or_else(|| "0".into());
+    let price = body.price.unwrap_or(0.0);
+    let selling_price = body.selling_price.unwrap_or(0.0);
+    let price_str = price.to_string();
+    let sprice_str = selling_price.to_string();
     let lock = body.lock_user.unwrap_or_else(|| "Disable".into());
 
     let (on_login, mode_cmd) =
         build_profile_on_login(&name, &body.expmode, &price_str, &validity, &sprice_str, &lock);
 
-    cli.comm(
-        "/ip/hotspot/user/profile/add",
-        &[
-            ("name", &name),
-            ("address-pool", &pool),
-            ("rate-limit", &rate),
-            ("shared-users", &body.shared_users),
-            ("status-autorefresh", "1m"),
-            ("on-login", &on_login),
-            ("parent-queue", &parent),
-        ],
-    )
-    .await
-    .map_err(|e| Error::BadRequest(e.to_string()))?;
+    let mut mikrotik_id = None;
+    let mut sync_status = "pending_push".to_string();
+    let mut last_synced = None;
+    let now = Utc::now().fixed_offset();
 
-    upsert_profile_scheduler(&mut cli, &name, &body.expmode, mode_cmd).await?;
-    format::json(serde_json::json!({ "created": true, "name": name }))
+    if let Ok((_router, mut cli)) = connect_router(&ctx.db, router_id).await {
+        if cli
+            .comm(
+                "/ip/hotspot/user/profile/add",
+                &[
+                    ("name", &name),
+                    ("address-pool", &pool),
+                    ("rate-limit", &rate),
+                    ("shared-users", &body.shared_users),
+                    ("status-autorefresh", "1m"),
+                    ("on-login", &on_login),
+                    ("parent-queue", &parent),
+                ],
+            )
+            .await
+            .is_ok()
+        {
+            let _ = upsert_profile_scheduler(&mut cli, &name, &body.expmode, mode_cmd).await;
+            if let Ok(found) = cli.comm("/ip/hotspot/user/profile/print", &[("?name", &name)]).await {
+                mikrotik_id = found.first().and_then(|r| r.get(".id").cloned());
+            }
+            sync_status = "synced".to_string();
+            last_synced = Some(now);
+        }
+    }
+
+    let created = hotspot_profiles::ActiveModel {
+        router_id: Set(router_id),
+        mikrotik_id: Set(mikrotik_id),
+        name: Set(name.clone()),
+        address_pool: Set(pool),
+        shared_users: Set(body.shared_users),
+        rate_limit: Set(rate),
+        parent_queue: Set(parent),
+        expmode: Set(body.expmode.clone()),
+        validity: Set(validity),
+        price: Set(price),
+        selling_price: Set(selling_price),
+        lock_user: Set(lock),
+        monitor_active: Set(body.expmode != "0" && sync_status == "synced"),
+        sync_status: Set(sync_status.clone()),
+        last_synced_at: Set(last_synced),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&ctx.db)
+    .await?;
+
+    format::json(serde_json::json!({
+        "created": true,
+        "id": created.id,
+        "name": name,
+        "sync_status": sync_status,
+    }))
 }
 
 async fn update_profile(
     _auth: auth_ext::JWTWithUser<users::Model>,
-    Path((router_id, profile_id)): Path<(i32, String)>,
+    Path((router_id, profile_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
     Json(body): Json<ProfilePayload>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
+    let existing = find_local_profile(&ctx.db, router_id, &profile_key)
+        .await?
+        .ok_or(Error::NotFound)?;
+
     let name = body.name.trim().replace(' ', "-");
     let pool = body.address_pool.unwrap_or_else(|| "none".into());
     let rate = body.rate_limit.unwrap_or_default();
     let parent = body.parent_queue.unwrap_or_else(|| "none".into());
     let validity = body.validity.unwrap_or_default();
-    let price_str = body.price.map(|v| v.to_string()).unwrap_or_else(|| "0".into());
-    let sprice_str = body.selling_price.map(|v| v.to_string()).unwrap_or_else(|| "0".into());
+    let price = body.price.unwrap_or(0.0);
+    let selling_price = body.selling_price.unwrap_or(0.0);
+    let price_str = price.to_string();
+    let sprice_str = selling_price.to_string();
     let lock = body.lock_user.unwrap_or_else(|| "Disable".into());
 
     let (on_login, mode_cmd) =
         build_profile_on_login(&name, &body.expmode, &price_str, &validity, &sprice_str, &lock);
 
-    cli.comm(
-        "/ip/hotspot/user/profile/set",
-        &[
-            (".id", &profile_id),
-            ("name", &name),
-            ("address-pool", &pool),
-            ("rate-limit", &rate),
-            ("shared-users", &body.shared_users),
-            ("status-autorefresh", "1m"),
-            ("on-login", &on_login),
-            ("parent-queue", &parent),
-        ],
-    )
-    .await
-    .map_err(|e| Error::BadRequest(e.to_string()))?;
+    let mut sync_status = "pending_push".to_string();
+    let mut last_synced = existing.last_synced_at;
+    let now = Utc::now().fixed_offset();
 
-    upsert_profile_scheduler(&mut cli, &name, &body.expmode, mode_cmd).await?;
-    format::json(serde_json::json!({ "updated": true }))
+    if let Ok((_router, mut cli)) = connect_router(&ctx.db, router_id).await {
+        let mid_opt = if let Some(ref mid) = existing.mikrotik_id {
+            Some(mid.clone())
+        } else {
+            cli.comm("/ip/hotspot/user/profile/print", &[("?name", &existing.name)])
+                .await
+                .ok()
+                .and_then(|rows| rows.first().and_then(|r| r.get(".id").cloned()))
+        };
+        if let Some(mid) = mid_opt {
+            if cli
+                .comm(
+                    "/ip/hotspot/user/profile/set",
+                    &[
+                        (".id", &mid),
+                        ("name", &name),
+                        ("address-pool", &pool),
+                        ("rate-limit", &rate),
+                        ("shared-users", &body.shared_users),
+                        ("status-autorefresh", "1m"),
+                        ("on-login", &on_login),
+                        ("parent-queue", &parent),
+                    ],
+                )
+                .await
+                .is_ok()
+            {
+                let _ = upsert_profile_scheduler(&mut cli, &name, &body.expmode, mode_cmd).await;
+                sync_status = "synced".to_string();
+                last_synced = Some(now);
+            }
+        }
+    }
+
+    let mut am: hotspot_profiles::ActiveModel = existing.into_active_model();
+    am.name = Set(name);
+    am.address_pool = Set(pool);
+    am.shared_users = Set(body.shared_users);
+    am.rate_limit = Set(rate);
+    am.parent_queue = Set(parent);
+    am.expmode = Set(body.expmode.clone());
+    am.validity = Set(validity);
+    am.price = Set(price);
+    am.selling_price = Set(selling_price);
+    am.lock_user = Set(lock);
+    am.monitor_active = Set(body.expmode != "0" && sync_status == "synced");
+    am.sync_status = Set(sync_status.clone());
+    am.last_synced_at = Set(last_synced);
+    am.updated_at = Set(now);
+    am.update(&ctx.db).await?;
+
+    format::json(serde_json::json!({ "updated": true, "sync_status": sync_status }))
 }
 
 async fn delete_profile(
     _auth: auth_ext::JWTWithUser<users::Model>,
-    Path((router_id, profile_id)): Path<(i32, String)>,
-    Query(q): Query<HashMap<String, String>>,
+    Path((router_id, profile_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
-    cli.comm("/ip/hotspot/user/profile/remove", &[(".id", &profile_id)])
-        .await
-        .map_err(|e| Error::BadRequest(e.to_string()))?;
+    let existing = find_local_profile(&ctx.db, router_id, &profile_key)
+        .await?
+        .ok_or(Error::NotFound)?;
 
-    if let Some(pname) = q.get("name") {
-        if let Ok(sch) = cli.comm("/system/scheduler/print", &[("?name", pname)]).await {
+    let mut pushed_delete = existing.mikrotik_id.is_none();
+    if let Ok((_router, mut cli)) = connect_router(&ctx.db, router_id).await {
+        if let Some(ref mid) = existing.mikrotik_id {
+            if cli.comm("/ip/hotspot/user/profile/remove", &[(".id", mid)]).await.is_ok() {
+                pushed_delete = true;
+            }
+        } else if let Ok(rows) = cli.comm("/ip/hotspot/user/profile/print", &[("?name", &existing.name)]).await {
+            if let Some(mid) = rows.first().and_then(|r| r.get(".id")) {
+                if cli.comm("/ip/hotspot/user/profile/remove", &[(".id", mid)]).await.is_ok() {
+                    pushed_delete = true;
+                }
+            }
+        }
+        if let Ok(sch) = cli.comm("/system/scheduler/print", &[("?name", &existing.name)]).await {
             if let Some(sid) = sch.first().and_then(|r| r.get(".id")) {
                 let _ = cli.comm("/system/scheduler/remove", &[(".id", sid)]).await;
             }
         }
     }
+
+    if pushed_delete {
+        hotspot_profiles::Entity::delete_by_id(existing.id).exec(&ctx.db).await?;
+    } else {
+        let mut am: hotspot_profiles::ActiveModel = existing.into_active_model();
+        am.sync_status = Set("pending_delete".to_string());
+        am.updated_at = Set(Utc::now().fixed_offset());
+        am.update(&ctx.db).await?;
+    }
+
     format::json(serde_json::json!({ "deleted": true }))
 }
 
@@ -306,39 +434,45 @@ async fn list_users(
     Query(q): Query<UserFilterQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
-    let rows = if q.expired.unwrap_or(false) {
-        cli.comm("/ip/hotspot/user/print", &[("?limit-uptime", "1s")]).await
-    } else if let Some(ref comment) = q.comment.as_deref().filter(|s| !s.is_empty()) {
-        cli.comm("/ip/hotspot/user/print", &[("?comment", comment)]).await
-    } else if let Some(ref prof) = q.profile.as_deref().filter(|s| !s.is_empty() && *s != "all") {
-        cli.comm("/ip/hotspot/user/print", &[("?profile", prof)]).await
-    } else {
-        cli.comm("/ip/hotspot/user/print", &[]).await
+    if q.refresh.unwrap_or(false) {
+        let _ = sync_router(&ctx.db, router_id).await;
     }
-    .map_err(|e| Error::BadRequest(e.to_string()))?;
+
+    let mut query = hotspot_vouchers::Entity::find()
+        .filter(hotspot_vouchers::Column::RouterId.eq(router_id))
+        .filter(hotspot_vouchers::Column::SyncStatus.ne("pending_delete"));
+
+    if q.expired.unwrap_or(false) {
+        query = query.filter(hotspot_vouchers::Column::LimitUptime.eq("1s"));
+    } else if let Some(ref comment) = q.comment.as_deref().filter(|s| !s.is_empty()) {
+        query = query.filter(hotspot_vouchers::Column::Comment.eq(*comment));
+    } else if let Some(ref prof) = q.profile.as_deref().filter(|s| !s.is_empty() && *s != "all") {
+        query = query.filter(hotspot_vouchers::Column::Profile.eq(*prof));
+    }
+
+    let rows = query.order_by_desc(hotspot_vouchers::Column::Id).all(&ctx.db).await?;
 
     let users_out: Vec<serde_json::Value> = rows
         .into_iter()
         .map(|u| {
-            let bytes_in = u.get("bytes-in").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-            let bytes_out = u.get("bytes-out").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-            let limit_bytes = u.get("limit-bytes-total").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let limit_bytes = u.limit_bytes_total.max(0) as u64;
             serde_json::json!({
-                "id": u.get(".id").cloned().unwrap_or_default(),
-                "server": u.get("server").cloned().unwrap_or_else(|| "all".into()),
-                "name": u.get("name").cloned().unwrap_or_default(),
-                "password": u.get("password").cloned().unwrap_or_default(),
-                "profile": u.get("profile").cloned().unwrap_or_default(),
-                "mac_address": u.get("mac-address").cloned().unwrap_or_default(),
-                "uptime": format_dtm(u.get("uptime").map(String::as_str).unwrap_or("")),
-                "bytes_in": format_bytes(bytes_in, 2),
-                "bytes_out": format_bytes(bytes_out, 2),
-                "limit_uptime": u.get("limit-uptime").cloned().unwrap_or_default(),
+                "id": u.id.to_string(),
+                "mikrotik_id": u.mikrotik_id,
+                "server": u.server,
+                "name": u.name,
+                "password": u.password,
+                "profile": u.profile,
+                "mac_address": u.mac_address,
+                "uptime": format_dtm(&u.uptime),
+                "bytes_in": format_bytes(u.bytes_in.max(0) as u64, 2),
+                "bytes_out": format_bytes(u.bytes_out.max(0) as u64, 2),
+                "limit_uptime": u.limit_uptime,
                 "limit_bytes_total": limit_bytes,
                 "limit_bytes_fmt": if limit_bytes > 0 { format_bytes(limit_bytes, 2) } else { String::new() },
-                "comment": u.get("comment").cloned().unwrap_or_default(),
-                "disabled": u.get("disabled").is_some_and(|v| v == "true"),
+                "comment": u.comment,
+                "disabled": u.disabled,
+                "sync_status": u.sync_status,
             })
         })
         .collect();
@@ -352,7 +486,6 @@ async fn create_user(
     State(ctx): State<AppContext>,
     Json(body): Json<CreateHotspotUserReq>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let mode_prefix = if body.name == body.password { "vc-" } else { "up-" };
     let raw_comment = body.comment.unwrap_or_default();
     let final_comment = if raw_comment.starts_with("vc-") || raw_comment.starts_with("up-") {
@@ -361,57 +494,140 @@ async fn create_user(
         format!("{mode_prefix}{raw_comment}")
     };
     let tlimit = body.time_limit.filter(|s| !s.is_empty()).unwrap_or_else(|| "0".into());
-    let dlimit = body.data_limit_bytes.unwrap_or(0).to_string();
+    let dlimit = body.data_limit_bytes.unwrap_or(0);
+    let dlimit_str = dlimit.to_string();
 
-    cli.comm(
-        "/ip/hotspot/user/add",
-        &[
-            ("server", &body.server),
-            ("name", &body.name),
-            ("password", &body.password),
-            ("profile", &body.profile),
-            ("disabled", "no"),
-            ("limit-uptime", &tlimit),
-            ("limit-bytes-total", &dlimit),
-            ("comment", &final_comment),
-        ],
-    )
-    .await
-    .map_err(|e| Error::BadRequest(e.to_string()))?;
+    let mut mikrotik_id = None;
+    let mut sync_status = "pending_push".to_string();
+    let mut last_synced = None;
+    let now = Utc::now().fixed_offset();
 
-    format::json(serde_json::json!({ "created": true, "name": body.name }))
+    if let Ok((_router, mut cli)) = connect_router(&ctx.db, router_id).await {
+        if cli
+            .comm(
+                "/ip/hotspot/user/add",
+                &[
+                    ("server", &body.server),
+                    ("name", &body.name),
+                    ("password", &body.password),
+                    ("profile", &body.profile),
+                    ("disabled", "no"),
+                    ("limit-uptime", &tlimit),
+                    ("limit-bytes-total", &dlimit_str),
+                    ("comment", &final_comment),
+                ],
+            )
+            .await
+            .is_ok()
+        {
+            if let Ok(found) = cli.comm("/ip/hotspot/user/print", &[("?name", &body.name)]).await {
+                mikrotik_id = found.first().and_then(|r| r.get(".id").cloned());
+            }
+            sync_status = "synced".to_string();
+            last_synced = Some(now);
+        }
+    }
+
+    let created = hotspot_vouchers::ActiveModel {
+        router_id: Set(router_id),
+        mikrotik_id: Set(mikrotik_id),
+        server: Set(body.server),
+        name: Set(body.name.clone()),
+        password: Set(body.password),
+        profile: Set(body.profile),
+        mac_address: Set(String::new()),
+        uptime: Set("0s".into()),
+        bytes_in: Set(0),
+        bytes_out: Set(0),
+        limit_uptime: Set(if tlimit == "0" { String::new() } else { tlimit }),
+        limit_bytes_total: Set(dlimit),
+        comment: Set(final_comment),
+        disabled: Set(false),
+        sync_status: Set(sync_status.clone()),
+        last_synced_at: Set(last_synced),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&ctx.db)
+    .await?;
+
+    format::json(serde_json::json!({
+        "created": true,
+        "id": created.id,
+        "name": body.name,
+        "sync_status": sync_status,
+    }))
 }
 
 async fn update_user(
     _auth: auth_ext::JWTWithUser<users::Model>,
-    Path((router_id, user_id)): Path<(i32, String)>,
+    Path((router_id, user_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
     Json(body): Json<UpdateHotspotUserReq>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
+    let existing = find_local_voucher(&ctx.db, router_id, &user_key)
+        .await?
+        .ok_or(Error::NotFound)?;
+
     let tlimit = body.time_limit.filter(|s| !s.is_empty()).unwrap_or_else(|| "0".into());
-    let dlimit = body.data_limit_bytes.unwrap_or(0).to_string();
+    let dlimit = body.data_limit_bytes.unwrap_or(0);
+    let dlimit_str = dlimit.to_string();
     let disabled_str = if body.disabled { "yes" } else { "no" };
     let comment = body.comment.unwrap_or_default();
 
-    cli.comm(
-        "/ip/hotspot/user/set",
-        &[
-            (".id", &user_id),
-            ("server", &body.server),
-            ("name", &body.name),
-            ("password", &body.password),
-            ("profile", &body.profile),
-            ("disabled", disabled_str),
-            ("limit-uptime", &tlimit),
-            ("limit-bytes-total", &dlimit),
-            ("comment", &comment),
-        ],
-    )
-    .await
-    .map_err(|e| Error::BadRequest(e.to_string()))?;
+    let mut sync_status = "pending_push".to_string();
+    let mut last_synced = existing.last_synced_at;
+    let now = Utc::now().fixed_offset();
 
-    format::json(serde_json::json!({ "updated": true }))
+    if let Ok((_router, mut cli)) = connect_router(&ctx.db, router_id).await {
+        let mid_opt = if let Some(ref mid) = existing.mikrotik_id {
+            Some(mid.clone())
+        } else {
+            cli.comm("/ip/hotspot/user/print", &[("?name", &existing.name)])
+                .await
+                .ok()
+                .and_then(|rows| rows.first().and_then(|r| r.get(".id").cloned()))
+        };
+        if let Some(mid) = mid_opt {
+            if cli
+                .comm(
+                    "/ip/hotspot/user/set",
+                    &[
+                        (".id", &mid),
+                        ("server", &body.server),
+                        ("name", &body.name),
+                        ("password", &body.password),
+                        ("profile", &body.profile),
+                        ("disabled", disabled_str),
+                        ("limit-uptime", &tlimit),
+                        ("limit-bytes-total", &dlimit_str),
+                        ("comment", &comment),
+                    ],
+                )
+                .await
+                .is_ok()
+            {
+                sync_status = "synced".to_string();
+                last_synced = Some(now);
+            }
+        }
+    }
+
+    let mut am: hotspot_vouchers::ActiveModel = existing.into_active_model();
+    am.server = Set(body.server);
+    am.name = Set(body.name);
+    am.password = Set(body.password);
+    am.profile = Set(body.profile);
+    am.disabled = Set(body.disabled);
+    am.limit_uptime = Set(if tlimit == "0" { String::new() } else { tlimit });
+    am.limit_bytes_total = Set(dlimit);
+    am.comment = Set(comment);
+    am.sync_status = Set(sync_status.clone());
+    am.last_synced_at = Set(last_synced);
+    am.updated_at = Set(now);
+    am.update(&ctx.db).await?;
+
+    format::json(serde_json::json!({ "updated": true, "sync_status": sync_status }))
 }
 
 async fn generate_vouchers(
@@ -421,25 +637,26 @@ async fn generate_vouchers(
     Json(body): Json<GenerateVouchersReq>,
 ) -> Result<Response> {
     let qty = body.qty.clamp(1, 500);
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
+    let now = Utc::now().fixed_offset();
 
-    // Fetch profile metadata
-    let prof_rows = cli
-        .comm("/ip/hotspot/user/profile/print", &[("?name", &body.profile)])
-        .await
-        .map_err(|e| Error::BadRequest(e.to_string()))?;
-    let meta = prof_rows
-        .first()
-        .and_then(|r| r.get("on-login"))
-        .map(|s| parse_profile_on_login(s))
+    // Read profile metadata from local DB (no MikroTik call needed!)
+    let prof_local = hotspot_profiles::Entity::find()
+        .filter(hotspot_profiles::Column::RouterId.eq(router_id))
+        .filter(hotspot_profiles::Column::Name.eq(&body.profile))
+        .one(&ctx.db)
+        .await?;
+
+    let (validity, price, selling_price, lock_user) = prof_local
+        .as_ref()
+        .map(|p| (p.validity.clone(), p.price, p.selling_price, p.lock_user.eq_ignore_ascii_case("Enable")))
         .unwrap_or_default();
 
-    // Collision avoidance: fetch existing hotspot usernames once
-    let existing_rows = cli.comm("/ip/hotspot/user/print", &[(".proplist", "name")]).await.unwrap_or_default();
-    let mut existing_names: HashSet<String> = existing_rows
-        .into_iter()
-        .filter_map(|r| r.get("name").cloned())
-        .collect();
+    // Instant collision avoidance against local DB cache
+    let existing_rows = hotspot_vouchers::Entity::find()
+        .filter(hotspot_vouchers::Column::RouterId.eq(router_id))
+        .all(&ctx.db)
+        .await?;
+    let mut existing_names: HashSet<String> = existing_rows.into_iter().map(|r| r.name).collect();
 
     let rand_code: u16 = rand::rng().random_range(100..=999);
     let date_tag = Utc::now().format("%m.%d.%y").to_string();
@@ -450,7 +667,11 @@ async fn generate_vouchers(
     let dlimit = body.data_limit_bytes.unwrap_or(0);
     let dlimit_str = dlimit.to_string();
 
+    let mut cli_opt = connect_router(&ctx.db, router_id).await.ok().map(|(_, c)| c);
     let mut generated = Vec::with_capacity(qty);
+    let mut synced_count = 0usize;
+    let mut pending_count = 0usize;
+
     for _ in 0..qty {
         let mut creds = None;
         for _attempt in 0..20 {
@@ -464,39 +685,79 @@ async fn generate_vouchers(
             return bad_request("Failed to generate unique voucher codes without collision");
         };
 
-        cli.comm(
-            "/ip/hotspot/user/add",
-            &[
-                ("server", &body.server),
-                ("name", &u),
-                ("password", &p),
-                ("profile", &body.profile),
-                ("limit-uptime", &tlimit),
-                ("limit-bytes-total", &dlimit_str),
-                ("comment", &batch_code),
-            ],
-        )
-        .await
-        .map_err(|e| Error::BadRequest(e.to_string()))?;
+        let mut pushed_ok = false;
+        if let Some(ref mut cli) = cli_opt {
+            if cli
+                .comm(
+                    "/ip/hotspot/user/add",
+                    &[
+                        ("server", &body.server),
+                        ("name", &u),
+                        ("password", &p),
+                        ("profile", &body.profile),
+                        ("limit-uptime", &tlimit),
+                        ("limit-bytes-total", &dlimit_str),
+                        ("comment", &batch_code),
+                    ],
+                )
+                .await
+                .is_ok()
+            {
+                pushed_ok = true;
+            } else {
+                cli_opt = None;
+            }
+        }
+
+        let sync_status = if pushed_ok {
+            synced_count += 1;
+            "synced"
+        } else {
+            pending_count += 1;
+            "pending_push"
+        };
+
+        hotspot_vouchers::ActiveModel {
+            router_id: Set(router_id),
+            mikrotik_id: Set(None),
+            server: Set(body.server.clone()),
+            name: Set(u.clone()),
+            password: Set(p.clone()),
+            profile: Set(body.profile.clone()),
+            mac_address: Set(String::new()),
+            uptime: Set("0s".into()),
+            bytes_in: Set(0),
+            bytes_out: Set(0),
+            limit_uptime: Set(if tlimit == "0" { String::new() } else { tlimit.clone() }),
+            limit_bytes_total: Set(dlimit),
+            comment: Set(batch_code.clone()),
+            disabled: Set(false),
+            sync_status: Set(sync_status.to_string()),
+            last_synced_at: Set(if pushed_ok { Some(now) } else { None }),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&ctx.db)
+        .await?;
 
         generated.push(serde_json::json!({ "username": u, "password": p }));
     }
 
     let batch = voucher_batches::ActiveModel {
         router_id: Set(router_id),
-        batch_code: Set(batch_code.clone()),
+        batch_code: Set(batch_code),
         user_mode: Set(body.user_mode),
         qty: Set(qty as i32),
         profile_name: Set(body.profile),
         server_name: Set(body.server),
-        validity: Set(meta.validity),
-        price: Set(meta.price),
-        selling_price: Set(meta.selling_price),
+        validity: Set(validity),
+        price: Set(price),
+        selling_price: Set(selling_price),
         time_limit: Set(tlimit),
         data_limit_bytes: Set(dlimit),
-        lock_user: Set(meta.lock_user.eq_ignore_ascii_case("Enable")),
+        lock_user: Set(lock_user),
         comment: Set(adcomment),
-        created_at: Set(Utc::now().fixed_offset()),
+        created_at: Set(now),
         ..Default::default()
     }
     .insert(&ctx.db)
@@ -505,73 +766,165 @@ async fn generate_vouchers(
     format::json(serde_json::json!({
         "batch": batch,
         "vouchers": generated,
+        "synced_count": synced_count,
+        "pending_count": pending_count,
     }))
+}
+
+async fn delete_user_record(
+    db: &DatabaseConnection,
+    router_id: i32,
+    v: hotspot_vouchers::Model,
+    cli_opt: &mut Option<crate::mikrotik::RouterosClient>,
+) -> Result<()> {
+    let mut pushed_delete = v.mikrotik_id.is_none() && v.sync_status == "pending_push";
+    if let Some(cli) = cli_opt.as_mut() {
+        if let Some(ref mid) = v.mikrotik_id {
+            if cli.comm("/ip/hotspot/user/remove", &[(".id", mid)]).await.is_ok() {
+                pushed_delete = true;
+            }
+        } else if let Ok(found) = cli.comm("/ip/hotspot/user/print", &[("?name", &v.name)]).await {
+            if let Some(mid) = found.first().and_then(|r| r.get(".id")) {
+                if cli.comm("/ip/hotspot/user/remove", &[(".id", mid)]).await.is_ok() {
+                    pushed_delete = true;
+                }
+            } else {
+                pushed_delete = true;
+            }
+        }
+        if let Ok(sch) = cli.comm("/system/scheduler/print", &[("?name", &v.name)]).await {
+            if let Some(sid) = sch.first().and_then(|r| r.get(".id")) {
+                let _ = cli.comm("/system/scheduler/remove", &[(".id", sid)]).await;
+            }
+        }
+    }
+
+    if pushed_delete {
+        hotspot_vouchers::Entity::delete_by_id(v.id).exec(db).await?;
+    } else {
+        let mut am: hotspot_vouchers::ActiveModel = v.into_active_model();
+        am.sync_status = Set("pending_delete".to_string());
+        am.updated_at = Set(Utc::now().fixed_offset());
+        am.update(db).await?;
+    }
+    let _ = router_id;
+    Ok(())
 }
 
 async fn delete_user(
     _auth: auth_ext::JWTWithUser<users::Model>,
-    Path((router_id, user_id)): Path<(i32, String)>,
+    Path((router_id, user_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
-    if let Ok(u) = cli.comm("/ip/hotspot/user/print", &[("?.id", &user_id)]).await {
-        if let Some(uname) = u.first().and_then(|r| r.get("name")) {
-            if let Ok(sch) = cli.comm("/system/scheduler/print", &[("?name", uname)]).await {
-                if let Some(sid) = sch.first().and_then(|r| r.get(".id")) {
-                    let _ = cli.comm("/system/scheduler/remove", &[(".id", sid)]).await;
-                }
-            }
-        }
-    }
-    cli.comm("/ip/hotspot/user/remove", &[(".id", &user_id)])
-        .await
-        .map_err(|e| Error::BadRequest(e.to_string()))?;
+    let existing = find_local_voucher(&ctx.db, router_id, &user_key)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let mut cli_opt = connect_router(&ctx.db, router_id).await.ok().map(|(_, c)| c);
+    delete_user_record(&ctx.db, router_id, existing, &mut cli_opt).await?;
     format::json(serde_json::json!({ "deleted": true }))
 }
 
 async fn toggle_user(
     _auth: auth_ext::JWTWithUser<users::Model>,
-    Path((router_id, user_id)): Path<(i32, String)>,
+    Path((router_id, user_key)): Path<(i32, String)>,
     Query(q): Query<HashMap<String, String>>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
-    let disabled = if q.get("disabled").is_some_and(|v| v == "true") {
-        "yes"
-    } else {
-        "no"
-    };
-    cli.comm("/ip/hotspot/user/set", &[(".id", &user_id), ("disabled", disabled)])
-        .await
-        .map_err(|e| Error::BadRequest(e.to_string()))?;
-    format::json(serde_json::json!({ "updated": true }))
+    let existing = find_local_voucher(&ctx.db, router_id, &user_key)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let disabled_bool = q.get("disabled").is_some_and(|v| v == "true");
+    let disabled_str = if disabled_bool { "yes" } else { "no" };
+
+    let mut sync_status = "pending_push".to_string();
+    let mut last_synced = existing.last_synced_at;
+    let now = Utc::now().fixed_offset();
+
+    if let Ok((_router, mut cli)) = connect_router(&ctx.db, router_id).await {
+        let mid_opt = if let Some(ref mid) = existing.mikrotik_id {
+            Some(mid.clone())
+        } else {
+            cli.comm("/ip/hotspot/user/print", &[("?name", &existing.name)])
+                .await
+                .ok()
+                .and_then(|rows| rows.first().and_then(|r| r.get(".id").cloned()))
+        };
+        if let Some(mid) = mid_opt {
+            if cli
+                .comm("/ip/hotspot/user/set", &[(".id", &mid), ("disabled", disabled_str)])
+                .await
+                .is_ok()
+            {
+                sync_status = "synced".to_string();
+                last_synced = Some(now);
+            }
+        }
+    }
+
+    let mut am: hotspot_vouchers::ActiveModel = existing.into_active_model();
+    am.disabled = Set(disabled_bool);
+    am.sync_status = Set(sync_status.clone());
+    am.last_synced_at = Set(last_synced);
+    am.updated_at = Set(now);
+    am.update(&ctx.db).await?;
+
+    format::json(serde_json::json!({ "updated": true, "sync_status": sync_status }))
 }
 
 async fn reset_user(
     _auth: auth_ext::JWTWithUser<users::Model>,
-    Path((router_id, user_id)): Path<(i32, String)>,
+    Path((router_id, user_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
-    cli.comm(
-        "/ip/hotspot/user/set",
-        &[(".id", &user_id), ("limit-uptime", "0"), ("comment", "")],
-    )
-    .await
-    .map_err(|e| Error::BadRequest(e.to_string()))?;
-    cli.comm("/ip/hotspot/user/reset-counters", &[(".id", &user_id)])
-        .await
-        .map_err(|e| Error::BadRequest(e.to_string()))?;
+    let existing = find_local_voucher(&ctx.db, router_id, &user_key)
+        .await?
+        .ok_or(Error::NotFound)?;
 
-    if let Ok(u) = cli.comm("/ip/hotspot/user/print", &[("?.id", &user_id)]).await {
-        if let Some(uname) = u.first().and_then(|r| r.get("name")) {
-            if let Ok(sch) = cli.comm("/system/scheduler/print", &[("?name", uname)]).await {
-                if let Some(sid) = sch.first().and_then(|r| r.get(".id")) {
-                    let _ = cli.comm("/system/scheduler/remove", &[(".id", sid)]).await;
+    let mut sync_status = "pending_push".to_string();
+    let mut last_synced = existing.last_synced_at;
+    let now = Utc::now().fixed_offset();
+
+    if let Ok((_router, mut cli)) = connect_router(&ctx.db, router_id).await {
+        let mid_opt = if let Some(ref mid) = existing.mikrotik_id {
+            Some(mid.clone())
+        } else {
+            cli.comm("/ip/hotspot/user/print", &[("?name", &existing.name)])
+                .await
+                .ok()
+                .and_then(|rows| rows.first().and_then(|r| r.get(".id").cloned()))
+        };
+        if let Some(mid) = mid_opt {
+            if cli
+                .comm(
+                    "/ip/hotspot/user/set",
+                    &[(".id", &mid), ("limit-uptime", "0"), ("comment", "")],
+                )
+                .await
+                .is_ok()
+            {
+                let _ = cli.comm("/ip/hotspot/user/reset-counters", &[(".id", &mid)]).await;
+                if let Ok(sch) = cli.comm("/system/scheduler/print", &[("?name", &existing.name)]).await {
+                    if let Some(sid) = sch.first().and_then(|r| r.get(".id")) {
+                        let _ = cli.comm("/system/scheduler/remove", &[(".id", sid)]).await;
+                    }
                 }
+                sync_status = "synced".to_string();
+                last_synced = Some(now);
             }
         }
     }
+
+    let mut am: hotspot_vouchers::ActiveModel = existing.into_active_model();
+    am.limit_uptime = Set(String::new());
+    am.comment = Set(String::new());
+    am.uptime = Set("0s".into());
+    am.bytes_in = Set(0);
+    am.bytes_out = Set(0);
+    am.sync_status = Set(sync_status);
+    am.last_synced_at = Set(last_synced);
+    am.updated_at = Set(now);
+    am.update(&ctx.db).await?;
+
     format::json(serde_json::json!({ "reset": true }))
 }
 
@@ -585,18 +938,17 @@ async fn remove_by_comment(
     if comment.is_empty() {
         return bad_request("Missing comment query param");
     }
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
-    let users_to_del = cli
-        .comm(
-            "/ip/hotspot/user/print",
-            &[("?comment", &comment), ("?uptime", "00:00:00")],
-        )
-        .await
-        .map_err(|e| Error::BadRequest(e.to_string()))?;
+    let matches = hotspot_vouchers::Entity::find()
+        .filter(hotspot_vouchers::Column::RouterId.eq(router_id))
+        .filter(hotspot_vouchers::Column::Comment.eq(&comment))
+        .all(&ctx.db)
+        .await?;
+
+    let mut cli_opt = connect_router(&ctx.db, router_id).await.ok().map(|(_, c)| c);
     let mut removed = 0usize;
-    for u in users_to_del {
-        if let Some(id) = u.get(".id") {
-            let _ = cli.comm("/ip/hotspot/user/remove", &[(".id", id)]).await;
+    for v in matches {
+        if v.uptime == "0s" || v.uptime == "00:00:00" || v.uptime.is_empty() {
+            delete_user_record(&ctx.db, router_id, v, &mut cli_opt).await?;
             removed += 1;
         }
     }
@@ -608,17 +960,17 @@ async fn remove_expired(
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
-    let expired = cli
-        .comm("/ip/hotspot/user/print", &[("?limit-uptime", "1s")])
-        .await
-        .map_err(|e| Error::BadRequest(e.to_string()))?;
+    let expired = hotspot_vouchers::Entity::find()
+        .filter(hotspot_vouchers::Column::RouterId.eq(router_id))
+        .filter(hotspot_vouchers::Column::LimitUptime.eq("1s"))
+        .all(&ctx.db)
+        .await?;
+
+    let mut cli_opt = connect_router(&ctx.db, router_id).await.ok().map(|(_, c)| c);
     let mut removed = 0usize;
-    for u in expired {
-        if let Some(id) = u.get(".id") {
-            let _ = cli.comm("/ip/hotspot/user/remove", &[(".id", id)]).await;
-            removed += 1;
-        }
+    for v in expired {
+        delete_user_record(&ctx.db, router_id, v, &mut cli_opt).await?;
+        removed += 1;
     }
     format::json(serde_json::json!({ "removed": removed }))
 }
@@ -629,10 +981,11 @@ async fn bulk_remove_users(
     State(ctx): State<AppContext>,
     Json(body): Json<BulkIdsReq>,
 ) -> Result<Response> {
-    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
+    let mut cli_opt = connect_router(&ctx.db, router_id).await.ok().map(|(_, c)| c);
     let mut removed = 0usize;
-    for id in body.ids {
-        if cli.comm("/ip/hotspot/user/remove", &[(".id", &id)]).await.is_ok() {
+    for key in body.ids {
+        if let Some(v) = find_local_voucher(&ctx.db, router_id, &key).await? {
+            delete_user_record(&ctx.db, router_id, v, &mut cli_opt).await?;
             removed += 1;
         }
     }

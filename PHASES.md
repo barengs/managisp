@@ -16,6 +16,7 @@ Dokumen ini memantau seluruh fase penulisan ulang **MIKHMON v3** ke arsitektur m
 | **Fase 5** | Monitoring Jaringan, DHCP, System Tools & PPP | `[x]` | Active, Hosts, IP Binding, Cookies, Logs, DHCP, Scheduler, Reboot/Shutdown, PPP |
 | **Fase 6** | Billing, Sales Report Sync & Analytics | `[x]` | Sinkronisasi `/system/script` ke DB lokal, grafik penjualan harian, ekspor CSV/Print |
 | **Fase 7** | Pengujian, Integrasi Frontend-Backend & Build Produksi | `[x]` | Unit tests Rust (`7/7` pass), `npm run build` pass, static SPA serving `frontend/dist` |
+| **Fase 8** | Cache Database Lokal & Sinkronisasi Otomatis MikroTik | `[x]` | Tabel `hotspot_profiles`, `hotspot_vouchers`, `ppp_profiles`, `ppp_secrets`, auto-sync scheduler & write-through fallback |
 
 > **Catatan Verifikasi:** Seluruh unit test Rust, migrasi SeaORM SQLite, registrasi route Loco (`cargo run -- routes`), dan kompilasi production bundle React (`tsc -b && vite build`) telah diuji lulus. Uji end-to-end terhadap router MikroTik aktif (`docker-compose up -d`) disiapkan untuk tahap *live lab testing*.
 
@@ -67,3 +68,11 @@ Dokumen ini memantau seluruh fase penulisan ulang **MIKHMON v3** ke arsitektur m
 - [x] Static SPA serving `frontend/dist` dari Loco.rs
 - [x] Unit tests Rust (`cargo test`: 7/7 pass) & migrasi DB (`cargo run -- db migrate`)
 - [x] Verifikasi build produksi frontend (`npm run build`) dan registrasi route Loco (`cargo run -- routes`)
+
+### Fase 8: Cache Database Lokal & Sinkronisasi Otomatis MikroTik
+- [x] Migrasi PostgreSQL/SQLite (`m20261205_000002_create_sync_cache_tables`) untuk `hotspot_profiles`, `hotspot_vouchers`, `ppp_profiles`, `ppp_secrets`, dan metadata sync pada `routers` (`sync_interval_sec`, `last_synced_at`, `last_sync_status`, `last_sync_error`)
+- [x] Service sinkronisasi dua arah (`src/services/sync_service.rs`) dengan mutex per-router: push item `pending_push`/`pending_delete` ke MikroTik lalu pull rekonsiliasi data otoritatif + sales record dari MikroTik ke PostgreSQL
+- [x] Background auto-sync scheduler di `Hooks::before_run` untuk menyinkronkan tiap router sesuai `sync_interval_sec`
+- [x] Controller DB-first (`hotspot`, `ppp`, `quick_print`, `public_status`) dengan write-through ke MikroTik & fallback antrean `pending_push`/`pending_delete` saat router offline
+- [x] Pembaruan UI React (`SessionsPage`, `HotspotProfilesPage`, `HotspotUsersPage`, `PppPage`) untuk pengaturan interval sync, status sinkronisasi, tombol Sync manual, dan badge `pending sync`
+- [x] Kolom kelengkapan data pelanggan lokal (nullable) pada `ppp_secrets`: `nama_pengguna`, `alamat`, `no_hp`, `lat`, `lang` (tidak dikirim ke MikroTik)

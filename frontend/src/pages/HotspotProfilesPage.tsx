@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Edit3, Plus, Trash2 } from 'lucide-react';
-import { api, formatCurrency, HotspotProfile, RouterItem } from '../lib/api';
+import { Edit3, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { api, formatCurrency, HotspotProfile, RouterItem, SyncReport, SyncStatusInfo } from '../lib/api';
 
 const emptyProfile = {
   name: '',
@@ -24,19 +24,43 @@ export const HotspotProfilesPage: React.FC = () => {
   const [profiles, setProfiles] = useState<HotspotProfile[]>([]);
   const [pools, setPools] = useState<string[]>([]);
   const [queues, setQueues] = useState<string[]>([]);
+  const [syncInfo, setSyncInfo] = useState<SyncStatusInfo | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(emptyProfile);
 
-  const load = async () => {
+  const load = async (refresh = false) => {
     const [r, data] = await Promise.all([
       api<RouterItem>(`/api/routers/${rid}`),
-      api<{ profiles: HotspotProfile[]; pools: string[]; queues: string[] }>(`/api/routers/${rid}/hotspot/profiles`),
+      api<{ profiles: HotspotProfile[]; pools: string[]; queues: string[]; sync?: SyncStatusInfo }>(
+        `/api/routers/${rid}/hotspot/profiles${refresh ? '?refresh=true' : ''}`,
+      ),
     ]);
     setRouter(r);
     setProfiles(data.profiles);
     setPools(data.pools);
     setQueues(data.queues);
+    if (data.sync) setSyncInfo(data.sync);
+  };
+
+  const handleSync = async () => {
+    setSyncing(true);
+    setStatusMsg(null);
+    try {
+      const res = await api<SyncReport>(`/api/routers/${rid}/sync`, { method: 'POST' });
+      setStatusMsg(
+        res.ok
+          ? `Sync selesai: ${res.hotspot_profiles} profil hotspot, ${res.hotspot_vouchers} voucher.`
+          : `Sync gagal: ${res.error ?? 'MikroTik tidak terjangkau (data tetap tersimpan lokal)'}`,
+      );
+      await load();
+    } catch (err: unknown) {
+      setStatusMsg(err instanceof Error ? err.message : 'Sync gagal');
+    } finally {
+      setSyncing(false);
+    }
   };
 
   useEffect(() => {
@@ -74,24 +98,48 @@ export const HotspotProfilesPage: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Hotspot User Profiles</h1>
           <p className="text-xs text-slate-400">
-            Titik hijau menandakan scheduler Monitor Profile aktif di MikroTik; oranye berarti tidak aktif.
+            Data tersimpan di database lokal. Titik hijau menandakan scheduler Monitor Profile aktif; badge kuning menandakan menunggu sinkronisasi ke MikroTik.
           </p>
+          {syncInfo && (
+            <p className="text-[11px] text-slate-400 mt-1">
+              Sync terakhir: {syncInfo.last_synced_at ? new Date(syncInfo.last_synced_at).toLocaleString('id-ID') : 'Belum pernah'} • Status:{' '}
+              <span className={syncInfo.last_sync_status === 'error' ? 'text-rose-400' : 'text-emerald-400'}>
+                {syncInfo.last_sync_status}
+              </span>
+              {syncInfo.sync_interval_sec > 0 ? ` (Auto tiap ${Math.round(syncInfo.sync_interval_sec / 60)}m)` : ' (Manual)'}
+            </p>
+          )}
         </div>
-        <button
-          onClick={() => {
-            setEditingId(null);
-            setForm(emptyProfile);
-            setShowForm(true);
-          }}
-          className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-semibold cursor-pointer"
-        >
-          <Plus className="w-4 h-4" /> Tambah Profile
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleSync}
+            disabled={syncing}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sm font-medium cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} /> Sync dari MikroTik
+          </button>
+          <button
+            onClick={() => {
+              setEditingId(null);
+              setForm(emptyProfile);
+              setShowForm(true);
+            }}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-semibold cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> Tambah Profile
+          </button>
+        </div>
       </div>
+
+      {statusMsg && (
+        <div className="p-3 rounded-lg bg-slate-900 border border-sky-800 text-sky-200 text-sm">
+          {statusMsg}
+        </div>
+      )}
 
       {showForm && (
         <form onSubmit={handleSave} className="bg-slate-900 border border-slate-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
@@ -101,10 +149,17 @@ export const HotspotProfilesPage: React.FC = () => {
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Address Pool</label>
-            <select value={form.address_pool} onChange={(e) => setForm({ ...form, address_pool: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700">
-              <option value="none">none</option>
-              {pools.map((p) => <option key={p} value={p}>{p}</option>)}
-            </select>
+            <input
+              list="hotspot-pools-list"
+              value={form.address_pool}
+              onChange={(e) => setForm({ ...form, address_pool: e.target.value })}
+              placeholder="none"
+              className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700"
+            />
+            <datalist id="hotspot-pools-list">
+              <option value="none" />
+              {pools.map((p) => <option key={p} value={p} />)}
+            </datalist>
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Shared Users</label>
@@ -147,10 +202,17 @@ export const HotspotProfilesPage: React.FC = () => {
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Parent Queue</label>
-            <select value={form.parent_queue} onChange={(e) => setForm({ ...form, parent_queue: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700">
-              <option value="none">none</option>
-              {queues.map((q) => <option key={q} value={q}>{q}</option>)}
-            </select>
+            <input
+              list="hotspot-queues-list"
+              value={form.parent_queue}
+              onChange={(e) => setForm({ ...form, parent_queue: e.target.value })}
+              placeholder="none"
+              className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700"
+            />
+            <datalist id="hotspot-queues-list">
+              <option value="none" />
+              {queues.map((q) => <option key={q} value={q} />)}
+            </datalist>
           </div>
           <div className="md:col-span-3 flex justify-end gap-2">
             <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 rounded bg-slate-800 cursor-pointer">Batal</button>
@@ -214,7 +276,12 @@ export const HotspotProfilesPage: React.FC = () => {
                 </td>
                 <td className="p-3 font-medium flex items-center gap-2">
                   <span className={`w-2.5 h-2.5 rounded-full ${p.monitor_active ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                  {p.name}
+                  <span>{p.name}</span>
+                  {p.sync_status === 'pending_push' && (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-950 text-amber-300 border border-amber-800/60">
+                      pending sync
+                    </span>
+                  )}
                 </td>
                 <td className="p-3">{p.shared_users}</td>
                 <td className="p-3 text-slate-300">{p.rate_limit || '—'}</td>

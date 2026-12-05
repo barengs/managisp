@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
-import { Download, Lock, Plus, Printer, RotateCcw, Search, Ticket, Trash2, Unlock } from 'lucide-react';
-import { api, formatCurrency, HotspotProfile, HotspotUser, RouterItem, VoucherTemplate } from '../lib/api';
+import { Download, Lock, Plus, Printer, RefreshCw, RotateCcw, Search, Ticket, Trash2, Unlock } from 'lucide-react';
+import { api, formatCurrency, HotspotProfile, HotspotUser, RouterItem, SyncReport, SyncStatusInfo, VoucherTemplate } from '../lib/api';
 import { VoucherCard } from '../components/VoucherRenderer';
 
 export const HotspotUsersPage: React.FC = () => {
@@ -14,6 +14,8 @@ export const HotspotUsersPage: React.FC = () => {
   const [profiles, setProfiles] = useState<HotspotProfile[]>([]);
   const [servers, setServers] = useState<string[]>([]);
   const [templates, setTemplates] = useState<VoucherTemplate[]>([]);
+  const [syncInfo, setSyncInfo] = useState<SyncStatusInfo | null>(null);
+  const [syncing, setSyncing] = useState(false);
 
   const [filterProfile, setFilterProfile] = useState(searchParams.get('profile') || 'all');
   const [filterComment, setFilterComment] = useState('');
@@ -55,16 +57,35 @@ export const HotspotUsersPage: React.FC = () => {
   const loadMeta = async () => {
     const [r, profData, tpls] = await Promise.all([
       api<RouterItem>(`/api/routers/${rid}`),
-      api<{ profiles: HotspotProfile[]; servers: string[] }>(`/api/routers/${rid}/hotspot/profiles`),
+      api<{ profiles: HotspotProfile[]; servers: string[]; sync?: SyncStatusInfo }>(`/api/routers/${rid}/hotspot/profiles`),
       api<VoucherTemplate[]>('/api/templates'),
     ]);
     setRouter(r);
     setProfiles(profData.profiles);
     setServers(profData.servers);
     setTemplates(tpls);
+    if (profData.sync) setSyncInfo(profData.sync);
     if (profData.profiles.length > 0) {
       setAddForm((f) => ({ ...f, profile: f.profile || profData.profiles[0].name }));
       setGenForm((f) => ({ ...f, profile: f.profile || profData.profiles[0].name }));
+    }
+  };
+
+  const handleSync = async () => {
+    setSyncing(true);
+    setMsg(null);
+    try {
+      const res = await api<SyncReport>(`/api/routers/${rid}/sync`, { method: 'POST' });
+      setMsg(
+        res.ok
+          ? `Sync selesai: ${res.hotspot_vouchers} voucher hotspot, ${res.hotspot_profiles} profil.`
+          : `Sync gagal: ${res.error ?? 'MikroTik tidak terjangkau (perubahan lokal tetap tersimpan)'}`,
+      );
+      await Promise.all([loadMeta(), loadUsers()]);
+    } catch (err: unknown) {
+      setMsg(err instanceof Error ? err.message : 'Sync gagal');
+    } finally {
+      setSyncing(false);
     }
   };
 
@@ -178,8 +199,25 @@ export const HotspotUsersPage: React.FC = () => {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 no-print">
-        <h1 className="text-2xl font-bold">Hotspot Users ({filteredUsers.length})</h1>
+        <div>
+          <h1 className="text-2xl font-bold">Hotspot Users ({filteredUsers.length})</h1>
+          {syncInfo && (
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Sumber: Database Lokal • Sync terakhir: {syncInfo.last_synced_at ? new Date(syncInfo.last_synced_at).toLocaleString('id-ID') : 'Belum pernah'} • Status:{' '}
+              <span className={syncInfo.last_sync_status === 'error' ? 'text-rose-400' : 'text-emerald-400'}>
+                {syncInfo.last_sync_status}
+              </span>
+            </p>
+          )}
+        </div>
         <div className="flex flex-wrap gap-2 text-sm">
+          <button
+            onClick={handleSync}
+            disabled={syncing}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 font-medium cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} /> Sync
+          </button>
           <button
             onClick={() => setModalMode('add')}
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 font-medium cursor-pointer"
@@ -409,7 +447,16 @@ export const HotspotUsersPage: React.FC = () => {
                   </button>
                 </td>
                 <td className="p-3 text-slate-400">{u.server}</td>
-                <td className="p-3 font-medium text-white">{u.name}</td>
+                <td className="p-3 font-medium text-white">
+                  <div className="flex items-center gap-1.5">
+                    <span>{u.name}</span>
+                    {u.sync_status === 'pending_push' && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-950 text-amber-300 border border-amber-800/60">
+                        pending
+                      </span>
+                    )}
+                  </div>
+                </td>
                 <td className="p-3">{u.profile}</td>
                 <td className="p-3 text-xs text-slate-400">{u.mac_address}</td>
                 <td className="p-3 text-right">{u.uptime}</td>
@@ -436,10 +483,17 @@ export const HotspotUsersPage: React.FC = () => {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="text-slate-400 block mb-1">Server</label>
-                <select value={addForm.server} onChange={(e) => setAddForm({ ...addForm, server: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700">
-                  <option value="all">all</option>
-                  {servers.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
+                <input
+                  list="hotspot-servers-list"
+                  value={addForm.server}
+                  onChange={(e) => setAddForm({ ...addForm, server: e.target.value })}
+                  placeholder="all"
+                  className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700"
+                />
+                <datalist id="hotspot-servers-list">
+                  <option value="all" />
+                  {servers.map((s) => <option key={s} value={s} />)}
+                </datalist>
               </div>
               <div>
                 <label className="text-slate-400 block mb-1">Profile</label>
@@ -494,10 +548,17 @@ export const HotspotUsersPage: React.FC = () => {
               </div>
               <div>
                 <label className="text-slate-400 block mb-1">Server</label>
-                <select value={genForm.server} onChange={(e) => setGenForm({ ...genForm, server: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700">
-                  <option value="all">all</option>
-                  {servers.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
+                <input
+                  list="hotspot-gen-servers-list"
+                  value={genForm.server}
+                  onChange={(e) => setGenForm({ ...genForm, server: e.target.value })}
+                  placeholder="all"
+                  className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700"
+                />
+                <datalist id="hotspot-gen-servers-list">
+                  <option value="all" />
+                  {servers.map((s) => <option key={s} value={s} />)}
+                </datalist>
               </div>
               <div>
                 <label className="text-slate-400 block mb-1">User Mode</label>

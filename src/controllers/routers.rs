@@ -9,6 +9,7 @@ use crate::{
     crypto::{decrypt_secret, encrypt_secret},
     mikrotik::RouterosClient,
     models::{routers, users},
+    services::sync_service::sync_router,
 };
 
 #[derive(Deserialize)]
@@ -27,6 +28,7 @@ pub struct RouterPayload {
     pub idle_timeout_min: Option<i32>,
     pub live_report: Option<bool>,
     pub info_landing: Option<String>,
+    pub sync_interval_sec: Option<i32>,
 }
 
 fn sanitize_session_name(raw: &str) -> Result<String> {
@@ -103,12 +105,22 @@ async fn create_router(
         live_report: Set(body.live_report.unwrap_or(true)),
         info_landing: Set(body.info_landing.unwrap_or_default()),
         logo_filename: Set(None),
+        sync_interval_sec: Set(body.sync_interval_sec.unwrap_or(300).max(0)),
+        last_synced_at: Set(None),
+        last_sync_status: Set("never".to_string()),
+        last_sync_error: Set(None),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
     }
     .insert(&ctx.db)
     .await?;
+
+    let db_clone = ctx.db.clone();
+    let rid = created.id;
+    tokio::spawn(async move {
+        let _ = sync_router(&db_clone, rid).await;
+    });
 
     format::json(created)
 }
@@ -160,6 +172,9 @@ async fn update_router(
     }
     if let Some(il) = body.info_landing {
         am.info_landing = Set(il);
+    }
+    if let Some(si) = body.sync_interval_sec {
+        am.sync_interval_sec = Set(si.max(0));
     }
     am.updated_at = Set(Utc::now().fixed_offset());
 
@@ -231,6 +246,11 @@ async fn test_connect(
                 .and_then(|rows| rows.first().and_then(|r| r.get("version").cloned()))
                 .unwrap_or_default();
 
+            let db_clone = ctx.db.clone();
+            tokio::spawn(async move {
+                let _ = sync_router(&db_clone, id).await;
+            });
+
             format::json(serde_json::json!({
                 "connected": true,
                 "identity": ident,
@@ -242,6 +262,19 @@ async fn test_connect(
             "error": e.to_string(),
         })),
     }
+}
+
+async fn trigger_sync(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let _router = routers::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let report = sync_router(&ctx.db, id).await;
+    format::json(report)
 }
 
 async fn upload_logo(
@@ -268,7 +301,6 @@ async fn upload_logo(
             if bytes.len() > 2 * 1024 * 1024 {
                 return bad_request("Logo exceeds 2MB limit");
             }
-            // Validate PNG or JPEG magic bytes to block arbitrary file upload
             let is_png = bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]);
             let is_jpg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
             if !is_png && !is_jpg {
@@ -325,6 +357,7 @@ pub fn routes() -> Routes {
         )
         .add("/routers/{id}/ping", post(ping_router))
         .add("/routers/{id}/connect", post(test_connect))
+        .add("/routers/{id}/sync", post(trigger_sync))
         .add("/routers/{id}/logo", post(upload_logo))
         .add("/uploads/{filename}", get(serve_upload))
 }
