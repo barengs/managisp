@@ -40,6 +40,11 @@ Lihat [PHASES.md](./PHASES.md) untuk daftar fase pengerjaan dan status implement
    cargo run -p migration -- fresh  # Reset & migrasi ulang semua tabel
    cargo run -p migration -- down   # Rollback migrasi terakhir
    ```
+   > **Catatan PostgreSQL 15+:** Jika muncul error `permission denied for schema public`, pastikan user `DB_USERNAME` menjadi pemilik database atau diberi hak akses schema `public`:
+   > ```sql
+   > ALTER DATABASE managisp OWNER TO <db_username>;
+   > GRANT ALL ON SCHEMA public TO <db_username>;
+   > ```
 
 ## Menjalankan Development
 
