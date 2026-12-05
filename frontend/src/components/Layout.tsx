@@ -14,6 +14,7 @@ import {
   Router as RouterIcon,
   Settings,
   Shield,
+  ShieldAlert,
   Ticket,
   Users,
   Wifi,
@@ -128,6 +129,7 @@ export const Layout: React.FC = () => {
               {navLink(`/r/${routerId}/vouchers`, 'Voucher Batches', <Ticket className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/active`, 'Active / Hosts / IP', <Wifi className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/ppp`, 'PPP (Secret & Active)', <Shield className="w-4 h-4" />)}
+              {navLink(`/r/${routerId}/auto-isolir`, 'Auto Isolir PPPoE', <ShieldAlert className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/network`, 'DHCP, Traffic & Sys', <Network className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/reports`, 'Sales Report', <BarChart3 className="w-4 h-4" />)}
             </>

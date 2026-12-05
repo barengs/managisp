@@ -9,6 +9,7 @@ import { HotspotUsersPage } from './pages/HotspotUsersPage';
 import { LoginPage } from './pages/LoginPage';
 import { NetworkToolsPage } from './pages/NetworkToolsPage';
 import { PppPage } from './pages/PppPage';
+import { AutoIsolirPage } from './pages/AutoIsolirPage';
 import { PublicStatusPage } from './pages/PublicStatusPage';
 import { QuickPrintPage } from './pages/QuickPrintPage';
 import { ReportsPage } from './pages/ReportsPage';
@@ -47,6 +48,7 @@ export function App() {
           <Route path="r/:routerId/vouchers" element={<VoucherBatchesPage />} />
           <Route path="r/:routerId/active" element={<HotspotActivePage />} />
           <Route path="r/:routerId/ppp" element={<PppPage />} />
+          <Route path="r/:routerId/auto-isolir" element={<AutoIsolirPage />} />
           <Route path="r/:routerId/network" element={<NetworkToolsPage />} />
           <Route path="r/:routerId/reports" element={<ReportsPage />} />
         </Route>

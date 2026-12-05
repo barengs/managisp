@@ -264,9 +264,19 @@ export async function api<T = unknown>(path: string, init?: RequestInit): Promis
       const parsed = JSON.parse(text);
       msg = parsed.description || parsed.error || parsed.message || text;
     } catch {
-      // keep raw text
+      if (text.trimStart().startsWith('<')) {
+        msg = `HTTP ${res.status}: Respons HTML dari server (pastikan backend ManagISP versi terbaru sudah di-build & restart).`;
+      }
     }
     throw new Error(msg || `HTTP ${res.status}`);
+  }
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    const bodyText = await res.text();
+    if (bodyText.trimStart().startsWith('<')) {
+      throw new Error(`Endpoint ${path} mengembalikan HTML (server backend perlu di-restart dengan build terbaru).`);
+    }
+    return JSON.parse(bodyText);
   }
   return res.json();
 }
