@@ -9,7 +9,9 @@ interface MapPickerProps {
   onChange: (lat: string, lang: string) => void;
 }
 
-const DEFAULT_CENTER: [number, number] = [-2.5489, 118.0149];
+// Palengaan Dajah, Kec. Palengaan, Kab. Pamekasan, Jawa Timur
+const DEFAULT_CENTER: [number, number] = [-7.0331, 113.42];
+const DEFAULT_ZOOM = 14;
 
 function createPinIcon(): L.DivIcon {
   return L.divIcon({
@@ -40,7 +42,7 @@ export const MapPicker: React.FC<MapPickerProps> = ({ lat, lang, onChange }) => 
     if (!containerRef.current || mapRef.current) return;
 
     const initialCenter: [number, number] = hasCoords ? [parsedLat, parsedLng] : DEFAULT_CENTER;
-    const initialZoom = hasCoords ? 15 : 4;
+    const initialZoom = hasCoords ? 16 : DEFAULT_ZOOM;
 
     const map = L.map(containerRef.current, {
       center: initialCenter,
