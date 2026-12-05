@@ -1,0 +1,28 @@
+logger:
+  enable: false
+  level: off
+  format: compact
+
+server:
+  port: 5155
+  binding: 127.0.0.1
+  host: http://localhost:5155
+
+database:
+  uri: "sqlite::memory:"
+  enable_logging: false
+  min_connections: 1
+  max_connections: 1
+  connect_timeout: 500
+  idle_timeout: 500
+  auto_migrate: true
+  dangerously_truncate: false
+  dangerously_recreate: false
+
+workers:
+  mode: ForegroundBlocking
+
+auth:
+  jwt:
+    secret: "bWFuYWdpc3AtdGVzdC1qd3Qtc2VjcmV0LWtleS0wMTIzNDU2Nzg5"
+    expiration: 3600

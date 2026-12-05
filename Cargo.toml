@@ -1,0 +1,35 @@
+[workspace]
+members = [".", "migration"]
+resolver = "2"
+
+[package]
+name = "managisp"
+version = "0.1.0"
+edition = "2024"
+description = "Modern rewrite of MIKHMON v3 using Loco.rs (Rust) and React"
+
+[dependencies]
+loco-rs = { version = "1.4.0", default-features = true }
+migration = { path = "migration" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.45", features = ["full"] }
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
+futures-util = "0.3"
+sea-orm = { version = "2.0", features = ["runtime-tokio-rustls", "macros", "sqlx-sqlite", "sqlx-postgres"] }
+chrono = { version = "0.4", features = ["serde"] }
+dashmap = "6"
+uuid = { version = "1.10", features = ["v4"] }
+rand = "0.9"
+aes-gcm = "0.10"
+base64 = "0.22"
+sha2 = "0.10"
+md-5 = "0.10"
+hex = "0.4"
+tracing = "0.1"
+tokio-rustls = "0.26"
+rustls-pki-types = "1"
+
+[dev-dependencies]
+tokio = { version = "1.45", features = ["full", "test-util"] }

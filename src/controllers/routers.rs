@@ -1,0 +1,330 @@
+use axum::extract::Multipart;
+use chrono::Utc;
+use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use serde::Deserialize;
+use std::path::PathBuf;
+
+use crate::{
+    crypto::{decrypt_secret, encrypt_secret},
+    mikrotik::RouterosClient,
+    models::{routers, users},
+};
+
+#[derive(Deserialize)]
+pub struct RouterPayload {
+    pub session_name: String,
+    pub host: String,
+    pub port: Option<i32>,
+    pub use_ssl: Option<bool>,
+    pub api_user: String,
+    pub api_password: Option<String>,
+    pub hotspot_name: String,
+    pub dns_name: String,
+    pub currency: Option<String>,
+    pub auto_reload_sec: Option<i32>,
+    pub traffic_iface: Option<i32>,
+    pub idle_timeout_min: Option<i32>,
+    pub live_report: Option<bool>,
+    pub info_landing: Option<String>,
+}
+
+fn sanitize_session_name(raw: &str) -> Result<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_whitespace() { '-' } else { c })
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("mikhmon") {
+        return Err(Error::BadRequest(
+            "Invalid session name (empty or reserved 'mikhmon')".to_string(),
+        ));
+    }
+    Ok(cleaned)
+}
+
+async fn list_routers(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let items = routers::Entity::find()
+        .order_by_asc(routers::Column::Id)
+        .all(&ctx.db)
+        .await?;
+    format::json(items)
+}
+
+async fn get_one(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let item = routers::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    format::json(item)
+}
+
+async fn create_router(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<RouterPayload>,
+) -> Result<Response> {
+    let session_name = sanitize_session_name(&body.session_name)?;
+    if routers::Entity::find()
+        .filter(routers::Column::SessionName.eq(&session_name))
+        .one(&ctx.db)
+        .await?
+        .is_some()
+    {
+        return bad_request("Session name already exists");
+    }
+
+    let enc_pass = encrypt_secret(body.api_password.as_deref().unwrap_or(""))
+        .map_err(|_| Error::InternalServerError)?;
+    let now = Utc::now().fixed_offset();
+    let reload = body.auto_reload_sec.unwrap_or(10).max(10);
+
+    let created = routers::ActiveModel {
+        session_name: Set(session_name),
+        host: Set(body.host.trim().to_string()),
+        port: Set(body.port.unwrap_or(8728)),
+        use_ssl: Set(body.use_ssl.unwrap_or(false)),
+        api_user: Set(body.api_user.trim().to_string()),
+        api_password_enc: Set(enc_pass),
+        hotspot_name: Set(body.hotspot_name.trim().to_string()),
+        dns_name: Set(body.dns_name.trim().to_string()),
+        currency: Set(body.currency.unwrap_or_else(|| "Rp".to_string())),
+        auto_reload_sec: Set(reload),
+        traffic_iface: Set(body.traffic_iface.unwrap_or(1).max(1)),
+        idle_timeout_min: Set(body.idle_timeout_min.unwrap_or(10)),
+        live_report: Set(body.live_report.unwrap_or(true)),
+        info_landing: Set(body.info_landing.unwrap_or_default()),
+        logo_filename: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&ctx.db)
+    .await?;
+
+    format::json(created)
+}
+
+async fn update_router(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<RouterPayload>,
+) -> Result<Response> {
+    let existing = routers::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    let session_name = sanitize_session_name(&body.session_name)?;
+    let mut am: routers::ActiveModel = existing.into_active_model();
+    am.session_name = Set(session_name);
+    am.host = Set(body.host.trim().to_string());
+    if let Some(p) = body.port {
+        am.port = Set(p);
+    }
+    if let Some(ssl) = body.use_ssl {
+        am.use_ssl = Set(ssl);
+    }
+    am.api_user = Set(body.api_user.trim().to_string());
+    if let Some(new_pw) = body.api_password.as_deref() {
+        if !new_pw.is_empty() {
+            let enc = encrypt_secret(new_pw).map_err(|_| Error::InternalServerError)?;
+            am.api_password_enc = Set(enc);
+        }
+    }
+    am.hotspot_name = Set(body.hotspot_name.trim().to_string());
+    am.dns_name = Set(body.dns_name.trim().to_string());
+    if let Some(c) = body.currency {
+        am.currency = Set(c);
+    }
+    if let Some(r) = body.auto_reload_sec {
+        am.auto_reload_sec = Set(r.max(10));
+    }
+    if let Some(i) = body.traffic_iface {
+        am.traffic_iface = Set(i.max(1));
+    }
+    if let Some(t) = body.idle_timeout_min {
+        am.idle_timeout_min = Set(t);
+    }
+    if let Some(lr) = body.live_report {
+        am.live_report = Set(lr);
+    }
+    if let Some(il) = body.info_landing {
+        am.info_landing = Set(il);
+    }
+    am.updated_at = Set(Utc::now().fixed_offset());
+
+    let updated = am.update(&ctx.db).await?;
+    format::json(updated)
+}
+
+async fn delete_router(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let res = routers::Entity::delete_by_id(id).exec(&ctx.db).await?;
+    if res.rows_affected == 0 {
+        return not_found();
+    }
+    format::json(serde_json::json!({ "deleted": true }))
+}
+
+async fn ping_router(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let router = routers::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    match RouterosClient::ping_tcp(&router.host, router.port as u16, 5).await {
+        Ok(ms) => format::json(serde_json::json!({
+            "ok": true,
+            "host": router.host,
+            "port": router.port,
+            "latency_ms": ms,
+        })),
+        Err(err) => format::json(serde_json::json!({
+            "ok": false,
+            "host": router.host,
+            "port": router.port,
+            "error": err,
+        })),
+    }
+}
+
+async fn test_connect(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let router = routers::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let password = decrypt_secret(&router.api_password_enc).map_err(|_| Error::InternalServerError)?;
+
+    match RouterosClient::connect(&router.host, router.port as u16, router.use_ssl, &router.api_user, &password).await {
+        Ok(mut client) => {
+            let ident = client
+                .comm("/system/identity/print", &[])
+                .await
+                .ok()
+                .and_then(|rows| rows.first().and_then(|r| r.get("name").cloned()))
+                .unwrap_or_else(|| router.hotspot_name.clone());
+            let version = client
+                .comm("/system/resource/print", &[])
+                .await
+                .ok()
+                .and_then(|rows| rows.first().and_then(|r| r.get("version").cloned()))
+                .unwrap_or_default();
+
+            format::json(serde_json::json!({
+                "connected": true,
+                "identity": ident,
+                "version": version,
+            }))
+        }
+        Err(e) => format::json(serde_json::json!({
+            "connected": false,
+            "error": e.to_string(),
+        })),
+    }
+}
+
+async fn upload_logo(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    mut multipart: Multipart,
+) -> Result<Response> {
+    let router = routers::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| Error::BadRequest(e.to_string()))?
+    {
+        if field.name() == Some("logo") {
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|e| Error::BadRequest(e.to_string()))?;
+            if bytes.len() > 2 * 1024 * 1024 {
+                return bad_request("Logo exceeds 2MB limit");
+            }
+            // Validate PNG or JPEG magic bytes to block arbitrary file upload
+            let is_png = bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]);
+            let is_jpg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+            if !is_png && !is_jpg {
+                return bad_request("Only valid PNG or JPEG images are allowed");
+            }
+            let ext = if is_png { "png" } else { "jpg" };
+            let filename = format!("logo-router-{id}.{ext}");
+            let dir = PathBuf::from("uploads");
+            tokio::fs::create_dir_all(&dir).await?;
+            tokio::fs::write(dir.join(&filename), &bytes).await?;
+
+            let mut am: routers::ActiveModel = router.into_active_model();
+            am.logo_filename = Set(Some(filename.clone()));
+            am.updated_at = Set(Utc::now().fixed_offset());
+            am.update(&ctx.db).await?;
+
+            return format::json(serde_json::json!({
+                "uploaded": true,
+                "url": format!("/api/uploads/{filename}"),
+            }));
+        }
+    }
+
+    bad_request("Missing 'logo' multipart field")
+}
+
+async fn serve_upload(Path(filename): Path<String>) -> Result<Response> {
+    if filename.contains("..") || filename.contains('/') || filename.contains('\\') {
+        return bad_request("Invalid filename");
+    }
+    let path = PathBuf::from("uploads").join(&filename);
+    let data = tokio::fs::read(&path).await.map_err(|_| Error::NotFound)?;
+    let content_type = if filename.ends_with(".png") {
+        "image/png"
+    } else if filename.ends_with(".jpg") || filename.ends_with(".jpeg") {
+        "image/jpeg"
+    } else {
+        "application/octet-stream"
+    };
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, content_type)],
+        data,
+    )
+        .into_response())
+}
+
+pub fn routes() -> Routes {
+    Routes::new()
+        .prefix("api")
+        .add("/routers", get(list_routers).post(create_router))
+        .add(
+            "/routers/{id}",
+            get(get_one).put(update_router).delete(delete_router),
+        )
+        .add("/routers/{id}/ping", post(ping_router))
+        .add("/routers/{id}/connect", post(test_connect))
+        .add("/routers/{id}/logo", post(upload_logo))
+        .add("/uploads/{filename}", get(serve_upload))
+}

@@ -1,0 +1,36 @@
+logger:
+  enable: true
+  level: info
+  format: compact
+
+server:
+  port: 5150
+  binding: 0.0.0.0
+  host: http://localhost:5150
+  middlewares:
+    cors:
+      enable: true
+    spa:
+      enable: true
+      uri: "/"
+      path: "frontend/dist"
+      must_exist: false
+
+database:
+  uri: <%= get_env(name="DATABASE_URL", default="sqlite://managisp_dev.sqlite?mode=rwc") %>
+  enable_logging: false
+  min_connections: 1
+  max_connections: 5
+  connect_timeout: 5000
+  idle_timeout: 5000
+  auto_migrate: true
+  dangerously_truncate: false
+  dangerously_recreate: false
+
+workers:
+  mode: BackgroundAsync
+
+auth:
+  jwt:
+    secret: <%= get_env(name="JWT_SECRET", default="bWFuYWdpc3AtZGV2LWp3dC1zZWNyZXQta2V5LTAxMjM0NTY3ODk=") %>
+    expiration: 604800
