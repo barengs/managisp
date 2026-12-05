@@ -17,6 +17,7 @@ Dokumen ini memantau seluruh fase penulisan ulang **MIKHMON v3** ke arsitektur m
 | **Fase 6** | Billing, Sales Report Sync & Analytics | `[x]` | Sinkronisasi `/system/script` ke DB lokal, grafik penjualan harian, ekspor CSV/Print |
 | **Fase 7** | Pengujian, Integrasi Frontend-Backend & Build Produksi | `[x]` | Unit tests Rust (`7/7` pass), `npm run build` pass, static SPA serving `frontend/dist` |
 | **Fase 8** | Cache Database Lokal & Sinkronisasi Otomatis MikroTik | `[x]` | Tabel `hotspot_profiles`, `hotspot_vouchers`, `ppp_profiles`, `ppp_secrets`, auto-sync scheduler & write-through fallback |
+| **Fase 9** | Pengaturan Auto Isolir PPPoE & Periode Pembayaran | `[x]` | Tabel `ppp_isolir_settings` & `ppp_isolir_logs`, periode pembayaran pada `ppp_secrets`, scheduler auto-isolir, dan modal peta Palengaan Dajah |
 
 > **Catatan Verifikasi:** Seluruh unit test Rust, migrasi SeaORM SQLite, registrasi route Loco (`cargo run -- routes`), dan kompilasi production bundle React (`tsc -b && vite build`) telah diuji lulus. Uji end-to-end terhadap router MikroTik aktif (`docker-compose up -d`) disiapkan untuk tahap *live lab testing*.
 
@@ -76,3 +77,9 @@ Dokumen ini memantau seluruh fase penulisan ulang **MIKHMON v3** ke arsitektur m
 - [x] Controller DB-first (`hotspot`, `ppp`, `quick_print`, `public_status`) dengan write-through ke MikroTik & fallback antrean `pending_push`/`pending_delete` saat router offline
 - [x] Pembaruan UI React (`SessionsPage`, `HotspotProfilesPage`, `HotspotUsersPage`, `PppPage`) untuk pengaturan interval sync, status sinkronisasi, tombol Sync manual, dan badge `pending sync`
 - [x] Kolom kelengkapan data pelanggan lokal (nullable) pada `ppp_secrets`: `nama_pengguna`, `alamat`, `no_hp`, `lat`, `lang` (tidak dikirim ke MikroTik)
+
+### Fase 9: Pengaturan Auto Isolir PPPoE & Periode Pembayaran
+- [x] Migrasi PostgreSQL/SQLite (`m20261206_000004_create_ppp_isolir_and_billing`) untuk tabel `ppp_isolir_settings`, `ppp_isolir_logs`, dan kolom periode pembayaran/isolir pada `ppp_secrets` (`monthly_price`, `billing_cycle_day`, `paid_until`, `is_isolated`, `isolated_at`, `original_profile`, `auto_isolir_exempt`)
+- [x] Engine auto-isolir & billing (`src/services/isolir_service.rs`) dengan background loop di `Hooks::before_run`, dukungan siklus `fixed_day` & `per_user`, `grace_days`, aksi `change_profile`/`disable_secret` + auto-kick sesi aktif, serta pemulihan profile asli saat pembayaran dicatat
+- [x] Endpoint API `/ppp/isolir/settings`, `/ppp/isolir/run`, `/ppp/isolir/logs`, `/ppp/secrets/{id}/pay`, `/ppp/secrets/{id}/isolir`, `/ppp/secrets/bulk-period`
+- [x] UI Modal PPP Secret dengan Leaflet `MapPicker` (default area Palengaan Dajah) & tab **Auto Isolir** lengkap pada `PppPage.tsx`

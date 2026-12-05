@@ -1,13 +1,20 @@
-use chrono::Utc;
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
 use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set};
 use serde::Deserialize;
 use std::collections::HashMap;
 
 use crate::{
     mikrotik::format::format_dtm,
-    models::{ppp_profiles, ppp_secrets, users},
-    services::{router_conn::connect_router, sync_service::sync_router},
+    models::{ppp_isolir_logs, ppp_isolir_settings, ppp_profiles, ppp_secrets, users},
+    services::{
+        isolir_service::{
+            compute_next_paid_until, evaluate_billing_status, get_or_create_isolir_settings,
+            isolate_secret, run_auto_isolir_for_router, unisolate_secret,
+        },
+        router_conn::connect_router,
+        sync_service::sync_router,
+    },
 };
 
 #[derive(Deserialize)]
@@ -47,6 +54,75 @@ where
     }
 }
 
+fn deserialize_opt_i64<'de, D>(deserializer: D) -> std::result::Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum IntOrStr {
+        Int(i64),
+        Str(String),
+    }
+
+    match Option::<IntOrStr>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(IntOrStr::Int(v)) => Ok(Some(v)),
+        Some(IntOrStr::Str(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                Ok(None)
+            } else {
+                t.parse::<i64>().map(Some).map_err(serde::de::Error::custom)
+            }
+        }
+    }
+}
+
+fn deserialize_opt_i32<'de, D>(deserializer: D) -> std::result::Result<Option<i32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum IntOrStr {
+        Int(i32),
+        Str(String),
+    }
+
+    match Option::<IntOrStr>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(IntOrStr::Int(v)) => Ok(Some(v)),
+        Some(IntOrStr::Str(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                Ok(None)
+            } else {
+                t.parse::<i32>().map(Some).map_err(serde::de::Error::custom)
+            }
+        }
+    }
+}
+
+fn parse_opt_paid_until(val: Option<String>) -> Result<Option<DateTime<FixedOffset>>> {
+    let Some(raw) = normalize_opt_str(val) else {
+        return Ok(None);
+    };
+    if let Ok(dt) = DateTime::parse_from_rfc3339(&raw) {
+        return Ok(Some(dt));
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(&raw, "%Y-%m-%d") {
+        let naive = d.and_hms_opt(23, 59, 59).unwrap();
+        let offset = FixedOffset::east_opt(7 * 3600).unwrap();
+        let dt = offset
+            .from_local_datetime(&naive)
+            .single()
+            .unwrap_or_else(|| Utc.from_utc_datetime(&naive).fixed_offset());
+        return Ok(Some(dt));
+    }
+    Err(Error::BadRequest(format!("Format tanggal paid_until tidak valid: {raw}")))
+}
+
 #[derive(Deserialize)]
 pub struct PppSecretPayload {
     pub name: String,
@@ -63,6 +139,42 @@ pub struct PppSecretPayload {
     pub lat: Option<f64>,
     #[serde(default, deserialize_with = "deserialize_opt_f64")]
     pub lang: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_opt_i64")]
+    pub monthly_price: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_i32")]
+    pub billing_cycle_day: Option<i32>,
+    pub paid_until: Option<String>,
+    pub auto_isolir_exempt: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct IsolirSettingsPayload {
+    pub enabled: bool,
+    pub billing_cycle_type: String,
+    pub default_due_day: i32,
+    pub grace_days: i32,
+    pub billing_period_days: i32,
+    pub isolir_action: String,
+    pub isolir_profile: String,
+    pub isolir_comment_prefix: Option<String>,
+    pub auto_kick_active: bool,
+    pub check_interval_min: i32,
+}
+
+#[derive(Deserialize)]
+pub struct PaySecretPayload {
+    pub months: Option<i32>,
+    pub paid_until: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct BulkPeriodPayload {
+    pub months: Option<i32>,
+    pub paid_until: Option<String>,
+    pub only_unconfigured: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_i32")]
+    pub billing_cycle_day: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -232,6 +344,7 @@ async fn list_ppp_secrets(
     if q.refresh.unwrap_or(false) {
         let _ = sync_router(&ctx.db, router_id).await;
     }
+    let settings = get_or_create_isolir_settings(&ctx.db, router_id).await?;
     let rows = ppp_secrets::Entity::find()
         .filter(ppp_secrets::Column::RouterId.eq(router_id))
         .filter(ppp_secrets::Column::SyncStatus.ne("pending_delete"))
@@ -239,9 +352,11 @@ async fn list_ppp_secrets(
         .all(&ctx.db)
         .await?;
 
+    let now = Utc::now().fixed_offset();
     let out: Vec<serde_json::Value> = rows
         .into_iter()
         .map(|r| {
+            let billing_status = evaluate_billing_status(&r, settings.grace_days, now);
             serde_json::json!({
                 "id": r.id.to_string(),
                 "mikrotik_id": r.mikrotik_id,
@@ -257,6 +372,14 @@ async fn list_ppp_secrets(
                 "no_hp": r.no_hp,
                 "lat": r.lat,
                 "lang": r.lang,
+                "monthly_price": r.monthly_price,
+                "billing_cycle_day": r.billing_cycle_day,
+                "paid_until": r.paid_until,
+                "is_isolated": r.is_isolated,
+                "isolated_at": r.isolated_at,
+                "original_profile": r.original_profile,
+                "auto_isolir_exempt": r.auto_isolir_exempt,
+                "billing_status": billing_status,
                 "sync_status": r.sync_status,
             })
         })
@@ -273,6 +396,8 @@ async fn create_ppp_secret(
     let svc = body.service.unwrap_or_else(|| "pppoe".into());
     let comment = body.comment.unwrap_or_default();
     let remote = body.remote_address.unwrap_or_default();
+    let paid_until = parse_opt_paid_until(body.paid_until)?;
+    let cycle_day = body.billing_cycle_day.map(|d| d.clamp(1, 31));
 
     let mut mikrotik_id = None;
     let mut sync_status = "pending_push".to_string();
@@ -314,6 +439,13 @@ async fn create_ppp_secret(
         no_hp: Set(normalize_opt_str(body.no_hp)),
         lat: Set(body.lat),
         lang: Set(body.lang),
+        monthly_price: Set(body.monthly_price),
+        billing_cycle_day: Set(cycle_day),
+        paid_until: Set(paid_until),
+        is_isolated: Set(false),
+        isolated_at: Set(None),
+        original_profile: Set(None),
+        auto_isolir_exempt: Set(body.auto_isolir_exempt.unwrap_or(false)),
         sync_status: Set(sync_status.clone()),
         last_synced_at: Set(last_synced),
         updated_at: Set(now),
@@ -339,6 +471,9 @@ async fn update_ppp_secret(
     let remote = body.remote_address.unwrap_or_default();
     let disabled = body.disabled.unwrap_or(existing.disabled);
     let disabled_str = if disabled { "yes" } else { "no" };
+    let paid_until = parse_opt_paid_until(body.paid_until)?;
+    let cycle_day = body.billing_cycle_day.map(|d| d.clamp(1, 31));
+    let exempt = body.auto_isolir_exempt.unwrap_or(existing.auto_isolir_exempt);
 
     let mut sync_status = "pending_push".to_string();
     let mut last_synced = existing.last_synced_at;
@@ -386,6 +521,10 @@ async fn update_ppp_secret(
     am.no_hp = Set(normalize_opt_str(body.no_hp));
     am.lat = Set(body.lat);
     am.lang = Set(body.lang);
+    am.monthly_price = Set(body.monthly_price);
+    am.billing_cycle_day = Set(cycle_day);
+    am.paid_until = Set(paid_until);
+    am.auto_isolir_exempt = Set(exempt);
     am.sync_status = Set(sync_status.clone());
     am.last_synced_at = Set(last_synced);
     am.updated_at = Set(now);
@@ -680,6 +819,233 @@ async fn remove_ppp_active(
     format::json(serde_json::json!({ "removed": true }))
 }
 
+// --- PPPoE Auto-Isolir & Billing Period Endpoints ---
+async fn get_isolir_settings(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let settings = get_or_create_isolir_settings(&ctx.db, router_id).await?;
+    format::json(settings)
+}
+
+async fn update_isolir_settings(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<IsolirSettingsPayload>,
+) -> Result<Response> {
+    let existing = get_or_create_isolir_settings(&ctx.db, router_id).await?;
+    let cycle_type = if body.billing_cycle_type == "per_user" {
+        "per_user".to_string()
+    } else {
+        "fixed_day".to_string()
+    };
+    let isolir_action = if body.isolir_action == "disable_secret" {
+        "disable_secret".to_string()
+    } else {
+        "change_profile".to_string()
+    };
+    let isolir_profile = if body.isolir_profile.trim().is_empty() {
+        "ISOLIR".to_string()
+    } else {
+        body.isolir_profile.trim().to_string()
+    };
+
+    let mut am: ppp_isolir_settings::ActiveModel = existing.into_active_model();
+    am.enabled = Set(body.enabled);
+    am.billing_cycle_type = Set(cycle_type);
+    am.default_due_day = Set(body.default_due_day.clamp(1, 31));
+    am.grace_days = Set(body.grace_days.clamp(0, 60));
+    am.billing_period_days = Set(body.billing_period_days.clamp(1, 365));
+    am.isolir_action = Set(isolir_action);
+    am.isolir_profile = Set(isolir_profile);
+    am.isolir_comment_prefix = Set(body
+        .isolir_comment_prefix
+        .unwrap_or_else(|| "[ISOLIR]".to_string()));
+    am.auto_kick_active = Set(body.auto_kick_active);
+    am.check_interval_min = Set(body.check_interval_min.clamp(1, 1440));
+    am.updated_at = Set(Utc::now().fixed_offset());
+    let updated = am.update(&ctx.db).await?;
+
+    format::json(updated)
+}
+
+async fn run_isolir_now(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    Query(q): Query<HashMap<String, String>>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let dry_run = q.get("dry_run").is_some_and(|v| v == "true");
+    let report = run_auto_isolir_for_router(&ctx.db, router_id, dry_run).await?;
+    format::json(report)
+}
+
+async fn list_isolir_logs(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let logs = ppp_isolir_logs::Entity::find()
+        .filter(ppp_isolir_logs::Column::RouterId.eq(router_id))
+        .order_by_desc(ppp_isolir_logs::Column::CreatedAt)
+        .limit(100)
+        .all(&ctx.db)
+        .await?;
+    format::json(logs)
+}
+
+async fn pay_ppp_secret(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path((router_id, id_key)): Path<(i32, String)>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<PaySecretPayload>,
+) -> Result<Response> {
+    let existing = find_local_ppp_secret(&ctx.db, router_id, &id_key)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let settings = get_or_create_isolir_settings(&ctx.db, router_id).await?;
+    let now = Utc::now().fixed_offset();
+
+    let new_paid_until = if let Some(explicit) = parse_opt_paid_until(body.paid_until)? {
+        explicit
+    } else {
+        compute_next_paid_until(
+            now,
+            existing.paid_until,
+            &settings,
+            existing.billing_cycle_day,
+            body.months.unwrap_or(1),
+        )
+    };
+
+    let reason = body
+        .reason
+        .unwrap_or_else(|| format!("Perpanjangan periode hingga {}", new_paid_until.format("%Y-%m-%d")));
+
+    let was_isolated = existing.is_isolated;
+    let sid = existing.id;
+    let sname = existing.name.clone();
+    let prof = existing.profile.clone();
+
+    let mut am: ppp_secrets::ActiveModel = existing.into_active_model();
+    am.paid_until = Set(Some(new_paid_until));
+    am.updated_at = Set(now);
+    let saved = am.update(&ctx.db).await?;
+
+    if was_isolated {
+        let updated = unisolate_secret(&ctx.db, router_id, saved, &settings, &reason).await?;
+        return format::json(serde_json::json!({
+            "paid": true,
+            "unisolated": true,
+            "paid_until": updated.paid_until,
+        }));
+    }
+
+    ppp_isolir_logs::ActiveModel {
+        router_id: Set(router_id),
+        ppp_secret_id: Set(Some(sid)),
+        secret_name: Set(sname),
+        action: Set("extend_payment".to_string()),
+        reason: Set(reason),
+        previous_profile: Set(Some(prof.clone())),
+        new_profile: Set(Some(prof)),
+        created_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&ctx.db)
+    .await?;
+
+    format::json(serde_json::json!({
+        "paid": true,
+        "unisolated": false,
+        "paid_until": new_paid_until,
+    }))
+}
+
+async fn manual_isolir_secret(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path((router_id, id_key)): Path<(i32, String)>,
+    Query(q): Query<HashMap<String, String>>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let existing = find_local_ppp_secret(&ctx.db, router_id, &id_key)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let settings = get_or_create_isolir_settings(&ctx.db, router_id).await?;
+    let action = q.get("action").map(String::as_str).unwrap_or("isolir");
+
+    if action == "unisolir" {
+        let updated = unisolate_secret(
+            &ctx.db,
+            router_id,
+            existing,
+            &settings,
+            "Buka isolir manual oleh admin",
+        )
+        .await?;
+        format::json(serde_json::json!({ "is_isolated": updated.is_isolated, "profile": updated.profile }))
+    } else {
+        let mut cli_conn = connect_router(&ctx.db, router_id).await.ok().map(|(_, c)| c);
+        let updated = isolate_secret(
+            &ctx.db,
+            router_id,
+            existing,
+            &settings,
+            "Isolir manual oleh admin",
+            cli_conn.as_mut(),
+        )
+        .await?;
+        format::json(serde_json::json!({ "is_isolated": updated.is_isolated, "profile": updated.profile }))
+    }
+}
+
+async fn bulk_set_ppp_period(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<BulkPeriodPayload>,
+) -> Result<Response> {
+    let settings = get_or_create_isolir_settings(&ctx.db, router_id).await?;
+    let now = Utc::now().fixed_offset();
+    let explicit = parse_opt_paid_until(body.paid_until)?;
+    let only_unconfigured = body.only_unconfigured.unwrap_or(true);
+
+    let secrets = ppp_secrets::Entity::find()
+        .filter(ppp_secrets::Column::RouterId.eq(router_id))
+        .filter(ppp_secrets::Column::SyncStatus.ne("pending_delete"))
+        .all(&ctx.db)
+        .await?;
+
+    let mut updated_count = 0usize;
+    for s in secrets {
+        if only_unconfigured && s.paid_until.is_some() {
+            continue;
+        }
+        let target_day = body.billing_cycle_day.or(s.billing_cycle_day);
+        let new_paid = explicit.unwrap_or_else(|| {
+            compute_next_paid_until(
+                now,
+                s.paid_until,
+                &settings,
+                target_day,
+                body.months.unwrap_or(1),
+            )
+        });
+        let mut am: ppp_secrets::ActiveModel = s.into_active_model();
+        am.paid_until = Set(Some(new_paid));
+        if let Some(d) = body.billing_cycle_day {
+            am.billing_cycle_day = Set(Some(d.clamp(1, 31)));
+        }
+        am.updated_at = Set(now);
+        am.update(&ctx.db).await?;
+        updated_count += 1;
+    }
+
+    format::json(serde_json::json!({ "updated_count": updated_count }))
+}
+
 pub fn routes() -> Routes {
     Routes::new()
         .prefix("api/routers/{router_id}")
@@ -691,10 +1057,16 @@ pub fn routes() -> Routes {
         .add("/system/reboot", post(reboot_router))
         .add("/system/shutdown", post(shutdown_router))
         .add("/ppp/secrets", get(list_ppp_secrets).post(create_ppp_secret))
+        .add("/ppp/secrets/bulk-period", post(bulk_set_ppp_period))
         .add("/ppp/secrets/{id}", put(update_ppp_secret).delete(delete_ppp_secret))
         .add("/ppp/secrets/{id}/toggle", post(toggle_ppp_secret))
+        .add("/ppp/secrets/{id}/pay", post(pay_ppp_secret))
+        .add("/ppp/secrets/{id}/isolir", post(manual_isolir_secret))
         .add("/ppp/profiles", get(list_ppp_profiles).post(create_ppp_profile))
         .add("/ppp/profiles/{id}", put(update_ppp_profile).delete(delete_ppp_profile))
         .add("/ppp/active", get(list_ppp_active))
         .add("/ppp/active/{id}", delete(remove_ppp_active))
+        .add("/ppp/isolir/settings", get(get_isolir_settings).put(update_isolir_settings))
+        .add("/ppp/isolir/run", post(run_isolir_now))
+        .add("/ppp/isolir/logs", get(list_isolir_logs))
 }

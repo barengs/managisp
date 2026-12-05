@@ -87,6 +87,14 @@ export interface PppProfile {
   sync_status: string;
 }
 
+export type PppBillingStatus =
+  | 'active'
+  | 'grace_period'
+  | 'overdue_isolate'
+  | 'isolated'
+  | 'exempt'
+  | 'unconfigured';
+
 export interface PppSecret {
   id: string;
   mikrotik_id: string;
@@ -102,7 +110,60 @@ export interface PppSecret {
   no_hp: string | null;
   lat: number | null;
   lang: number | null;
+  monthly_price: number | null;
+  billing_cycle_day: number | null;
+  paid_until: string | null;
+  is_isolated: boolean;
+  isolated_at: string | null;
+  original_profile: string | null;
+  auto_isolir_exempt: boolean;
+  billing_status: PppBillingStatus;
   sync_status: string;
+}
+
+export interface PppIsolirSettings {
+  id: number;
+  router_id: number;
+  enabled: boolean;
+  billing_cycle_type: 'fixed_day' | 'per_user';
+  default_due_day: number;
+  grace_days: number;
+  billing_period_days: number;
+  isolir_action: 'change_profile' | 'disable_secret';
+  isolir_profile: string;
+  isolir_comment_prefix: string;
+  auto_kick_active: boolean;
+  check_interval_min: number;
+  last_run_at: string | null;
+  last_run_summary: string | null;
+  updated_at: string;
+}
+
+export interface IsolirRunReport {
+  router_id: number;
+  dry_run: boolean;
+  enabled: boolean;
+  evaluated: number;
+  overdue_count: number;
+  isolated_count: number;
+  already_isolated: number;
+  exempt_count: number;
+  unconfigured_count: number;
+  mikrotik_online: boolean;
+  affected_names: string[];
+  message: string;
+}
+
+export interface PppIsolirLog {
+  id: number;
+  router_id: number;
+  ppp_secret_id: number | null;
+  secret_name: string;
+  action: string;
+  reason: string;
+  previous_profile: string | null;
+  new_profile: string | null;
+  created_at: string;
 }
 
 export interface QuickPrintPreset {
