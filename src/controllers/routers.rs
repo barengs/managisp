@@ -189,7 +189,7 @@ async fn ping_router(
         .await?
         .ok_or(Error::NotFound)?;
 
-    match RouterosClient::ping_tcp(&router.host, router.port as u16, 5).await {
+    match RouterosClient::ping_tcp(&router.host, router.port as u16, 8).await {
         Ok(ms) => format::json(serde_json::json!({
             "ok": true,
             "host": router.host,

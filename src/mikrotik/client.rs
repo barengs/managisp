@@ -161,9 +161,10 @@ impl RouterosClient {
         username: &str,
         password: &str,
     ) -> Result<Self, RouterosError> {
-        let io_timeout = Duration::from_secs(5);
+        let connect_timeout = Duration::from_secs(8);
+        let io_timeout = Duration::from_secs(10);
         let addr = format!("{host}:{port}");
-        let tcp = timeout(io_timeout, TcpStream::connect(&addr))
+        let tcp = timeout(connect_timeout, TcpStream::connect(&addr))
             .await
             .map_err(|_| RouterosError::Timeout)??;
 
