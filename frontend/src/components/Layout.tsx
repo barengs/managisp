@@ -23,20 +23,21 @@ import {
   Wallet,
   Wifi,
 } from 'lucide-react';
-import { api, clearToken, RouterItem } from '../lib/api';
+import { api, clearToken } from '../lib/api';
+import { useAppDispatch, useAppSelector } from '../store';
+import { fetchRouters } from '../store/routersSlice';
 
 export const Layout: React.FC = () => {
   const { routerId } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const [routers, setRouters] = useState<RouterItem[]>([]);
+  const dispatch = useAppDispatch();
+  const routers = useAppSelector((s) => s.routers.items);
   const [idleLeft, setIdleLeft] = useState<number | null>(null);
 
   useEffect(() => {
-    api<RouterItem[]>('/api/routers')
-      .then(setRouters)
-      .catch(() => {});
-  }, [location.pathname]);
+    dispatch(fetchRouters());
+  }, [dispatch, location.pathname]);
 
   const currentRouter = routers.find((r) => String(r.id) === routerId);
 

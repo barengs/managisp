@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { BarChart3, Download, Printer, RefreshCw, Trash2 } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api, formatCurrency, RouterItem, SalesRecord } from '../lib/api';
+import { TablePagination, usePagination } from '../components/TablePagination';
 
 export const ReportsPage: React.FC = () => {
   const { routerId } = useParams();
@@ -16,6 +17,7 @@ export const ReportsPage: React.FC = () => {
   const [prefixFilter, setPrefixFilter] = useState('');
   const [resumeDaily, setResumeDaily] = useState<Array<{ date: string; count: number; amount: number }>>([]);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const recordsPagination = usePagination(records, 25);
 
   const loadSales = async () => {
     const qs = new URLSearchParams();
@@ -148,7 +150,7 @@ export const ReportsPage: React.FC = () => {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800">
-            {records.map((r) => (
+            {recordsPagination.paginatedItems.map((r) => (
               <tr key={r.id}>
                 <td className="p-3 no-print">
                   <button
@@ -171,6 +173,16 @@ export const ReportsPage: React.FC = () => {
             ))}
           </tbody>
         </table>
+        <TablePagination
+          page={recordsPagination.page}
+          pageSize={recordsPagination.pageSize}
+          totalItems={recordsPagination.totalItems}
+          totalPages={recordsPagination.totalPages}
+          startItem={recordsPagination.startItem}
+          endItem={recordsPagination.endItem}
+          onPageChange={recordsPagination.setPage}
+          onPageSizeChange={recordsPagination.setPageSize}
+        />
       </div>
     </div>
   );

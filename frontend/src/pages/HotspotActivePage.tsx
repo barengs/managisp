@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Lock, Trash2, Unlock, UserX } from 'lucide-react';
 import { api } from '../lib/api';
+import { TablePagination, usePagination } from '../components/TablePagination';
 
 type Tab = 'active' | 'hosts' | 'bindings' | 'cookies' | 'logs';
 
@@ -10,6 +11,7 @@ export const HotspotActivePage: React.FC = () => {
   const rid = Number(routerId);
   const [tab, setTab] = useState<Tab>('active');
   const [rows, setRows] = useState<Array<Record<string, string>>>([]);
+  const rowsPagination = usePagination(rows, 25);
 
   const load = async () => {
     const endpointMap: Record<Tab, string> = {
@@ -35,7 +37,10 @@ export const HotspotActivePage: React.FC = () => {
           {(['active', 'hosts', 'bindings', 'cookies', 'logs'] as Tab[]).map((t) => (
             <button
               key={t}
-              onClick={() => setTab(t)}
+              onClick={() => {
+                setTab(t);
+                rowsPagination.setPage(1);
+              }}
               className={`px-3 py-1.5 rounded-xs capitalize cursor-pointer ${
                 tab === t ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
               }`}
@@ -62,7 +67,7 @@ export const HotspotActivePage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {rows.map((r) => (
+              {rowsPagination.paginatedItems.map((r) => (
                 <tr key={r.id}>
                   <td className="p-3">
                     <button
@@ -101,7 +106,7 @@ export const HotspotActivePage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {rows.map((r) => (
+              {rowsPagination.paginatedItems.map((r) => (
                 <tr key={r['.id']}>
                   <td className="p-3">
                     <button
@@ -194,7 +199,7 @@ export const HotspotActivePage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {rows.map((r) => (
+              {rowsPagination.paginatedItems.map((r) => (
                 <tr key={r['.id']}>
                   <td className="p-3">
                     <button
@@ -227,7 +232,7 @@ export const HotspotActivePage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {rows.map((r, i) => (
+              {rowsPagination.paginatedItems.map((r, i) => (
                 <tr key={i}>
                   <td className="p-3 text-slate-400 whitespace-nowrap">{r.time}</td>
                   <td className="p-3 text-xs text-sky-300">{r.topics}</td>
@@ -237,6 +242,16 @@ export const HotspotActivePage: React.FC = () => {
             </tbody>
           </table>
         )}
+        <TablePagination
+          page={rowsPagination.page}
+          pageSize={rowsPagination.pageSize}
+          totalItems={rowsPagination.totalItems}
+          totalPages={rowsPagination.totalPages}
+          startItem={rowsPagination.startItem}
+          endItem={rowsPagination.endItem}
+          onPageChange={rowsPagination.setPage}
+          onPageSizeChange={rowsPagination.setPageSize}
+        />
       </div>
     </div>
   );

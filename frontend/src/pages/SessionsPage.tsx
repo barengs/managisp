@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Activity, Edit3, ExternalLink, Image, Plus, RefreshCw, Server, Trash2, Wifi } from 'lucide-react';
 import { api, RouterItem, SyncReport } from '../lib/api';
-import { Modal } from '../components/Modal';
+import { AlertBanner, Modal, PageHeader } from '../components';
+import { useAppDispatch, useAppSelector } from '../store';
+import { fetchRouters } from '../store/routersSlice';
 
 const emptyForm = {
   session_name: '',
@@ -23,20 +25,20 @@ const emptyForm = {
 
 export const SessionsPage: React.FC = () => {
   const navigate = useNavigate();
-  const [routers, setRouters] = useState<RouterItem[]>([]);
+  const dispatch = useAppDispatch();
+  const routers = useAppSelector((s) => s.routers.items);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(emptyForm);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const load = async () => {
-    const data = await api<RouterItem[]>('/api/routers');
-    setRouters(data);
+    await dispatch(fetchRouters()).unwrap();
   };
 
   useEffect(() => {
-    load().catch((e) => setStatusMsg(e.message));
-  }, []);
+    load().catch((e) => setStatusMsg(typeof e === 'string' ? e : 'Gagal memuat'));
+  }, [dispatch]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -137,27 +139,25 @@ export const SessionsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold">Router Sessions</h1>
-          <p className="text-sm text-slate-400">Kelola koneksi multi-router MikroTik (tersimpan aman di database dengan AES-256-GCM).</p>
-        </div>
-        <button
-          onClick={() => {
-            setEditingId(null);
-            setForm(emptyForm);
-            setShowForm(true);
-          }}
-          className="flex items-center gap-2 px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-sm font-semibold cursor-pointer"
-        >
-          <Plus className="w-4 h-4" /> Tambah Router
-        </button>
-      </div>
+      <PageHeader
+        title="Router Sessions"
+        subtitle="Kelola koneksi multi-router MikroTik (tersimpan aman di database dengan AES-256-GCM)."
+        actions={
+          <button
+            onClick={() => {
+              setEditingId(null);
+              setForm(emptyForm);
+              setShowForm(true);
+            }}
+            className="flex items-center gap-2 px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-sm font-semibold cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> Tambah Router
+          </button>
+        }
+      />
 
       {statusMsg && (
-        <div className="p-3 rounded-xs bg-slate-900 border border-sky-800 text-sky-200 text-sm">
-          {statusMsg}
-        </div>
+        <AlertBanner variant="info" message={statusMsg} onDismiss={() => setStatusMsg(null)} />
       )}
 
       <Modal

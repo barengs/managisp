@@ -20,6 +20,7 @@ import {
   PppSecret,
 } from '../lib/api';
 import { Modal } from '../components/Modal';
+import { TablePagination, usePagination } from '../components/TablePagination';
 
 function toDateInputValue(iso: string | null | undefined): string {
   if (!iso) return '';
@@ -198,6 +199,9 @@ export const AutoIsolirPage: React.FC = () => {
       );
     });
   }, [secrets, searchText, statusFilter]);
+
+  const secretsPagination = usePagination(filteredSecrets, 25);
+  const logsPagination = usePagination(logs, 25);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -786,7 +790,7 @@ export const AutoIsolirPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {filteredSecrets.map((s) => (
+              {secretsPagination.paginatedItems.map((s) => (
                 <tr key={s.id} className="hover:bg-slate-800/30">
                   <td className="p-3 flex items-center gap-2.5">
                     <button
@@ -867,6 +871,16 @@ export const AutoIsolirPage: React.FC = () => {
               )}
             </tbody>
           </table>
+          <TablePagination
+            page={secretsPagination.page}
+            pageSize={secretsPagination.pageSize}
+            totalItems={secretsPagination.totalItems}
+            totalPages={secretsPagination.totalPages}
+            startItem={secretsPagination.startItem}
+            endItem={secretsPagination.endItem}
+            onPageChange={secretsPagination.setPage}
+            onPageSizeChange={secretsPagination.setPageSize}
+          />
         </div>
       </div>
 
@@ -885,7 +899,7 @@ export const AutoIsolirPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {logs.map((l) => (
+              {logsPagination.paginatedItems.map((l) => (
                 <tr key={l.id}>
                   <td className="p-2.5 text-slate-400 whitespace-nowrap">
                     {new Date(l.created_at).toLocaleString('id-ID')}
@@ -919,6 +933,16 @@ export const AutoIsolirPage: React.FC = () => {
               )}
             </tbody>
           </table>
+          <TablePagination
+            page={logsPagination.page}
+            pageSize={logsPagination.pageSize}
+            totalItems={logsPagination.totalItems}
+            totalPages={logsPagination.totalPages}
+            startItem={logsPagination.startItem}
+            endItem={logsPagination.endItem}
+            onPageChange={logsPagination.setPage}
+            onPageSizeChange={logsPagination.setPageSize}
+          />
         </div>
       </div>
     </div>

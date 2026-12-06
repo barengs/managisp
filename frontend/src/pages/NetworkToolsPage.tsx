@@ -4,6 +4,7 @@ import { Activity, Clock, Lock, Power, RefreshCw, Trash2, Unlock } from 'lucide-
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useRouterTelemetry } from '../hooks/useRouterTelemetry';
 import { api, formatBps } from '../lib/api';
+import { TablePagination, usePagination } from '../components/TablePagination';
 
 type NetTab = 'dhcp' | 'traffic' | 'scheduler' | 'power';
 
@@ -18,6 +19,8 @@ export const NetworkToolsPage: React.FC = () => {
   }>>([]);
   const [interfaces, setInterfaces] = useState<string[]>([]);
   const { iface, traffic, switchInterface } = useRouterTelemetry(tab === 'traffic' ? rid : null);
+  const leasesPagination = usePagination(leases, 25);
+  const schedulersPagination = usePagination(schedulers, 25);
 
   const load = async () => {
     if (tab === 'dhcp') {
@@ -67,7 +70,7 @@ export const NetworkToolsPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {leases.map((l) => (
+              {leasesPagination.paginatedItems.map((l) => (
                 <tr key={l['.id']}>
                   <td className="p-3 font-bold">{l.dynamic === 'true' ? 'D' : 'S'}</td>
                   <td className="p-3">{l.address}</td>
@@ -79,6 +82,16 @@ export const NetworkToolsPage: React.FC = () => {
               ))}
             </tbody>
           </table>
+          <TablePagination
+            page={leasesPagination.page}
+            pageSize={leasesPagination.pageSize}
+            totalItems={leasesPagination.totalItems}
+            totalPages={leasesPagination.totalPages}
+            startItem={leasesPagination.startItem}
+            endItem={leasesPagination.endItem}
+            onPageChange={leasesPagination.setPage}
+            onPageSizeChange={leasesPagination.setPageSize}
+          />
         </div>
       )}
 
@@ -127,7 +140,7 @@ export const NetworkToolsPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {schedulers.map((s) => (
+              {schedulersPagination.paginatedItems.map((s) => (
                 <tr key={s.id}>
                   <td className="p-3 flex gap-2">
                     <button
@@ -162,6 +175,16 @@ export const NetworkToolsPage: React.FC = () => {
               ))}
             </tbody>
           </table>
+          <TablePagination
+            page={schedulersPagination.page}
+            pageSize={schedulersPagination.pageSize}
+            totalItems={schedulersPagination.totalItems}
+            totalPages={schedulersPagination.totalPages}
+            startItem={schedulersPagination.startItem}
+            endItem={schedulersPagination.endItem}
+            onPageChange={schedulersPagination.setPage}
+            onPageSizeChange={schedulersPagination.setPageSize}
+          />
         </div>
       )}
 

@@ -30,38 +30,74 @@ pub const CODE_REV_HOTSPOT: &str = "4102";
 pub const CODE_REV_INSTALL: &str = "4103";
 
 pub async fn ensure_default_coa(db: &DatabaseConnection) -> Result<()> {
-    let defaults = [
-        ("1101", "Kas Tunai Kantor", "asset", "debit", true, true),
-        ("1102", "Kas Kolektor / Lapangan", "asset", "debit", true, true),
-        ("1103", "Rekening Bank ISP", "asset", "debit", true, true),
-        ("1104", "QRIS / E-Wallet", "asset", "debit", true, true),
-        ("1201", "Piutang Pelanggan PPPoE", "asset", "debit", false, true),
-        ("2101", "Deposit / Titipan Pelanggan", "liability", "credit", false, true),
-        ("2102", "Hutang Bandwidth / Supplier", "liability", "credit", false, true),
-        ("3101", "Modal Pemilik", "equity", "credit", false, true),
-        ("3201", "Laba Ditahan", "equity", "credit", false, true),
-        ("4101", "Pendapatan Langganan PPPoE", "revenue", "credit", false, true),
-        ("4102", "Pendapatan Voucher Hotspot", "revenue", "credit", false, true),
-        ("4103", "Pendapatan Pasang Baru & Lainnya", "revenue", "credit", false, false),
-        ("5101", "Beban Bandwidth Upstream", "expense", "debit", false, false),
-        ("5102", "Beban Listrik, Tower & ODP", "expense", "debit", false, false),
-        ("5103", "Beban Perangkat, Kabel & ONT", "expense", "debit", false, false),
-        ("5104", "Beban Gaji Teknisi & Admin", "expense", "debit", false, false),
-        ("5105", "Beban Operasional & BBM", "expense", "debit", false, false),
+    // Standar Hirarki COA (SAK): Level 1 Golongan -> Level 2 Sub-Golongan -> Level 3 Akun Detail (Posting)
+    let defaults: &[(&str, &str, &str, &str, Option<&str>, i32, bool, bool, bool)] = &[
+        // Level 1: Golongan Akun Utama (Header)
+        ("1000", "ASET (ASSETS)", "asset", "debit", None, 1, true, false, true),
+        ("2000", "KEWAJIBAN / LIABILITAS", "liability", "credit", None, 1, true, false, true),
+        ("3000", "EKUITAS / MODAL", "equity", "credit", None, 1, true, false, true),
+        ("4000", "PENDAPATAN", "revenue", "credit", None, 1, true, false, true),
+        ("5000", "BEBAN / BIAYA", "expense", "debit", None, 1, true, false, true),
+        // Level 2: Sub-Golongan / Kelompok (Header)
+        ("1100", "Aset Lancar — Kas & Bank", "asset", "debit", Some("1000"), 2, true, false, true),
+        ("1200", "Aset Lancar — Piutang Usaha", "asset", "debit", Some("1000"), 2, true, false, true),
+        ("2100", "Kewajiban Jangka Pendek", "liability", "credit", Some("2000"), 2, true, false, true),
+        ("3100", "Modal Disetor", "equity", "credit", Some("3000"), 2, true, false, true),
+        ("3200", "Saldo Laba", "equity", "credit", Some("3000"), 2, true, false, true),
+        ("4100", "Pendapatan Operasional", "revenue", "credit", Some("4000"), 2, true, false, true),
+        ("5100", "Beban Operasional & Jaringan", "expense", "debit", Some("5000"), 2, true, false, true),
+        // Level 3: Akun Detail / Posting
+        ("1101", "Kas Tunai Kantor", "asset", "debit", Some("1100"), 3, false, true, true),
+        ("1102", "Kas Kolektor / Lapangan", "asset", "debit", Some("1100"), 3, false, true, true),
+        ("1103", "Rekening Bank ISP", "asset", "debit", Some("1100"), 3, false, true, true),
+        ("1104", "QRIS / E-Wallet", "asset", "debit", Some("1100"), 3, false, true, true),
+        ("1201", "Piutang Pelanggan PPPoE", "asset", "debit", Some("1200"), 3, false, false, true),
+        ("2101", "Deposit / Titipan Pelanggan", "liability", "credit", Some("2100"), 3, false, false, true),
+        ("2102", "Hutang Bandwidth / Supplier", "liability", "credit", Some("2100"), 3, false, false, true),
+        ("3101", "Modal Pemilik", "equity", "credit", Some("3100"), 3, false, false, true),
+        ("3201", "Laba Ditahan", "equity", "credit", Some("3200"), 3, false, false, true),
+        ("4101", "Pendapatan Langganan PPPoE", "revenue", "credit", Some("4100"), 3, false, false, true),
+        ("4102", "Pendapatan Voucher Hotspot", "revenue", "credit", Some("4100"), 3, false, false, true),
+        ("4103", "Pendapatan Pasang Baru & Lainnya", "revenue", "credit", Some("4100"), 3, false, false, false),
+        ("5101", "Beban Bandwidth Upstream", "expense", "debit", Some("5100"), 3, false, false, false),
+        ("5102", "Beban Listrik, Tower & ODP", "expense", "debit", Some("5100"), 3, false, false, false),
+        ("5103", "Beban Perangkat, Kabel & ONT", "expense", "debit", Some("5100"), 3, false, false, false),
+        ("5104", "Beban Gaji Teknisi & Admin", "expense", "debit", Some("5100"), 3, false, false, false),
+        ("5105", "Beban Operasional & BBM", "expense", "debit", Some("5100"), 3, false, false, false),
     ];
 
+    let existing_rows = finance_accounts::Entity::find().all(db).await?;
+    let mut by_code: HashMap<String, finance_accounts::Model> = existing_rows
+        .into_iter()
+        .map(|a| (a.code.clone(), a))
+        .collect();
+
     let now = Utc::now().fixed_offset();
-    for (code, name, acc_type, norm_bal, is_cash, is_sys) in defaults {
-        let exists = finance_accounts::Entity::find()
-            .filter(finance_accounts::Column::Code.eq(code))
-            .one(db)
-            .await?;
-        if exists.is_none() {
-            finance_accounts::ActiveModel {
+    for &(code, name, acc_type, norm_bal, parent_code_opt, level, is_header, is_cash, is_sys) in defaults {
+        let parent_id = parent_code_opt.and_then(|pc| by_code.get(pc).map(|m| m.id));
+        if let Some(existing) = by_code.get(code).cloned() {
+            if (existing.parent_id.is_none() && parent_id.is_some())
+                || existing.level != level
+                || existing.is_header != is_header
+            {
+                let mut am: finance_accounts::ActiveModel = existing.into_active_model();
+                if am.parent_id.as_ref().is_none() {
+                    am.parent_id = Set(parent_id);
+                }
+                am.level = Set(level);
+                am.is_header = Set(is_header);
+                let updated = am.update(db).await?;
+                by_code.insert(code.to_string(), updated);
+            }
+        } else {
+            let inserted = finance_accounts::ActiveModel {
+                parent_id: Set(parent_id),
+                level: Set(level),
                 code: Set(code.to_string()),
                 name: Set(name.to_string()),
                 account_type: Set(acc_type.to_string()),
                 normal_balance: Set(norm_bal.to_string()),
+                is_header: Set(is_header),
                 is_cash_bank: Set(is_cash),
                 is_system: Set(is_sys),
                 active: Set(true),
@@ -70,6 +106,7 @@ pub async fn ensure_default_coa(db: &DatabaseConnection) -> Result<()> {
             }
             .insert(db)
             .await?;
+            by_code.insert(code.to_string(), inserted);
         }
     }
     Ok(())
@@ -239,6 +276,19 @@ pub async fn post_journal_in_txn(
     let period_key = period_key_from_date(&req.entry_date)?;
     check_period_open(txn, &period_key).await?;
     validate_balanced_lines(&req.lines)?;
+
+    for line in &req.lines {
+        let acc = finance_accounts::Entity::find_by_id(line.account_id)
+            .one(txn)
+            .await?
+            .ok_or_else(|| Error::BadRequest("Akun COA tidak ditemukan".into()))?;
+        if acc.is_header {
+            return Err(Error::BadRequest(format!(
+                "Akun header {} ({}) tidak boleh diposting langsung; pilih akun detail.",
+                acc.code, acc.name
+            )));
+        }
+    }
 
     let count = journal_entries::Entity::find()
         .filter(journal_entries::Column::PeriodKey.eq(&period_key))
@@ -1191,6 +1241,7 @@ pub fn aggregate_account_balances(
 
     accounts
         .iter()
+        .filter(|a| !a.is_header)
         .map(|a| {
             let (deb, cred) = totals.get(&a.id).copied().unwrap_or((0, 0));
             let balance = if a.normal_balance == "debit" {
@@ -1516,10 +1567,13 @@ mod tests {
         let now = Utc::now().fixed_offset();
         let acc = |id, code: &str, ty: &str, nb: &str| finance_accounts::Model {
             id,
+            parent_id: None,
+            level: 3,
             code: code.into(),
             name: code.into(),
             account_type: ty.into(),
             normal_balance: nb.into(),
+            is_header: false,
             is_cash_bank: id == 1,
             is_system: true,
             active: true,

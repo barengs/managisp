@@ -22,23 +22,24 @@ import {
   X,
 } from 'lucide-react';
 import {
-  AccountingPeriod,
   api,
-  BalanceSheetReport,
-  CashSummaryReport,
   CustomerFinanceRow,
-  CustomerInvoice,
   CustomerPayment,
-  FinanceAccount,
   formatCurrency,
-  JournalEntryDto,
   LedgerLineRow,
-  ProfitAndLossReport,
-  RouterItem,
-  TransactionTypeDto,
 } from '../lib/api';
-import { Modal } from '../components/Modal';
-import { RupiahInput } from '../components/RupiahInput';
+import {
+  AlertBanner,
+  Modal,
+  PageHeader,
+  RupiahInput,
+  StatCard,
+  TablePagination,
+  usePagination,
+} from '../components';
+import { useAppDispatch, useAppSelector } from '../store';
+import { fetchFinanceOverview } from '../store/financeSlice';
+import { fetchRouters, setSelectedRouterId } from '../store/routersSlice';
 
 type FinanceTab = 'customers' | 'invoices' | 'journal' | 'reports';
 type ReportView = 'pnl' | 'balance' | 'ledger' | 'closing';
@@ -75,22 +76,27 @@ function paymentStatusBadge(status: CustomerFinanceRow['payment_status']) {
 
 export const FinancePage: React.FC = () => {
   const { routerId } = useParams();
-  const [routers, setRouters] = useState<RouterItem[]>([]);
-  const [selectedRid, setSelectedRid] = useState<number>(routerId ? Number(routerId) : 0);
+  const dispatch = useAppDispatch();
+  const routers = useAppSelector((s) => s.routers.items);
+  const storeSelectedRid = useAppSelector((s) => s.routers.selectedRouterId);
+  const selectedRid = routerId ? Number(routerId) : storeSelectedRid || routers[0]?.id || 0;
+  const setSelectedRid = (rid: number) => dispatch(setSelectedRouterId(rid));
 
   const [tab, setTab] = useState<FinanceTab>('customers');
   const [reportView, setReportView] = useState<ReportView>('pnl');
 
-  const [accounts, setAccounts] = useState<FinanceAccount[]>([]);
-  const [transactionTypes, setTransactionTypes] = useState<TransactionTypeDto[]>([]);
-  const [customers, setCustomers] = useState<CustomerFinanceRow[]>([]);
-  const [invoices, setInvoices] = useState<CustomerInvoice[]>([]);
-  const [payments, setPayments] = useState<CustomerPayment[]>([]);
-  const [journals, setJournals] = useState<JournalEntryDto[]>([]);
-  const [periods, setPeriods] = useState<AccountingPeriod[]>([]);
-  const [cashSummary, setCashSummary] = useState<CashSummaryReport | null>(null);
-  const [pnlReport, setPnlReport] = useState<ProfitAndLossReport | null>(null);
-  const [balanceReport, setBalanceReport] = useState<BalanceSheetReport | null>(null);
+  const {
+    accounts,
+    transactionTypes,
+    customers,
+    invoices,
+    payments,
+    journals,
+    periods,
+    cashSummary,
+    pnlReport,
+    balanceReport,
+  } = useAppSelector((s) => s.finance);
   const [ledgerRows, setLedgerRows] = useState<LedgerLineRow[]>([]);
 
   const [startDate, setStartDate] = useState(monthStartStr());
@@ -141,54 +147,30 @@ export const FinancePage: React.FC = () => {
   const [closePeriodInput, setClosePeriodInput] = useState(currentPeriodKey());
 
   useEffect(() => {
-    if (routerId) setSelectedRid(Number(routerId));
-  }, [routerId]);
+    if (routerId) dispatch(setSelectedRouterId(Number(routerId)));
+  }, [routerId, dispatch]);
 
   const load = async () => {
     setErrMsg(null);
-    const rList = await api<RouterItem[]>('/api/routers');
-    setRouters(rList);
+    let rList = routers;
+    if (rList.length === 0) {
+      rList = await dispatch(fetchRouters()).unwrap();
+    }
     const activeRid = selectedRid || (routerId ? Number(routerId) : rList[0]?.id || 0);
-    if (!selectedRid && activeRid) setSelectedRid(activeRid);
+    if (!selectedRid && activeRid) dispatch(setSelectedRouterId(activeRid));
 
-    const [accs, trxList, cash, jrnList, periodList] = await Promise.all([
-      api<FinanceAccount[]>('/api/finance/accounts'),
-      api<TransactionTypeDto[]>('/api/finance/transaction-types'),
-      api<CashSummaryReport>(`/api/finance/reports/cashflow?start_date=${startDate}&end_date=${endDate}`),
-      api<JournalEntryDto[]>(`/api/finance/journals?start_date=${startDate}&end_date=${endDate}`),
-      api<AccountingPeriod[]>('/api/finance/periods'),
-    ]);
-    setAccounts(accs);
-    setTransactionTypes(trxList);
-    setCashSummary(cash);
-    setJournals(jrnList);
-    setPeriods(periodList);
+    const res = await dispatch(
+      fetchFinanceOverview({ routerId: activeRid, startDate, endDate }),
+    ).unwrap();
 
-    if (!ledgerAccountId && accs.length > 0) {
-      setLedgerAccountId(accs[0].id);
+    if (!ledgerAccountId && res.accounts.length > 0) {
+      const firstPosting = res.accounts.find((a) => !a.is_header);
+      if (firstPosting) setLedgerAccountId(firstPosting.id);
     }
-
-    if (activeRid) {
-      const [custs, invs, pays] = await Promise.all([
-        api<CustomerFinanceRow[]>(`/api/routers/${activeRid}/finance/customers`),
-        api<CustomerInvoice[]>(`/api/routers/${activeRid}/finance/invoices`),
-        api<CustomerPayment[]>(`/api/routers/${activeRid}/finance/payments`),
-      ]);
-      setCustomers(custs);
-      setInvoices(invs);
-      setPayments(pays);
-    }
-
-    const [pnl, bs] = await Promise.all([
-      api<ProfitAndLossReport>(`/api/finance/reports/pnl?start_date=${startDate}&end_date=${endDate}`),
-      api<BalanceSheetReport>(`/api/finance/reports/balance-sheet?as_of_date=${endDate}`),
-    ]);
-    setPnlReport(pnl);
-    setBalanceReport(bs);
   };
 
   useEffect(() => {
-    load().catch((e) => setErrMsg(e instanceof Error ? e.message : 'Gagal memuat data keuangan'));
+    load().catch((e) => setErrMsg(typeof e === 'string' ? e : 'Gagal memuat data keuangan'));
   }, [selectedRid, startDate, endDate]);
 
   useEffect(() => {
@@ -204,9 +186,10 @@ export const FinancePage: React.FC = () => {
   const activeRouter = routers.find((r) => r.id === selectedRid);
   const currency = 'Rp';
 
-  const cashAccounts = useMemo(() => accounts.filter((a) => a.is_cash_bank && a.active), [accounts]);
-  const revenueAccounts = useMemo(() => accounts.filter((a) => a.account_type === 'revenue' && a.active), [accounts]);
-  const expenseAccounts = useMemo(() => accounts.filter((a) => a.account_type === 'expense' && a.active), [accounts]);
+  const postingAccounts = useMemo(() => accounts.filter((a) => a.active && !a.is_header), [accounts]);
+  const cashAccounts = useMemo(() => postingAccounts.filter((a) => a.is_cash_bank), [postingAccounts]);
+  const revenueAccounts = useMemo(() => postingAccounts.filter((a) => a.account_type === 'revenue'), [postingAccounts]);
+  const expenseAccounts = useMemo(() => postingAccounts.filter((a) => a.account_type === 'expense'), [postingAccounts]);
   const activeTransactionTypes = useMemo(() => transactionTypes.filter((t) => t.active), [transactionTypes]);
   const matchedTrxType = useMemo(() => {
     const q = jrnForm.transaction_code.trim().toUpperCase();
@@ -246,6 +229,12 @@ export const FinancePage: React.FC = () => {
     });
   }, [customers, searchText, custFilter]);
 
+  const customersPagination = usePagination(filteredCustomers, 25);
+  const invoicesPagination = usePagination(invoices, 25);
+  const paymentsPagination = usePagination(payments, 25);
+  const journalsPagination = usePagination(journals, 25);
+  const ledgerPagination = usePagination(ledgerRows, 25);
+
   const handleUploadAttachment = async (file: File): Promise<string | null> => {
     const fd = new FormData();
     fd.append('file', file);
@@ -282,103 +271,89 @@ export const FinancePage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 no-print">
-        <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Wallet className="w-6 h-6 text-emerald-400" />
-            Transaksi Keuangan &amp; Billing ISP
-          </h1>
-          <p className="text-xs text-slate-400">
-            Billing pelanggan PPPoE, pemantauan tunggakan/isolir, rekap voucher Hotspot, dan pembukuan double-entry akuntabel.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {routers.length > 0 && (
-            <select
-              value={selectedRid || ''}
-              onChange={(e) => setSelectedRid(Number(e.target.value))}
-              className="px-3 py-2 rounded-xs bg-slate-900 border border-slate-700 text-xs"
-            >
-              {routers.map((r) => (
-                <option key={r.id} value={r.id}>
-                  Router: {r.hotspot_name} ({r.session_name})
-                </option>
-              ))}
-            </select>
-          )}
-          <div className="flex gap-1 bg-slate-900 p-1 rounded-xs border border-slate-800 text-xs">
-            {(
-              [
-                ['customers', 'Pelanggan & Tunggakan'],
-                ['invoices', 'Invoice & Bayar'],
-                ['journal', 'Jurnal & Kas'],
-                ['reports', 'Laporan Akuntansi'],
-              ] as [FinanceTab, string][]
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                onClick={() => setTab(k)}
-                className={`px-3 py-1.5 rounded-xs font-medium cursor-pointer ${
-                  tab === k ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
+      <PageHeader
+        title="Transaksi Keuangan & Billing ISP"
+        subtitle="Billing pelanggan PPPoE, pemantauan tunggakan/isolir, rekap voucher Hotspot, dan pembukuan double-entry akuntabel."
+        icon={<Wallet className="w-6 h-6 text-emerald-400" />}
+        actions={
+          <>
+            {routers.length > 0 && (
+              <select
+                value={selectedRid || ''}
+                onChange={(e) => setSelectedRid(Number(e.target.value))}
+                className="px-3 py-2 rounded-xs bg-slate-900 border border-slate-700 text-xs"
               >
-                {label}
-              </button>
-            ))}
-          </div>
-          <button
-            onClick={() => load().catch((e) => setErrMsg(e instanceof Error ? e.message : 'Gagal memuat'))}
-            className="flex items-center gap-1 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Refresh
-          </button>
-        </div>
-      </div>
+                {routers.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    Router: {r.hotspot_name} ({r.session_name})
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="flex gap-1 bg-slate-900 p-1 rounded-xs border border-slate-800 text-xs">
+              {(
+                [
+                  ['customers', 'Pelanggan & Tunggakan'],
+                  ['invoices', 'Invoice & Bayar'],
+                  ['journal', 'Jurnal & Kas'],
+                  ['reports', 'Laporan Akuntansi'],
+                ] as [FinanceTab, string][]
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  onClick={() => setTab(k)}
+                  className={`px-3 py-1.5 rounded-xs font-medium cursor-pointer ${
+                    tab === k ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              onClick={() => load().catch((e) => setErrMsg(typeof e === 'string' ? e : 'Gagal memuat'))}
+              className="flex items-center gap-1 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Refresh
+            </button>
+          </>
+        }
+      />
 
-      {errMsg && (
-        <div className="p-3 rounded-xs bg-rose-950/70 border border-rose-800 text-rose-200 text-sm no-print">
-          {errMsg}
-        </div>
-      )}
-      {msg && (
-        <div className="p-3 rounded-xs bg-slate-900 border border-sky-800 text-sky-200 text-sm no-print">
-          {msg}
-        </div>
-      )}
+      {errMsg && <AlertBanner variant="error" message={errMsg} onDismiss={() => setErrMsg(null)} />}
+      {msg && <AlertBanner variant="info" message={msg} onDismiss={() => setMsg(null)} />}
 
       {/* KPI Ringkas */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs no-print">
-        <div className="bg-slate-900 border border-emerald-900/60 rounded-xs p-3.5">
-          <div className="text-emerald-400">Total Saldo Kas &amp; Bank</div>
-          <div className="text-lg font-bold text-white mt-0.5">
-            {formatCurrency(cashSummary?.total_cash_balance || 0, currency)}
-          </div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xs p-3.5">
-          <div className="text-slate-400">Laba Bersih Periode Ini</div>
-          <div className={`text-lg font-bold mt-0.5 ${(pnlReport?.net_profit || 0) >= 0 ? 'text-sky-300' : 'text-rose-400'}`}>
-            {formatCurrency(pnlReport?.net_profit || 0, currency)}
-          </div>
-        </div>
-        <div className="bg-slate-900 border border-rose-900/60 rounded-xs p-3.5">
-          <div className="text-rose-400">Total Tunggakan Piutang</div>
-          <div className="text-lg font-bold text-rose-300 mt-0.5">
-            {formatCurrency(customerKpis.totalArrears, currency)}
-          </div>
-        </div>
-        <div className="bg-slate-900 border border-amber-900/60 rounded-xs p-3.5">
-          <div className="text-amber-400">Pelanggan Menunggak</div>
-          <div className="text-lg font-bold text-amber-300 mt-0.5">{customerKpis.overdueCusts} pelanggan</div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xs p-3.5">
-          <div className="text-slate-400">Status Isolir / Lunas</div>
-          <div className="text-lg font-bold text-slate-200 mt-0.5">
-            <span className="text-rose-400">{customerKpis.isolatedCusts}</span> /{' '}
-            <span className="text-emerald-400">{customerKpis.paidCusts}</span>
-          </div>
-        </div>
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 no-print">
+        <StatCard
+          label="Total Saldo Kas & Bank"
+          value={formatCurrency(cashSummary?.total_cash_balance || 0, currency)}
+          tone="emerald"
+        />
+        <StatCard
+          label="Laba Bersih Periode Ini"
+          value={formatCurrency(pnlReport?.net_profit || 0, currency)}
+          tone={(pnlReport?.net_profit || 0) >= 0 ? 'sky' : 'rose'}
+        />
+        <StatCard
+          label="Total Tunggakan Piutang"
+          value={formatCurrency(customerKpis.totalArrears, currency)}
+          tone="rose"
+        />
+        <StatCard
+          label="Pelanggan Menunggak"
+          value={`${customerKpis.overdueCusts} pelanggan`}
+          tone="amber"
+        />
+        <StatCard
+          label="Status Isolir / Lunas"
+          value={
+            <>
+              <span className="text-rose-400">{customerKpis.isolatedCusts}</span> /{' '}
+              <span className="text-emerald-400">{customerKpis.paidCusts}</span>
+            </>
+          }
+        />
       </div>
 
       {/* TAB 1: DAFTAR PELANGGAN, STATUS BAYAR, ISOLIR & TUNGGAKAN */}
@@ -455,7 +430,7 @@ export const FinancePage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {filteredCustomers.map((c) => (
+                {customersPagination.paginatedItems.map((c) => (
                   <tr key={c.secret_id} className="hover:bg-slate-800/30">
                     <td className="p-3 flex items-center gap-2">
                       <button
@@ -554,6 +529,16 @@ export const FinancePage: React.FC = () => {
                 )}
               </tbody>
             </table>
+            <TablePagination
+              page={customersPagination.page}
+              pageSize={customersPagination.pageSize}
+              totalItems={customersPagination.totalItems}
+              totalPages={customersPagination.totalPages}
+              startItem={customersPagination.startItem}
+              endItem={customersPagination.endItem}
+              onPageChange={customersPagination.setPage}
+              onPageSizeChange={customersPagination.setPageSize}
+            />
           </div>
         </div>
       )}
@@ -586,7 +571,7 @@ export const FinancePage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
-                  {invoices.map((inv) => (
+                  {invoicesPagination.paginatedItems.map((inv) => (
                     <tr key={inv.id} className={inv.status === 'void' ? 'opacity-50' : ''}>
                       <td className="p-3 font-mono">{inv.invoice_number}</td>
                       <td className="p-3 font-medium">{inv.secret_name}</td>
@@ -642,6 +627,16 @@ export const FinancePage: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            <TablePagination
+              page={invoicesPagination.page}
+              pageSize={invoicesPagination.pageSize}
+              totalItems={invoicesPagination.totalItems}
+              totalPages={invoicesPagination.totalPages}
+              startItem={invoicesPagination.startItem}
+              endItem={invoicesPagination.endItem}
+              onPageChange={invoicesPagination.setPage}
+              onPageSizeChange={invoicesPagination.setPageSize}
+            />
           </div>
 
           <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-hidden">
@@ -662,7 +657,7 @@ export const FinancePage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
-                  {payments.map((p) => (
+                  {paymentsPagination.paginatedItems.map((p) => (
                     <tr key={p.id}>
                       <td className="p-3 font-mono">{p.payment_number}</td>
                       <td className="p-3 text-slate-400">{new Date(p.paid_at).toLocaleString('id-ID')}</td>
@@ -702,6 +697,16 @@ export const FinancePage: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            <TablePagination
+              page={paymentsPagination.page}
+              pageSize={paymentsPagination.pageSize}
+              totalItems={paymentsPagination.totalItems}
+              totalPages={paymentsPagination.totalPages}
+              startItem={paymentsPagination.startItem}
+              endItem={paymentsPagination.endItem}
+              onPageChange={paymentsPagination.setPage}
+              onPageSizeChange={paymentsPagination.setPageSize}
+            />
           </div>
         </div>
       )}
@@ -1061,7 +1066,7 @@ export const FinancePage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {journals.map((j) => (
+                {journalsPagination.paginatedItems.map((j) => (
                   <tr key={j.id} className={j.status === 'voided' ? 'opacity-60' : ''}>
                     <td className="p-3 align-top whitespace-nowrap">
                       <div className="font-mono font-semibold text-white">{j.entry_number}</div>
@@ -1152,6 +1157,16 @@ export const FinancePage: React.FC = () => {
                 )}
               </tbody>
             </table>
+            <TablePagination
+              page={journalsPagination.page}
+              pageSize={journalsPagination.pageSize}
+              totalItems={journalsPagination.totalItems}
+              totalPages={journalsPagination.totalPages}
+              startItem={journalsPagination.startItem}
+              endItem={journalsPagination.endItem}
+              onPageChange={journalsPagination.setPage}
+              onPageSizeChange={journalsPagination.setPageSize}
+            />
           </div>
         </div>
       )}
@@ -1327,7 +1342,7 @@ export const FinancePage: React.FC = () => {
                   onChange={(e) => setLedgerAccountId(Number(e.target.value))}
                   className="px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700 text-xs"
                 >
-                  {accounts.map((a) => (
+                  {accounts.filter((a) => !a.is_header).map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.code} — {a.name} ({a.account_type})
                     </option>
@@ -1347,7 +1362,7 @@ export const FinancePage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {ledgerRows.map((l, idx) => (
+                    {ledgerPagination.paginatedItems.map((l, idx) => (
                       <tr key={`${l.entry_id}-${idx}`}>
                         <td className="p-2.5">{l.entry_date}</td>
                         <td className="p-2.5 font-mono">{l.entry_number}</td>
@@ -1368,6 +1383,16 @@ export const FinancePage: React.FC = () => {
                     )}
                   </tbody>
                 </table>
+                <TablePagination
+                  page={ledgerPagination.page}
+                  pageSize={ledgerPagination.pageSize}
+                  totalItems={ledgerPagination.totalItems}
+                  totalPages={ledgerPagination.totalPages}
+                  startItem={ledgerPagination.startItem}
+                  endItem={ledgerPagination.endItem}
+                  onPageChange={ledgerPagination.setPage}
+                  onPageSizeChange={ledgerPagination.setPageSize}
+                />
               </div>
             </div>
           )}

@@ -4,6 +4,7 @@ import { Edit3, Lock, Plus, RefreshCw, ShieldAlert, Trash2, Unlock, UserX, X } f
 import { api, PppProfile, PppSecret, RouterItem, SyncReport } from '../lib/api';
 import { MapPicker } from '../components/MapPicker';
 import { Modal } from '../components/Modal';
+import { TablePagination, usePagination } from '../components/TablePagination';
 
 type PppTab = 'secrets' | 'profiles' | 'active';
 type ActivePppRow = Record<string, string>;
@@ -88,6 +89,10 @@ export const PppPage: React.FC = () => {
     setEditingSecretId(null);
     setEditingSecretMeta(null);
   };
+
+  const secretsPagination = usePagination(secrets, 25);
+  const profilesPagination = usePagination(profiles, 25);
+  const activePagination = usePagination(activeRows, 25);
 
   return (
     <div className="space-y-4">
@@ -470,6 +475,7 @@ export const PppPage: React.FC = () => {
 
       <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
         {tab === 'secrets' && (
+          <>
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
               <tr>
@@ -484,7 +490,7 @@ export const PppPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {secrets.map((r) => (
+              {secretsPagination.paginatedItems.map((r) => (
                 <tr key={r.id}>
                   <td className="p-3 flex gap-2 items-center">
                     <button
@@ -582,9 +588,21 @@ export const PppPage: React.FC = () => {
               ))}
             </tbody>
           </table>
+          <TablePagination
+            page={secretsPagination.page}
+            pageSize={secretsPagination.pageSize}
+            totalItems={secretsPagination.totalItems}
+            totalPages={secretsPagination.totalPages}
+            startItem={secretsPagination.startItem}
+            endItem={secretsPagination.endItem}
+            onPageChange={secretsPagination.setPage}
+            onPageSizeChange={secretsPagination.setPageSize}
+          />
+        </>
         )}
 
         {tab === 'profiles' && (
+          <>
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
               <tr>
@@ -596,7 +614,7 @@ export const PppPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {profiles.map((r) => (
+              {profilesPagination.paginatedItems.map((r) => (
                 <tr key={r.id}>
                   <td className="p-3 flex gap-2">
                     <button
@@ -646,9 +664,21 @@ export const PppPage: React.FC = () => {
               ))}
             </tbody>
           </table>
+          <TablePagination
+            page={profilesPagination.page}
+            pageSize={profilesPagination.pageSize}
+            totalItems={profilesPagination.totalItems}
+            totalPages={profilesPagination.totalPages}
+            startItem={profilesPagination.startItem}
+            endItem={profilesPagination.endItem}
+            onPageChange={profilesPagination.setPage}
+            onPageSizeChange={profilesPagination.setPageSize}
+          />
+        </>
         )}
 
         {tab === 'active' && (
+          <>
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
               <tr>
@@ -661,7 +691,7 @@ export const PppPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {activeRows.map((r) => (
+              {activePagination.paginatedItems.map((r) => (
                 <tr key={r['.id']}>
                   <td className="p-3">
                     <button
@@ -685,6 +715,17 @@ export const PppPage: React.FC = () => {
               ))}
             </tbody>
           </table>
+          <TablePagination
+            page={activePagination.page}
+            pageSize={activePagination.pageSize}
+            totalItems={activePagination.totalItems}
+            totalPages={activePagination.totalPages}
+            startItem={activePagination.startItem}
+            endItem={activePagination.endItem}
+            onPageChange={activePagination.setPage}
+            onPageSizeChange={activePagination.setPageSize}
+          />
+        </>
         )}
       </div>
     </div>

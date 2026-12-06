@@ -231,10 +231,13 @@ export interface SalesRecord {
 
 export interface FinanceAccount {
   id: number;
+  parent_id: number | null;
+  level: number;
   code: string;
   name: string;
   account_type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
   normal_balance: 'debit' | 'credit';
+  is_header: boolean;
   is_cash_bank: boolean;
   is_system: boolean;
   active: boolean;

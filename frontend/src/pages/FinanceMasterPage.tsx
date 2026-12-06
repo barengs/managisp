@@ -3,8 +3,11 @@ import { useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
   Database,
   Edit3,
+  FolderPlus,
   GitCompareArrows,
   Plus,
   RefreshCw,
@@ -13,7 +16,9 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api, FinanceAccount, TransactionTypeDto } from '../lib/api';
-import { Modal } from '../components/Modal';
+import { AlertBanner, Modal, PageHeader, StatCard, TablePagination, usePagination } from '../components';
+import { useAppDispatch, useAppSelector } from '../store';
+import { fetchFinanceMaster } from '../store/financeSlice';
 
 type MasterTab = 'types' | 'coa' | 'mapping';
 
@@ -42,8 +47,9 @@ export const FinanceMasterPage: React.FC = () => {
     setSearchParams({ tab: next });
   };
 
-  const [accounts, setAccounts] = useState<FinanceAccount[]>([]);
-  const [transactionTypes, setTransactionTypes] = useState<TransactionTypeDto[]>([]);
+  const dispatch = useAppDispatch();
+  const accounts = useAppSelector((s) => s.finance.accounts);
+  const transactionTypes = useAppSelector((s) => s.finance.transactionTypes);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [accountTypeFilter, setAccountTypeFilter] = useState<string>('all');
@@ -54,10 +60,13 @@ export const FinanceMasterPage: React.FC = () => {
   // Modal Tambah/Edit COA
   const [showCoaModal, setShowCoaModal] = useState(false);
   const [editingCoaId, setEditingCoaId] = useState<number | null>(null);
+  const [collapsedIds, setCollapsedIds] = useState<Record<number, boolean>>({});
   const [coaForm, setCoaForm] = useState({
+    parent_id: '' as string,
     code: '',
     name: '',
     account_type: 'expense' as FinanceAccount['account_type'],
+    is_header: false,
     is_cash_bank: false,
     active: true,
   });
@@ -78,21 +87,17 @@ export const FinanceMasterPage: React.FC = () => {
 
   const load = async () => {
     setErrMsg(null);
-    const [accs, trxList] = await Promise.all([
-      api<FinanceAccount[]>('/api/finance/accounts'),
-      api<TransactionTypeDto[]>('/api/finance/transaction-types'),
-    ]);
-    setAccounts(accs);
-    setTransactionTypes(trxList);
+    await dispatch(fetchFinanceMaster()).unwrap();
   };
 
   useEffect(() => {
-    load().catch((e) => setErrMsg(e instanceof Error ? e.message : 'Gagal memuat master data keuangan'));
-  }, []);
+    load().catch((e) => setErrMsg(typeof e === 'string' ? e : 'Gagal memuat master data keuangan'));
+  }, [dispatch]);
 
-  const cashAccounts = useMemo(() => accounts.filter((a) => a.is_cash_bank && a.active), [accounts]);
-  const expenseAccounts = useMemo(() => accounts.filter((a) => a.account_type === 'expense' && a.active), [accounts]);
   const activeAccounts = useMemo(() => accounts.filter((a) => a.active), [accounts]);
+  const postingAccounts = useMemo(() => activeAccounts.filter((a) => !a.is_header), [activeAccounts]);
+  const cashAccounts = useMemo(() => postingAccounts.filter((a) => a.is_cash_bank), [postingAccounts]);
+  const expenseAccounts = useMemo(() => postingAccounts.filter((a) => a.account_type === 'expense'), [postingAccounts]);
 
   const filteredTypes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -110,14 +115,55 @@ export const FinanceMasterPage: React.FC = () => {
     });
   }, [transactionTypes, searchQuery, categoryFilter]);
 
-  const filteredAccounts = useMemo(() => {
+  type CoaTreeRow = FinanceAccount & { depth: number; hasChildren: boolean };
+  const hierarchicalCoaRows = useMemo(() => {
+    const childrenMap = new Map<number | null, FinanceAccount[]>();
+    for (const acc of accounts) {
+      const pid = acc.parent_id && accounts.some((x) => x.id === acc.parent_id) ? acc.parent_id : null;
+      const list = childrenMap.get(pid) || [];
+      list.push(acc);
+      childrenMap.set(pid, list);
+    }
+    for (const list of childrenMap.values()) {
+      list.sort((a, b) => a.code.localeCompare(b.code));
+    }
+
     const q = searchQuery.trim().toLowerCase();
-    return accounts.filter((a) => {
+    const hasActiveFilter = Boolean(q) || accountTypeFilter !== 'all';
+
+    const matchesSelf = (a: FinanceAccount) => {
       if (accountTypeFilter !== 'all' && a.account_type !== accountTypeFilter) return false;
       if (!q) return true;
       return a.code.toLowerCase().includes(q) || a.name.toLowerCase().includes(q);
-    });
-  }, [accounts, searchQuery, accountTypeFilter]);
+    };
+    const hasMatchingDescendant = (id: number): boolean => {
+      const kids = childrenMap.get(id) || [];
+      return kids.some((k) => matchesSelf(k) || hasMatchingDescendant(k.id));
+    };
+
+    const result: CoaTreeRow[] = [];
+    const walk = (parentId: number | null, depth: number) => {
+      const nodes = childrenMap.get(parentId) || [];
+      for (const node of nodes) {
+        const kids = childrenMap.get(node.id) || [];
+        const hasChildren = kids.length > 0;
+        if (hasActiveFilter && !matchesSelf(node) && !hasMatchingDescendant(node.id)) {
+          continue;
+        }
+        result.push({ ...node, depth, hasChildren });
+        const isCollapsed = !hasActiveFilter && Boolean(collapsedIds[node.id]);
+        if (hasChildren && !isCollapsed) {
+          walk(node.id, depth + 1);
+        }
+      }
+    };
+    walk(null, 0);
+    return result;
+  }, [accounts, collapsedIds, searchQuery, accountTypeFilter]);
+
+  const typesPagination = usePagination(filteredTypes, 25);
+  const coaPagination = usePagination(hierarchicalCoaRows, 50);
+  const mappingPagination = usePagination(filteredTypes, 25);
 
   const openCreateTrx = () => {
     setEditingTrxId(null);
@@ -128,13 +174,13 @@ export const FinanceMasterPage: React.FC = () => {
       category: 'expense',
       debit_account_id: expenseAccounts[0]
         ? String(expenseAccounts[0].id)
-        : activeAccounts[0]
-        ? String(activeAccounts[0].id)
+        : postingAccounts[0]
+        ? String(postingAccounts[0].id)
         : '',
       credit_account_id: cashAccounts[0]
         ? String(cashAccounts[0].id)
-        : activeAccounts[0]
-        ? String(activeAccounts[0].id)
+        : postingAccounts[0]
+        ? String(postingAccounts[0].id)
         : '',
       description_template: '',
       active: true,
@@ -159,88 +205,66 @@ export const FinanceMasterPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Database className="w-6 h-6 text-sky-400" />
-            Master Data Keuangan (COA &amp; Transaksi)
-          </h1>
-          <p className="text-xs text-slate-400">
-            Pengelolaan terpusat Master Jenis Transaksi, Master Chart of Accounts (COA), serta Mapping Debit/Kredit COA.
-          </p>
-        </div>
+      <PageHeader
+        title="Master Data Keuangan (COA & Transaksi)"
+        subtitle="Pengelolaan terpusat Master Jenis Transaksi, Master Chart of Accounts (COA), serta Mapping Debit/Kredit COA."
+        icon={<Database className="w-6 h-6 text-sky-400" />}
+        actions={
+          <>
+            <div className="flex gap-1 bg-slate-900 p-1 rounded-xs border border-slate-800 text-xs">
+              {(
+                [
+                  ['types', 'Master Jenis Transaksi', Tags],
+                  ['coa', 'Master COA (Bagan Akun)', BookOpen],
+                  ['mapping', 'Mapping Transaksi & COA', GitCompareArrows],
+                ] as const
+              ).map(([k, label, Icon]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setTab(k)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xs font-medium cursor-pointer ${
+                    tab === k ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex gap-1 bg-slate-900 p-1 rounded-xs border border-slate-800 text-xs">
-            {(
-              [
-                ['types', 'Master Jenis Transaksi', Tags],
-                ['coa', 'Master COA (Bagan Akun)', BookOpen],
-                ['mapping', 'Mapping Transaksi & COA', GitCompareArrows],
-              ] as const
-            ).map(([k, label, Icon]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setTab(k)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xs font-medium cursor-pointer ${
-                  tab === k ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{label}</span>
-              </button>
-            ))}
-          </div>
+            <button
+              type="button"
+              onClick={() => load().catch((e) => setErrMsg(typeof e === 'string' ? e : 'Gagal memuat'))}
+              className="flex items-center gap-1 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Refresh
+            </button>
+          </>
+        }
+      />
 
-          <button
-            type="button"
-            onClick={() => load().catch((e) => setErrMsg(e instanceof Error ? e.message : 'Gagal memuat'))}
-            className="flex items-center gap-1 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Refresh
-          </button>
-        </div>
-      </div>
-
-      {errMsg && (
-        <div className="p-3 rounded-xs bg-rose-950/70 border border-rose-800 text-rose-200 text-sm">
-          {errMsg}
-        </div>
-      )}
-      {msg && (
-        <div className="p-3 rounded-xs bg-slate-900 border border-sky-800 text-sky-200 text-sm">
-          {msg}
-        </div>
-      )}
+      {errMsg && <AlertBanner variant="error" message={errMsg} onDismiss={() => setErrMsg(null)} />}
+      {msg && <AlertBanner variant="info" message={msg} onDismiss={() => setMsg(null)} />}
 
       {/* KPI Ringkas Master Data */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-        <div className="bg-slate-900 border border-slate-800 rounded-xs p-3.5">
-          <div className="text-slate-400">Total Jenis Transaksi</div>
-          <div className="text-lg font-bold text-white mt-0.5">
-            {transactionTypes.length}{' '}
-            <span className="text-xs font-normal text-emerald-400">
-              ({transactionTypes.filter((t) => t.active).length} aktif)
-            </span>
-          </div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xs p-3.5">
-          <div className="text-slate-400">Total Akun COA</div>
-          <div className="text-lg font-bold text-white mt-0.5">
-            {accounts.length}{' '}
-            <span className="text-xs font-normal text-sky-400">
-              ({cashAccounts.length} akun Kas/Bank)
-            </span>
-          </div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xs p-3.5">
-          <div className="text-slate-400">Mapping COA Terhubung</div>
-          <div className="text-lg font-bold text-emerald-300 mt-0.5">
-            {transactionTypes.filter((t) => t.debit_account_id && t.credit_account_id).length} / {transactionTypes.length} Kode
-          </div>
-        </div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <StatCard
+          label="Total Jenis Transaksi"
+          value={transactionTypes.length}
+          subtext={`${transactionTypes.filter((t) => t.active).length} jenis transaksi aktif`}
+        />
+        <StatCard
+          label="Total Akun COA (Hirarki)"
+          value={accounts.length}
+          subtext={`${cashAccounts.length} akun Kas/Bank • ${accounts.filter((a) => a.is_header).length} header`}
+          tone="sky"
+        />
+        <StatCard
+          label="Mapping COA Terhubung"
+          value={`${transactionTypes.filter((t) => t.debit_account_id && t.credit_account_id).length} / ${transactionTypes.length} Kode`}
+          tone="emerald"
+        />
       </div>
 
       {/* TAB 1: MASTER JENIS TRANSAKSI */}
@@ -297,7 +321,7 @@ export const FinanceMasterPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {filteredTypes.map((t) => (
+                {typesPagination.paginatedItems.map((t) => (
                   <tr key={t.id} className={!t.active ? 'opacity-50' : 'hover:bg-slate-800/30'}>
                     <td className="p-2.5 flex items-center gap-2">
                       <button
@@ -346,7 +370,7 @@ export const FinanceMasterPage: React.FC = () => {
                     </td>
                   </tr>
                 ))}
-                {filteredTypes.length === 0 && (
+                {typesPagination.paginatedItems.length === 0 && (
                   <tr>
                     <td colSpan={6} className="p-6 text-center text-slate-500">
                       Tidak ada jenis transaksi yang sesuai filter.
@@ -355,18 +379,30 @@ export const FinanceMasterPage: React.FC = () => {
                 )}
               </tbody>
             </table>
+            <TablePagination
+              page={typesPagination.page}
+              pageSize={typesPagination.pageSize}
+              totalItems={typesPagination.totalItems}
+              totalPages={typesPagination.totalPages}
+              startItem={typesPagination.startItem}
+              endItem={typesPagination.endItem}
+              onPageChange={typesPagination.setPage}
+              onPageSizeChange={typesPagination.setPageSize}
+            />
           </div>
         </div>
       )}
 
-      {/* TAB 2: MASTER COA (BAGAN AKUN) */}
+      {/* TAB 2: MASTER COA (BAGAN AKUN HIRARKI) */}
       {tab === 'coa' && (
         <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="font-semibold text-base">Master Chart of Accounts / Bagan Akun ({filteredAccounts.length})</h2>
+              <h2 className="font-semibold text-base">
+                Master Chart of Accounts / Bagan Akun Hirarki ({hierarchicalCoaRows.length})
+              </h2>
               <p className="text-xs text-slate-400">
-                Daftar akun akuntansi (Aset, Kewajiban, Ekuitas, Pendapatan, Beban) yang dipakai dalam jurnal dan mapping transaksi.
+                Struktur standar akuntansi: Golongan Utama (Level 1) &rarr; Sub-Kelompok (Level 2) &rarr; Akun Detail / Posting (Level 3+).
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -393,9 +429,37 @@ export const FinanceMasterPage: React.FC = () => {
               </select>
               <button
                 type="button"
+                onClick={() => setCollapsedIds({})}
+                className="px-2.5 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer"
+              >
+                Buka Semua
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next: Record<number, boolean> = {};
+                  accounts.filter((a) => a.is_header).forEach((a) => {
+                    next[a.id] = true;
+                  });
+                  setCollapsedIds(next);
+                }}
+                className="px-2.5 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer"
+              >
+                Tutup Header
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setEditingCoaId(null);
-                  setCoaForm({ code: '', name: '', account_type: 'expense', is_cash_bank: false, active: true });
+                  setCoaForm({
+                    parent_id: '',
+                    code: '',
+                    name: '',
+                    account_type: 'expense',
+                    is_header: false,
+                    is_cash_bank: false,
+                    active: true,
+                  });
                   setShowCoaModal(true);
                 }}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-xs font-semibold cursor-pointer"
@@ -411,83 +475,167 @@ export const FinanceMasterPage: React.FC = () => {
                 <tr>
                   <th className="p-2.5">Aksi</th>
                   <th className="p-2.5">Kode</th>
-                  <th className="p-2.5">Nama Akun</th>
+                  <th className="p-2.5">Hirarki &amp; Nama Akun</th>
+                  <th className="p-2.5">Level / Peran</th>
                   <th className="p-2.5">Tipe</th>
                   <th className="p-2.5">Saldo Normal</th>
                   <th className="p-2.5">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {filteredAccounts.map((a) => (
-                  <tr key={a.id} className={!a.active ? 'opacity-50' : 'hover:bg-slate-800/30'}>
-                    <td className="p-2.5 flex items-center gap-2">
-                      <button
-                        type="button"
-                        title="Edit COA"
-                        onClick={() => {
-                          setEditingCoaId(a.id);
-                          setCoaForm({
-                            code: a.code,
-                            name: a.name,
-                            account_type: a.account_type,
-                            is_cash_bank: a.is_cash_bank,
-                            active: a.active,
-                          });
-                          setShowCoaModal(true);
-                        }}
-                        className="text-sky-400 hover:text-sky-300 cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      {!a.is_system && (
+                {coaPagination.paginatedItems.map((a) => {
+                  const isCollapsed = Boolean(collapsedIds[a.id]);
+                  const indentPx = a.depth * 20;
+                  return (
+                    <tr
+                      key={a.id}
+                      className={`${!a.active ? 'opacity-50' : ''} ${
+                        a.level === 1
+                          ? 'bg-slate-950/80 font-bold text-white'
+                          : a.is_header
+                          ? 'bg-slate-900/80 font-semibold text-sky-200'
+                          : 'hover:bg-slate-800/30'
+                      }`}
+                    >
+                      <td className="p-2.5 flex items-center gap-2 whitespace-nowrap">
                         <button
                           type="button"
-                          title="Hapus COA"
-                          onClick={async () => {
-                            if (!confirm(`Hapus akun COA ${a.code} ${a.name}?`)) return;
-                            setErrMsg(null);
-                            try {
-                              await api(`/api/finance/accounts/${a.id}`, { method: 'DELETE' });
-                              setMsg(`Akun COA ${a.code} dihapus.`);
-                              await load();
-                            } catch (err: unknown) {
-                              setErrMsg(err instanceof Error ? err.message : 'Gagal menghapus COA');
-                            }
+                          title="Edit COA"
+                          onClick={() => {
+                            setEditingCoaId(a.id);
+                            setCoaForm({
+                              parent_id: a.parent_id ? String(a.parent_id) : '',
+                              code: a.code,
+                              name: a.name,
+                              account_type: a.account_type,
+                              is_header: a.is_header,
+                              is_cash_bank: a.is_cash_bank,
+                              active: a.active,
+                            });
+                            setShowCoaModal(true);
                           }}
-                          className="text-rose-400 hover:text-rose-300 cursor-pointer"
+                          className="text-sky-400 hover:text-sky-300 cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Edit3 className="w-3.5 h-3.5" />
                         </button>
-                      )}
-                    </td>
-                    <td className="p-2.5 font-mono font-semibold">{a.code}</td>
-                    <td className="p-2.5">
-                      {a.name}{' '}
-                      {a.is_cash_bank && <span className="text-[10px] text-emerald-400">(Kas/Bank)</span>}
-                      {a.is_system && <span className="text-[10px] text-slate-500 ml-1">[Sistem]</span>}
-                    </td>
-                    <td className="p-2.5 uppercase">{ACCOUNT_TYPE_LABELS[a.account_type] || a.account_type}</td>
-                    <td className="p-2.5 uppercase font-mono">{a.normal_balance}</td>
-                    <td className="p-2.5">
-                      <span
-                        className={`px-1.5 py-0.5 rounded-xs text-[10px] ${
-                          a.active ? 'bg-emerald-950 text-emerald-300' : 'bg-slate-800 text-slate-400'
-                        }`}
-                      >
-                        {a.active ? 'Aktif' : 'Nonaktif'}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-                {filteredAccounts.length === 0 && (
+                        {a.is_header && (
+                          <button
+                            type="button"
+                            title={`Tambah Sub-Akun di bawah ${a.code}`}
+                            onClick={() => {
+                              setEditingCoaId(null);
+                              setCoaForm({
+                                parent_id: String(a.id),
+                                code: '',
+                                name: '',
+                                account_type: a.account_type,
+                                is_header: false,
+                                is_cash_bank: false,
+                                active: true,
+                              });
+                              setShowCoaModal(true);
+                            }}
+                            className="text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                          >
+                            <FolderPlus className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {!a.is_system && (
+                          <button
+                            type="button"
+                            title="Hapus COA"
+                            onClick={async () => {
+                              if (!confirm(`Hapus akun COA ${a.code} ${a.name}?`)) return;
+                              setErrMsg(null);
+                              try {
+                                await api(`/api/finance/accounts/${a.id}`, { method: 'DELETE' });
+                                setMsg(`Akun COA ${a.code} dihapus.`);
+                                await load();
+                              } catch (err: unknown) {
+                                setErrMsg(err instanceof Error ? err.message : 'Gagal menghapus COA');
+                              }
+                            }}
+                            className="text-rose-400 hover:text-rose-300 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                      <td className="p-2.5 font-mono font-semibold whitespace-nowrap">{a.code}</td>
+                      <td className="p-2.5">
+                        <div className="flex items-center gap-1.5" style={{ paddingLeft: `${indentPx}px` }}>
+                          {a.hasChildren ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCollapsedIds((prev) => ({ ...prev, [a.id]: !prev[a.id] }))
+                              }
+                              className="p-0.5 text-slate-400 hover:text-white cursor-pointer"
+                            >
+                              {isCollapsed ? (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="text-slate-600 font-mono select-none w-4 text-center">
+                              {a.depth > 0 ? '└' : ''}
+                            </span>
+                          )}
+                          <span>{a.name}</span>
+                          {a.is_cash_bank && (
+                            <span className="text-[10px] font-normal px-1.5 py-0.5 rounded-xs bg-emerald-950/70 text-emerald-300 border border-emerald-800/60">
+                              Kas/Bank
+                            </span>
+                          )}
+                          {a.is_system && <span className="text-[10px] font-normal text-slate-500">[Sistem]</span>}
+                        </div>
+                      </td>
+                      <td className="p-2.5 whitespace-nowrap">
+                        <span
+                          className={`px-1.5 py-0.5 rounded-xs text-[10px] font-medium ${
+                            a.is_header
+                              ? 'bg-amber-950/80 text-amber-300 border border-amber-800/60'
+                              : 'bg-sky-950/80 text-sky-300 border border-sky-800/60'
+                          }`}
+                        >
+                          L{a.level} • {a.is_header ? 'Header' : 'Posting'}
+                        </span>
+                      </td>
+                      <td className="p-2.5 uppercase whitespace-nowrap">{ACCOUNT_TYPE_LABELS[a.account_type] || a.account_type}</td>
+                      <td className="p-2.5 uppercase font-mono">{a.normal_balance}</td>
+                      <td className="p-2.5">
+                        <span
+                          className={`px-1.5 py-0.5 rounded-xs text-[10px] ${
+                            a.active ? 'bg-emerald-950 text-emerald-300' : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {a.active ? 'Aktif' : 'Nonaktif'}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {coaPagination.paginatedItems.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="p-6 text-center text-slate-500">
+                    <td colSpan={7} className="p-6 text-center text-slate-500">
                       Tidak ada akun COA yang sesuai filter.
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
+            <TablePagination
+              page={coaPagination.page}
+              pageSize={coaPagination.pageSize}
+              totalItems={coaPagination.totalItems}
+              totalPages={coaPagination.totalPages}
+              startItem={coaPagination.startItem}
+              endItem={coaPagination.endItem}
+              onPageChange={coaPagination.setPage}
+              onPageSizeChange={coaPagination.setPageSize}
+            />
           </div>
         </div>
       )}
@@ -540,7 +688,7 @@ export const FinanceMasterPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {filteredTypes.map((t) => (
+                {mappingPagination.paginatedItems.map((t) => (
                   <tr key={t.id} className={!t.active ? 'opacity-50' : 'hover:bg-slate-800/30'}>
                     <td className="p-2.5 font-mono font-semibold text-sky-300">{t.code}</td>
                     <td className="p-2.5">
@@ -576,7 +724,7 @@ export const FinanceMasterPage: React.FC = () => {
                     </td>
                   </tr>
                 ))}
-                {filteredTypes.length === 0 && (
+                {mappingPagination.paginatedItems.length === 0 && (
                   <tr>
                     <td colSpan={7} className="p-6 text-center text-slate-500">
                       Tidak ada mapping transaksi yang sesuai filter.
@@ -585,6 +733,16 @@ export const FinanceMasterPage: React.FC = () => {
                 )}
               </tbody>
             </table>
+            <TablePagination
+              page={mappingPagination.page}
+              pageSize={mappingPagination.pageSize}
+              totalItems={mappingPagination.totalItems}
+              totalPages={mappingPagination.totalPages}
+              startItem={mappingPagination.startItem}
+              endItem={mappingPagination.endItem}
+              onPageChange={mappingPagination.setPage}
+              onPageSizeChange={mappingPagination.setPageSize}
+            />
           </div>
         </div>
       )}
@@ -687,7 +845,7 @@ export const FinanceMasterPage: React.FC = () => {
               onChange={(e) => setTrxForm({ ...trxForm, debit_account_id: e.target.value })}
               className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
             >
-              {activeAccounts.map((a) => (
+              {postingAccounts.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.code} — {a.name} ({a.account_type})
                 </option>
@@ -702,7 +860,7 @@ export const FinanceMasterPage: React.FC = () => {
               onChange={(e) => setTrxForm({ ...trxForm, credit_account_id: e.target.value })}
               className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
             >
-              {activeAccounts.map((a) => (
+              {postingAccounts.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.code} — {a.name} ({a.account_type})
                 </option>
@@ -754,15 +912,24 @@ export const FinanceMasterPage: React.FC = () => {
             e.preventDefault();
             setErrMsg(null);
             try {
+              const payload = {
+                parent_id: coaForm.parent_id ? Number(coaForm.parent_id) : null,
+                code: coaForm.code,
+                name: coaForm.name,
+                account_type: coaForm.account_type,
+                is_header: coaForm.is_header,
+                is_cash_bank: !coaForm.is_header && coaForm.is_cash_bank,
+                active: coaForm.active,
+              };
               if (editingCoaId) {
                 await api(`/api/finance/accounts/${editingCoaId}`, {
                   method: 'PUT',
-                  body: JSON.stringify(coaForm),
+                  body: JSON.stringify(payload),
                 });
               } else {
                 await api('/api/finance/accounts', {
                   method: 'POST',
-                  body: JSON.stringify(coaForm),
+                  body: JSON.stringify(payload),
                 });
               }
               setShowCoaModal(false);
@@ -775,31 +942,37 @@ export const FinanceMasterPage: React.FC = () => {
           className="space-y-3 text-sm"
         >
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Kode Akun *</label>
-            <input
-              required
-              placeholder="mis. 5106"
-              value={coaForm.code}
-              onChange={(e) => setCoaForm({ ...coaForm, code: e.target.value })}
-              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Nama Akun *</label>
-            <input
-              required
-              placeholder="Nama Akun"
-              value={coaForm.name}
-              onChange={(e) => setCoaForm({ ...coaForm, name: e.target.value })}
-              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Tipe Akun</label>
+            <label className="block text-xs text-slate-400 mb-1">Akun Induk (Parent COA)</label>
             <select
+              value={coaForm.parent_id}
+              onChange={(e) => {
+                const pid = e.target.value;
+                const parentAcc = accounts.find((x) => String(x.id) === pid);
+                setCoaForm((prev) => ({
+                  ...prev,
+                  parent_id: pid,
+                  account_type: parentAcc ? parentAcc.account_type : prev.account_type,
+                }));
+              }}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            >
+              <option value="">-- Golongan Utama (Level 1 / Tanpa Induk) --</option>
+              {accounts
+                .filter((x) => x.id !== editingCoaId && x.is_header)
+                .map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.code} — {x.name} (L{x.level})
+                  </option>
+                ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Tipe Akun {coaForm.parent_id ? '(mengikuti induk)' : ''}</label>
+            <select
+              disabled={Boolean(coaForm.parent_id)}
               value={coaForm.account_type}
               onChange={(e) => setCoaForm({ ...coaForm, account_type: e.target.value as FinanceAccount['account_type'] })}
-              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 disabled:opacity-70"
             >
               <option value="asset">Asset (Aset)</option>
               <option value="liability">Liability (Kewajiban)</option>
@@ -808,7 +981,43 @@ export const FinanceMasterPage: React.FC = () => {
               <option value="expense">Expense (Beban)</option>
             </select>
           </div>
-          {coaForm.account_type === 'asset' && (
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Kode Akun *</label>
+              <input
+                required
+                placeholder="mis. 5106"
+                value={coaForm.code}
+                onChange={(e) => setCoaForm({ ...coaForm, code: e.target.value })}
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono"
+              />
+            </div>
+            <div className="col-span-2">
+              <label className="block text-xs text-slate-400 mb-1">Nama Akun *</label>
+              <input
+                required
+                placeholder="Nama Akun"
+                value={coaForm.name}
+                onChange={(e) => setCoaForm({ ...coaForm, name: e.target.value })}
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+              />
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={coaForm.is_header}
+              onChange={(e) =>
+                setCoaForm({
+                  ...coaForm,
+                  is_header: e.target.checked,
+                  is_cash_bank: e.target.checked ? false : coaForm.is_cash_bank,
+                })
+              }
+            />
+            <span>Akun Header / Kelompok (Induk saja, tidak dipakai langsung di jurnal)</span>
+          </label>
+          {coaForm.account_type === 'asset' && !coaForm.is_header && (
             <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
               <input
                 type="checkbox"

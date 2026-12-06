@@ -6,10 +6,13 @@ use serde::{Deserialize, Serialize};
 pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i32,
+    pub parent_id: Option<i32>,
+    pub level: i32,
     pub code: String,
     pub name: String,
     pub account_type: String,
     pub normal_balance: String,
+    pub is_header: bool,
     pub is_cash_bank: bool,
     pub is_system: bool,
     pub active: bool,

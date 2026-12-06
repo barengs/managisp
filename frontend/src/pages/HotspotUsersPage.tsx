@@ -3,6 +3,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { Download, Lock, Plus, Printer, RefreshCw, RotateCcw, Search, Ticket, Trash2, Unlock } from 'lucide-react';
 import { api, formatCurrency, HotspotProfile, HotspotUser, RouterItem, SyncReport, SyncStatusInfo, VoucherTemplate } from '../lib/api';
 import { VoucherCard } from '../components/VoucherRenderer';
+import { TablePagination, usePagination } from '../components/TablePagination';
 
 export const HotspotUsersPage: React.FC = () => {
   const { routerId } = useParams();
@@ -195,6 +196,7 @@ export const HotspotUsersPage: React.FC = () => {
 
   const activeTpl = templates.find((t) => t.slug === selectedTplSlug) || templates[0];
   const profileMap = useMemo(() => new Map(profiles.map((p) => [p.name, p])), [profiles]);
+  const usersPagination = usePagination(filteredUsers, 25);
 
   return (
     <div className="space-y-4">
@@ -385,7 +387,7 @@ export const HotspotUsersPage: React.FC = () => {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800">
-            {filteredUsers.map((u) => (
+            {usersPagination.paginatedItems.map((u) => (
               <tr key={u.id} className="hover:bg-slate-800/40">
                 <td className="p-3">
                   <input
@@ -473,6 +475,16 @@ export const HotspotUsersPage: React.FC = () => {
             ))}
           </tbody>
         </table>
+        <TablePagination
+          page={usersPagination.page}
+          pageSize={usersPagination.pageSize}
+          totalItems={usersPagination.totalItems}
+          totalPages={usersPagination.totalPages}
+          startItem={usersPagination.startItem}
+          endItem={usersPagination.endItem}
+          onPageChange={usersPagination.setPage}
+          onPageSizeChange={usersPagination.setPageSize}
+        />
       </div>
 
       {/* Add User Modal */}

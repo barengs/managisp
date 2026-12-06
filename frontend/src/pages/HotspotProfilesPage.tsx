@@ -4,6 +4,7 @@ import { Edit3, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { api, formatCurrency, HotspotProfile, RouterItem, SyncReport, SyncStatusInfo } from '../lib/api';
 import { Modal } from '../components/Modal';
 import { RupiahInput } from '../components/RupiahInput';
+import { TablePagination, usePagination } from '../components/TablePagination';
 
 const emptyProfile = {
   name: '',
@@ -32,6 +33,7 @@ export const HotspotProfilesPage: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(emptyProfile);
+  const profilesPagination = usePagination(profiles, 25);
 
   const load = async (refresh = false) => {
     const [r, data] = await Promise.all([
@@ -255,7 +257,7 @@ export const HotspotProfilesPage: React.FC = () => {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800">
-            {profiles.map((p) => (
+            {profilesPagination.paginatedItems.map((p) => (
               <tr key={p.id} className="hover:bg-slate-800/40">
                 <td className="p-3 flex items-center gap-2">
                   <button
@@ -312,6 +314,16 @@ export const HotspotProfilesPage: React.FC = () => {
             ))}
           </tbody>
         </table>
+        <TablePagination
+          page={profilesPagination.page}
+          pageSize={profilesPagination.pageSize}
+          totalItems={profilesPagination.totalItems}
+          totalPages={profilesPagination.totalPages}
+          startItem={profilesPagination.startItem}
+          endItem={profilesPagination.endItem}
+          onPageChange={profilesPagination.setPage}
+          onPageSizeChange={profilesPagination.setPageSize}
+        />
       </div>
     </div>
   );

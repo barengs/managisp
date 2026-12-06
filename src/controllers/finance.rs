@@ -33,9 +33,11 @@ fn bad_request(msg: impl Into<String>) -> Result<Response> {
 
 #[derive(Deserialize)]
 pub struct CreateAccountPayload {
+    pub parent_id: Option<i32>,
     pub code: String,
     pub name: String,
     pub account_type: String,
+    pub is_header: Option<bool>,
     pub is_cash_bank: Option<bool>,
     pub active: Option<bool>,
 }
@@ -145,12 +147,29 @@ async fn create_account(
         _ => return bad_request("Tipe akun harus asset/liability/equity/revenue/expense"),
     };
 
+    let is_header = body.is_header.unwrap_or(false);
+    let level = if let Some(pid) = body.parent_id {
+        let parent = finance_accounts::Entity::find_by_id(pid)
+            .one(&ctx.db)
+            .await?
+            .ok_or_else(|| Error::BadRequest("Akun induk (parent COA) tidak ditemukan".into()))?;
+        if parent.account_type != acc_type {
+            return bad_request("Tipe akun anak harus sama dengan tipe akun induknya");
+        }
+        parent.level + 1
+    } else {
+        1
+    };
+
     let created = finance_accounts::ActiveModel {
+        parent_id: Set(body.parent_id),
+        level: Set(level),
         code: Set(code),
         name: Set(name),
         account_type: Set(acc_type.to_string()),
         normal_balance: Set(normal_balance.to_string()),
-        is_cash_bank: Set(body.is_cash_bank.unwrap_or(false) && acc_type == "asset"),
+        is_header: Set(is_header),
+        is_cash_bank: Set(!is_header && body.is_cash_bank.unwrap_or(false) && acc_type == "asset"),
         is_system: Set(false),
         active: Set(body.active.unwrap_or(true)),
         created_at: Set(Utc::now().fixed_offset()),
@@ -185,22 +204,62 @@ async fn update_account(
     };
 
     let is_system = existing.is_system;
+    let prev_parent = existing.parent_id;
+    let prev_level = existing.level;
     let prev_code = existing.code.clone();
     let prev_type = existing.account_type.clone();
     let prev_norm = existing.normal_balance.clone();
+    let prev_header = existing.is_header;
     let prev_cash = existing.is_cash_bank;
+
+    let (next_parent, next_level, next_header) = if !is_system {
+        let mut lvl = 1;
+        if let Some(pid) = body.parent_id {
+            if pid == id {
+                return bad_request("Akun tidak boleh menjadi induk bagi dirinya sendiri");
+            }
+            let all_accs: HashMap<i32, finance_accounts::Model> = finance_accounts::Entity::find()
+                .all(&ctx.db)
+                .await?
+                .into_iter()
+                .map(|a| (a.id, a))
+                .collect();
+            let parent = all_accs
+                .get(&pid)
+                .ok_or_else(|| Error::BadRequest("Akun induk (parent COA) tidak ditemukan".into()))?;
+            if parent.account_type != acc_type {
+                return bad_request("Tipe akun anak harus sama dengan tipe akun induknya");
+            }
+            // Cycle guard
+            let mut cursor = parent.parent_id;
+            while let Some(anc) = cursor {
+                if anc == id {
+                    return bad_request("Hirarki melingkar (cyclic parent) tidak diperbolehkan");
+                }
+                cursor = all_accs.get(&anc).and_then(|a| a.parent_id);
+            }
+            lvl = parent.level + 1;
+        }
+        (body.parent_id, lvl, body.is_header.unwrap_or(prev_header))
+    } else {
+        (prev_parent, prev_level, prev_header)
+    };
 
     let mut am: finance_accounts::ActiveModel = existing.into_active_model();
     am.name = Set(name);
     if !is_system {
+        am.parent_id = Set(next_parent);
+        am.level = Set(next_level);
         am.code = Set(code);
         am.account_type = Set(acc_type.to_string());
         am.normal_balance = Set(normal_balance.to_string());
-        am.is_cash_bank = Set(body.is_cash_bank.unwrap_or(prev_cash) && acc_type == "asset");
+        am.is_header = Set(next_header);
+        am.is_cash_bank = Set(!next_header && body.is_cash_bank.unwrap_or(prev_cash) && acc_type == "asset");
     } else {
         am.code = Set(prev_code);
         am.account_type = Set(prev_type);
         am.normal_balance = Set(prev_norm);
+        am.is_header = Set(prev_header);
         am.is_cash_bank = Set(prev_cash);
     }
     if let Some(act) = body.active {
@@ -221,6 +280,13 @@ async fn delete_account(
         .ok_or(Error::NotFound)?;
     if existing.is_system {
         return bad_request("Akun sistem bawaan tidak boleh dihapus");
+    }
+    let child_count = finance_accounts::Entity::find()
+        .filter(finance_accounts::Column::ParentId.eq(id))
+        .count(&ctx.db)
+        .await?;
+    if child_count > 0 {
+        return bad_request("Akun induk masih memiliki sub-akun di bawahnya; hapus sub-akun terlebih dahulu");
     }
     let used_in_lines = journal_lines::Entity::find()
         .filter(journal_lines::Column::AccountId.eq(id))
@@ -297,14 +363,17 @@ async fn create_transaction_type(
     if body.debit_account_id == body.credit_account_id {
         return bad_request("Akun COA Debit dan Kredit tidak boleh sama");
     }
-    finance_accounts::Entity::find_by_id(body.debit_account_id)
+    let deb_acc = finance_accounts::Entity::find_by_id(body.debit_account_id)
         .one(&ctx.db)
         .await?
         .ok_or_else(|| Error::BadRequest("Akun COA Debit tidak ditemukan".into()))?;
-    finance_accounts::Entity::find_by_id(body.credit_account_id)
+    let cred_acc = finance_accounts::Entity::find_by_id(body.credit_account_id)
         .one(&ctx.db)
         .await?
         .ok_or_else(|| Error::BadRequest("Akun COA Kredit tidak ditemukan".into()))?;
+    if deb_acc.is_header || cred_acc.is_header {
+        return bad_request("Akun Induk (Header) tidak dapat dipakai pada mapping transaksi; pilih akun detail.");
+    }
 
     let category = match body.category.as_str() {
         "income" | "expense" | "transfer" | "adjustment" => body.category,
@@ -347,14 +416,17 @@ async fn update_transaction_type(
     if body.debit_account_id == body.credit_account_id {
         return bad_request("Akun COA Debit dan Kredit tidak boleh sama");
     }
-    finance_accounts::Entity::find_by_id(body.debit_account_id)
+    let deb_acc = finance_accounts::Entity::find_by_id(body.debit_account_id)
         .one(&ctx.db)
         .await?
         .ok_or_else(|| Error::BadRequest("Akun COA Debit tidak ditemukan".into()))?;
-    finance_accounts::Entity::find_by_id(body.credit_account_id)
+    let cred_acc = finance_accounts::Entity::find_by_id(body.credit_account_id)
         .one(&ctx.db)
         .await?
         .ok_or_else(|| Error::BadRequest("Akun COA Kredit tidak ditemukan".into()))?;
+    if deb_acc.is_header || cred_acc.is_header {
+        return bad_request("Akun Induk (Header) tidak dapat dipakai pada mapping transaksi; pilih akun detail.");
+    }
 
     let category = match body.category.as_str() {
         "income" | "expense" | "transfer" | "adjustment" => body.category,
