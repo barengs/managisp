@@ -287,20 +287,27 @@ export const PppPage: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Profile</label>
-                  <input
-                    list="ppp-profiles-list"
-                    placeholder="Profile"
+                  <label className="block text-xs text-slate-400 mb-1">Profile / Paket PPPoE *</label>
+                  <select
+                    required
                     value={secretForm.profile}
                     onChange={(e) => setSecretForm({ ...secretForm, profile: e.target.value })}
                     className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
-                  />
-                  <datalist id="ppp-profiles-list">
-                    <option value="default" />
+                  >
+                    {profiles.length === 0 && <option value="default">default</option>}
+                    {secretForm.profile &&
+                      !profiles.some((p) => p.name === secretForm.profile) &&
+                      (profiles.length > 0 || secretForm.profile !== 'default') && (
+                        <option value={secretForm.profile}>{secretForm.profile}</option>
+                      )}
                     {profiles.map((p) => (
-                      <option key={p.id} value={p.name} />
+                      <option key={p.id} value={p.name}>
+                        {p.name}
+                        {p.rate_limit ? ` (${p.rate_limit})` : ''}
+                        {p.monthly_price ? ` — ${formatCurrency(p.monthly_price)}/bln` : ''}
+                      </option>
                     ))}
-                  </datalist>
+                  </select>
                 </div>
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">Remote Address</label>
