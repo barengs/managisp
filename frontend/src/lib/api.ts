@@ -259,6 +259,7 @@ export interface JournalEntryDto {
   description: string;
   source_type: string;
   source_id: number | null;
+  transaction_type_code: string | null;
   status: 'posted' | 'voided';
   reversed_entry_id: number | null;
   attachment_filename: string | null;
@@ -385,6 +386,21 @@ export interface AccountingPeriod {
   is_closed: boolean;
   closed_by: string | null;
   closed_at: string | null;
+}
+
+export interface TransactionTypeDto {
+  id: number;
+  code: string;
+  name: string;
+  category: 'income' | 'expense' | 'transfer' | 'adjustment';
+  debit_account_id: number;
+  debit_account_code: string;
+  debit_account_name: string;
+  credit_account_id: number;
+  credit_account_code: string;
+  credit_account_name: string;
+  description_template: string;
+  active: boolean;
 }
 
 export function getToken(): string | null {

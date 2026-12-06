@@ -13,6 +13,7 @@ pub struct Model {
     pub description: String,
     pub source_type: String,
     pub source_id: Option<i32>,
+    pub transaction_type_code: Option<String>,
     pub status: String,
     pub reversed_entry_id: Option<i32>,
     pub attachment_filename: Option<String>,

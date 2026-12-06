@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   CreditCard,
   Download,
+  Edit3,
   FileText,
   Lock,
   Paperclip,
@@ -16,6 +17,7 @@ import {
   Search,
   ShieldAlert,
   Ticket,
+  Trash2,
   Unlock,
   Users,
   Wallet,
@@ -35,11 +37,12 @@ import {
   LedgerLineRow,
   ProfitAndLossReport,
   RouterItem,
+  TransactionTypeDto,
 } from '../lib/api';
 import { Modal } from '../components/Modal';
 
-type FinanceTab = 'customers' | 'invoices' | 'journal' | 'reports';
-type ReportView = 'pnl' | 'balance' | 'ledger' | 'coa';
+type FinanceTab = 'customers' | 'invoices' | 'journal' | 'reports' | 'master';
+type ReportView = 'pnl' | 'balance' | 'ledger' | 'closing';
 
 function todayStr(): string {
   const d = new Date();
@@ -80,6 +83,7 @@ export const FinancePage: React.FC = () => {
   const [reportView, setReportView] = useState<ReportView>('pnl');
 
   const [accounts, setAccounts] = useState<FinanceAccount[]>([]);
+  const [transactionTypes, setTransactionTypes] = useState<TransactionTypeDto[]>([]);
   const [customers, setCustomers] = useState<CustomerFinanceRow[]>([]);
   const [invoices, setInvoices] = useState<CustomerInvoice[]>([]);
   const [payments, setPayments] = useState<CustomerPayment[]>([]);
@@ -121,7 +125,8 @@ export const FinancePage: React.FC = () => {
   // Journal form
   const [showJrnForm, setShowJrnForm] = useState(false);
   const [jrnForm, setJrnForm] = useState({
-    mode: 'manual_expense' as 'manual_income' | 'manual_expense' | 'cash_transfer',
+    mode: 'by_code' as 'by_code' | 'manual_income' | 'manual_expense' | 'cash_transfer',
+    transaction_code: '',
     entry_date: todayStr(),
     cash_account_id: '',
     target_account_id: '',
@@ -130,9 +135,21 @@ export const FinancePage: React.FC = () => {
     attachment_filename: '',
   });
 
-  // COA new account form
+  // Master COA & Transaction Types modals
   const [showCoaModal, setShowCoaModal] = useState(false);
-  const [coaForm, setCoaForm] = useState({ code: '', name: '', account_type: 'expense', is_cash_bank: false });
+  const [editingCoaId, setEditingCoaId] = useState<number | null>(null);
+  const [coaForm, setCoaForm] = useState({ code: '', name: '', account_type: 'expense', is_cash_bank: false, active: true });
+  const [showTrxModal, setShowTrxModal] = useState(false);
+  const [editingTrxId, setEditingTrxId] = useState<number | null>(null);
+  const [trxForm, setTrxForm] = useState({
+    code: '',
+    name: '',
+    category: 'expense' as 'income' | 'expense' | 'transfer' | 'adjustment',
+    debit_account_id: '',
+    credit_account_id: '',
+    description_template: '',
+    active: true,
+  });
   const [closePeriodInput, setClosePeriodInput] = useState(currentPeriodKey());
 
   useEffect(() => {
@@ -146,13 +163,15 @@ export const FinancePage: React.FC = () => {
     const activeRid = selectedRid || (routerId ? Number(routerId) : rList[0]?.id || 0);
     if (!selectedRid && activeRid) setSelectedRid(activeRid);
 
-    const [accs, cash, jrnList, periodList] = await Promise.all([
+    const [accs, trxList, cash, jrnList, periodList] = await Promise.all([
       api<FinanceAccount[]>('/api/finance/accounts'),
+      api<TransactionTypeDto[]>('/api/finance/transaction-types'),
       api<CashSummaryReport>(`/api/finance/reports/cashflow?start_date=${startDate}&end_date=${endDate}`),
       api<JournalEntryDto[]>(`/api/finance/journals?start_date=${startDate}&end_date=${endDate}`),
       api<AccountingPeriod[]>('/api/finance/periods'),
     ]);
     setAccounts(accs);
+    setTransactionTypes(trxList);
     setCashSummary(cash);
     setJournals(jrnList);
     setPeriods(periodList);
@@ -200,6 +219,11 @@ export const FinancePage: React.FC = () => {
   const cashAccounts = useMemo(() => accounts.filter((a) => a.is_cash_bank && a.active), [accounts]);
   const revenueAccounts = useMemo(() => accounts.filter((a) => a.account_type === 'revenue' && a.active), [accounts]);
   const expenseAccounts = useMemo(() => accounts.filter((a) => a.account_type === 'expense' && a.active), [accounts]);
+  const activeTransactionTypes = useMemo(() => transactionTypes.filter((t) => t.active), [transactionTypes]);
+  const matchedTrxType = useMemo(() => {
+    const q = jrnForm.transaction_code.trim().toUpperCase();
+    return activeTransactionTypes.find((t) => t.code === q) || null;
+  }, [activeTransactionTypes, jrnForm.transaction_code]);
 
   const customerKpis = useMemo(() => {
     let totalArrears = 0;
@@ -302,6 +326,7 @@ export const FinancePage: React.FC = () => {
                 ['customers', 'Pelanggan & Tunggakan'],
                 ['invoices', 'Invoice & Bayar'],
                 ['journal', 'Jurnal & Kas'],
+                ['master', 'Master COA & Transaksi'],
                 ['reports', 'Laporan Akuntansi'],
               ] as [FinanceTab, string][]
             ).map(([k, label]) => (
@@ -746,16 +771,19 @@ export const FinancePage: React.FC = () => {
                 onClick={() => {
                   const defaultCash = cashAccounts[0] ? String(cashAccounts[0].id) : '';
                   const defaultExp = expenseAccounts[0] ? String(expenseAccounts[0].id) : '';
+                  const defaultCode = activeTransactionTypes[0]?.code || '';
                   setJrnForm((f) => ({
                     ...f,
+                    mode: 'by_code',
+                    transaction_code: f.transaction_code || defaultCode,
                     cash_account_id: f.cash_account_id || defaultCash,
                     target_account_id: f.target_account_id || defaultExp,
                   }));
-                  setShowJrnForm((v) => !v);
+                  setShowJrnForm(true);
                 }}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer"
               >
-                <Plus className="w-4 h-4" /> Catat Pemasukan / Pengeluaran / Transfer
+                <Plus className="w-4 h-4" /> Catat Transaksi (Kode / Manual)
               </button>
             </div>
           </div>
@@ -763,8 +791,8 @@ export const FinancePage: React.FC = () => {
           <Modal
             open={showJrnForm}
             onClose={() => setShowJrnForm(false)}
-            title="Catat Transaksi Keuangan / Jurnal"
-            subtitle="Pembukuan double-entry otomatis (Debit = Kredit seimbang) dengan lampiran bukti nota."
+            title="Catat Transaksi Keuangan"
+            subtitle="Pilih Kode Transaksi untuk otomatis mengisi mapping COA Debit & Kredit, atau gunakan mode manual."
             maxWidthClass="max-w-3xl"
           >
             <form
@@ -772,18 +800,30 @@ export const FinancePage: React.FC = () => {
                 e.preventDefault();
                 setErrMsg(null);
                 try {
+                  const body =
+                    jrnForm.mode === 'by_code'
+                      ? {
+                          router_id: selectedRid || null,
+                          entry_date: jrnForm.entry_date,
+                          mode: 'by_code',
+                          transaction_code: jrnForm.transaction_code.trim().toUpperCase(),
+                          amount: Number(jrnForm.amount),
+                          description: jrnForm.description,
+                          attachment_filename: jrnForm.attachment_filename || null,
+                        }
+                      : {
+                          router_id: selectedRid || null,
+                          entry_date: jrnForm.entry_date,
+                          mode: jrnForm.mode,
+                          cash_account_id: Number(jrnForm.cash_account_id),
+                          target_account_id: Number(jrnForm.target_account_id),
+                          amount: Number(jrnForm.amount),
+                          description: jrnForm.description,
+                          attachment_filename: jrnForm.attachment_filename || null,
+                        };
                   await api('/api/finance/journals', {
                     method: 'POST',
-                    body: JSON.stringify({
-                      router_id: selectedRid || null,
-                      entry_date: jrnForm.entry_date,
-                      mode: jrnForm.mode,
-                      cash_account_id: Number(jrnForm.cash_account_id),
-                      target_account_id: Number(jrnForm.target_account_id),
-                      amount: Number(jrnForm.amount),
-                      description: jrnForm.description,
-                      attachment_filename: jrnForm.attachment_filename || null,
-                    }),
+                    body: JSON.stringify(body),
                   });
                   setShowJrnForm(false);
                   setJrnForm({ ...jrnForm, amount: '', description: '', attachment_filename: '' });
@@ -796,7 +836,7 @@ export const FinancePage: React.FC = () => {
               className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm"
             >
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Jenis Transaksi</label>
+                <label className="block text-xs text-slate-400 mb-1">Metode Pencatatan</label>
                 <select
                   value={jrnForm.mode}
                   onChange={(e) => {
@@ -810,14 +850,15 @@ export const FinancePage: React.FC = () => {
                     setJrnForm({
                       ...jrnForm,
                       mode,
-                      target_account_id: nextTarget ? String(nextTarget) : '',
+                      target_account_id: nextTarget ? String(nextTarget) : jrnForm.target_account_id,
                     });
                   }}
                   className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 >
-                  <option value="manual_expense">Pengeluaran (Beban / Operasional)</option>
-                  <option value="manual_income">Pemasukan (Pendapatan Lain / Pasang Baru)</option>
-                  <option value="cash_transfer">Mutasi / Transfer Antar Kas &amp; Bank</option>
+                  <option value="by_code">Kode Transaksi (Otomatis Mapping COA)</option>
+                  <option value="manual_expense">Manual: Pengeluaran</option>
+                  <option value="manual_income">Manual: Pemasukan</option>
+                  <option value="cash_transfer">Manual: Transfer Antar Kas</option>
                 </select>
               </div>
               <div>
@@ -831,7 +872,7 @@ export const FinancePage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Nominal ({currency})</label>
+                <label className="block text-xs text-slate-400 mb-1">Nominal ({currency}) *</label>
                 <input
                   type="number"
                   min={1}
@@ -843,75 +884,176 @@ export const FinancePage: React.FC = () => {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  {jrnForm.mode === 'cash_transfer' ? 'Dari Akun Kas/Bank (Sumber)' : 'Akun Kas / Bank'}
-                </label>
-                <select
-                  required
-                  value={jrnForm.cash_account_id}
-                  onChange={(e) => setJrnForm({ ...jrnForm, cash_account_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
-                >
-                  {cashAccounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.code} — {a.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {jrnForm.mode === 'by_code' ? (
+                <>
+                  <div className="md:col-span-2">
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Kode Transaksi * (ketik kode mis. BW, PSB, LSTR atau pilih)
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        required
+                        list="trx-code-datalist"
+                        placeholder="mis. BW"
+                        value={jrnForm.transaction_code}
+                        onChange={(e) => {
+                          const val = e.target.value.toUpperCase();
+                          const found = activeTransactionTypes.find((t) => t.code === val);
+                          setJrnForm((prev) => ({
+                            ...prev,
+                            transaction_code: val,
+                            description: prev.description || (found ? found.description_template : ''),
+                          }));
+                        }}
+                        className="w-40 px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono uppercase"
+                      />
+                      <select
+                        value={matchedTrxType ? matchedTrxType.code : ''}
+                        onChange={(e) => {
+                          const code = e.target.value;
+                          const found = activeTransactionTypes.find((t) => t.code === code);
+                          setJrnForm((prev) => ({
+                            ...prev,
+                            transaction_code: code,
+                            description: found?.description_template || prev.description,
+                          }));
+                        }}
+                        className="flex-1 px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                      >
+                        <option value="">-- Pilih Jenis Transaksi --</option>
+                        {activeTransactionTypes.map((t) => (
+                          <option key={t.id} value={t.code}>
+                            [{t.code}] {t.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <datalist id="trx-code-datalist">
+                      {activeTransactionTypes.map((t) => (
+                        <option key={t.id} value={t.code}>{t.name}</option>
+                      ))}
+                    </datalist>
+                  </div>
 
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  {jrnForm.mode === 'manual_income'
-                    ? 'Kategori Pendapatan (COA)'
-                    : jrnForm.mode === 'cash_transfer'
-                    ? 'Ke Akun Kas/Bank (Tujuan)'
-                    : 'Kategori Pengeluaran / Beban (COA)'}
-                </label>
-                <select
-                  required
-                  value={jrnForm.target_account_id}
-                  onChange={(e) => setJrnForm({ ...jrnForm, target_account_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
-                >
-                  {(jrnForm.mode === 'manual_income'
-                    ? revenueAccounts
-                    : jrnForm.mode === 'cash_transfer'
-                    ? cashAccounts
-                    : expenseAccounts
-                  ).map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.code} — {a.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Bukti Nota / Struk (PNG/JPG/PDF)</label>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,application/pdf"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        try {
+                          const fn = await handleUploadAttachment(f);
+                          if (fn) setJrnForm((prev) => ({ ...prev, attachment_filename: fn }));
+                        } catch (err: unknown) {
+                          setErrMsg(err instanceof Error ? err.message : 'Upload nota gagal');
+                        }
+                      }}
+                      className="w-full text-xs text-slate-300 file:mr-2 file:px-2.5 file:py-1.5 file:rounded-xs file:border-0 file:bg-slate-800 file:text-slate-200"
+                    />
+                  </div>
 
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Bukti Nota / Struk (PNG/JPG/PDF)</label>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,application/pdf"
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    try {
-                      const fn = await handleUploadAttachment(f);
-                      if (fn) setJrnForm((prev) => ({ ...prev, attachment_filename: fn }));
-                    } catch (err: unknown) {
-                      setErrMsg(err instanceof Error ? err.message : 'Upload nota gagal');
-                    }
-                  }}
-                  className="w-full text-xs text-slate-300 file:mr-2 file:px-2.5 file:py-1.5 file:rounded-xs file:border-0 file:bg-slate-800 file:text-slate-200"
-                />
-              </div>
+                  <div className="md:col-span-3 rounded-xs bg-slate-950 border border-slate-800 p-3 text-xs">
+                    {matchedTrxType ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-semibold text-white">[{matchedTrxType.code}] {matchedTrxType.name}</span>
+                          <span className="ml-2 px-1.5 py-0.5 rounded-xs bg-slate-800 text-slate-300 uppercase text-[10px]">
+                            {matchedTrxType.category}
+                          </span>
+                        </div>
+                        <div className="font-mono space-x-3">
+                          <span className="text-emerald-400">
+                            DEBIT: {matchedTrxType.debit_account_code} {matchedTrxType.debit_account_name}
+                          </span>
+                          <span className="text-sky-400">
+                            KREDIT: {matchedTrxType.credit_account_code} {matchedTrxType.credit_account_name}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <span className="text-amber-300">
+                        Kode transaksi belum dipilih atau belum terdaftar di Master Jenis Transaksi.
+                      </span>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      {jrnForm.mode === 'cash_transfer' ? 'Dari Akun Kas/Bank (Sumber)' : 'Akun Kas / Bank'}
+                    </label>
+                    <select
+                      required
+                      value={jrnForm.cash_account_id}
+                      onChange={(e) => setJrnForm({ ...jrnForm, cash_account_id: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                    >
+                      {cashAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.code} — {a.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      {jrnForm.mode === 'manual_income'
+                        ? 'Kategori Pendapatan (COA)'
+                        : jrnForm.mode === 'cash_transfer'
+                        ? 'Ke Akun Kas/Bank (Tujuan)'
+                        : 'Kategori Pengeluaran / Beban (COA)'}
+                    </label>
+                    <select
+                      required
+                      value={jrnForm.target_account_id}
+                      onChange={(e) => setJrnForm({ ...jrnForm, target_account_id: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                    >
+                      {(jrnForm.mode === 'manual_income'
+                        ? revenueAccounts
+                        : jrnForm.mode === 'cash_transfer'
+                        ? cashAccounts
+                        : expenseAccounts
+                      ).map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.code} — {a.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Bukti Nota / Struk (PNG/JPG/PDF)</label>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,application/pdf"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        try {
+                          const fn = await handleUploadAttachment(f);
+                          if (fn) setJrnForm((prev) => ({ ...prev, attachment_filename: fn }));
+                        } catch (err: unknown) {
+                          setErrMsg(err instanceof Error ? err.message : 'Upload nota gagal');
+                        }
+                      }}
+                      className="w-full text-xs text-slate-300 file:mr-2 file:px-2.5 file:py-1.5 file:rounded-xs file:border-0 file:bg-slate-800 file:text-slate-200"
+                    />
+                  </div>
+                </>
+              )}
 
               <div className="md:col-span-3">
-                <label className="block text-xs text-slate-400 mb-1">Keterangan / Uraian Transaksi</label>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Keterangan / Uraian Transaksi {jrnForm.mode === 'by_code' ? '(opsional, otomatis dari template jika kosong)' : '*'}
+                </label>
                 <input
-                  required
-                  placeholder="mis. Bayar bandwidth upstream bulan Desember"
+                  required={jrnForm.mode !== 'by_code'}
+                  placeholder={matchedTrxType?.description_template || 'mis. Bayar bandwidth upstream bulan Desember'}
                   value={jrnForm.description}
                   onChange={(e) => setJrnForm({ ...jrnForm, description: e.target.value })}
                   className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
@@ -946,9 +1088,16 @@ export const FinancePage: React.FC = () => {
                     <td className="p-3 align-top whitespace-nowrap">
                       <div className="font-mono font-semibold text-white">{j.entry_number}</div>
                       <div className="text-slate-400">{j.entry_date}</div>
-                      <span className="inline-block mt-1 px-1.5 py-0.5 rounded-xs bg-slate-800 text-[10px] text-slate-300">
-                        {j.source_type}
-                      </span>
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        <span className="px-1.5 py-0.5 rounded-xs bg-slate-800 text-[10px] text-slate-300">
+                          {j.source_type}
+                        </span>
+                        {j.transaction_type_code && (
+                          <span className="px-1.5 py-0.5 rounded-xs bg-sky-950 text-sky-300 border border-sky-800/60 font-mono text-[10px]">
+                            {j.transaction_type_code}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="p-3 align-top">
                       <div className="font-medium text-slate-100 mb-1.5">{j.description}</div>
@@ -1039,7 +1188,7 @@ export const FinancePage: React.FC = () => {
                   ['pnl', 'Laba Rugi'],
                   ['balance', 'Neraca (Balance Sheet)'],
                   ['ledger', 'Buku Besar (Ledger)'],
-                  ['coa', 'Bagan Akun & Tutup Buku'],
+                  ['closing', 'Tutup Buku Periode'],
                 ] as [ReportView, string][]
               ).map(([v, lbl]) => (
                 <button
@@ -1245,152 +1394,506 @@ export const FinancePage: React.FC = () => {
             </div>
           )}
 
-          {reportView === 'coa' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="font-semibold text-base">Bagan Akun / Chart of Accounts ({accounts.length})</h2>
-                  <button
-                    type="button"
-                    onClick={() => setShowCoaModal(true)}
-                    className="flex items-center gap-1 px-3 py-1.5 rounded-xs bg-sky-600 hover:bg-sky-500 text-xs font-semibold cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Tambah Akun COA
-                  </button>
-                </div>
-                <Modal
-                  open={showCoaModal}
-                  onClose={() => setShowCoaModal(false)}
-                  title="Tambah Akun Bagan Akun (COA)"
-                  subtitle="Tambahkan akun aset, kewajiban, modal, pendapatan, atau beban baru."
-                  maxWidthClass="max-w-md"
-                >
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      await api('/api/finance/accounts', { method: 'POST', body: JSON.stringify(coaForm) });
-                      setCoaForm({ code: '', name: '', account_type: 'expense', is_cash_bank: false });
-                      setShowCoaModal(false);
-                      await load();
-                    }}
-                    className="space-y-3 text-sm"
-                  >
-                    <div>
-                      <label className="block text-xs text-slate-400 mb-1">Kode Akun *</label>
-                      <input required placeholder="mis. 5106" value={coaForm.code} onChange={(e) => setCoaForm({ ...coaForm, code: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-slate-400 mb-1">Nama Akun *</label>
-                      <input required placeholder="Nama Akun" value={coaForm.name} onChange={(e) => setCoaForm({ ...coaForm, name: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-slate-400 mb-1">Tipe Akun</label>
-                      <select value={coaForm.account_type} onChange={(e) => setCoaForm({ ...coaForm, account_type: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700">
-                        <option value="asset">Asset (Aset)</option>
-                        <option value="liability">Liability (Kewajiban)</option>
-                        <option value="equity">Equity (Modal)</option>
-                        <option value="revenue">Revenue (Pendapatan)</option>
-                        <option value="expense">Expense (Beban)</option>
-                      </select>
-                    </div>
-                    {coaForm.account_type === 'asset' && (
-                      <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={coaForm.is_cash_bank}
-                          onChange={(e) => setCoaForm({ ...coaForm, is_cash_bank: e.target.checked })}
-                        />
-                        <span>Termasuk Dompet Kas / Rekening Bank</span>
-                      </label>
-                    )}
-                    <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
-                      <button type="button" onClick={() => setShowCoaModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">Batal</button>
-                      <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
-                        Simpan Akun
-                      </button>
-                    </div>
-                  </form>
-                </Modal>
-                <div className="border border-slate-800 rounded-xs overflow-hidden">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-slate-950 text-slate-400">
-                      <tr>
-                        <th className="p-2.5">Kode</th>
-                        <th className="p-2.5">Nama Akun</th>
-                        <th className="p-2.5">Tipe</th>
-                        <th className="p-2.5">Normal</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800">
-                      {accounts.map((a) => (
-                        <tr key={a.id}>
-                          <td className="p-2.5 font-mono">{a.code}</td>
-                          <td className="p-2.5">{a.name} {a.is_cash_bank && <span className="text-[10px] text-emerald-400">(Kas/Bank)</span>}</td>
-                          <td className="p-2.5 uppercase">{a.account_type}</td>
-                          <td className="p-2.5 uppercase">{a.normal_balance}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+          {reportView === 'closing' && (
+            <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4 max-w-2xl">
+              <div>
+                <h2 className="font-semibold text-base flex items-center gap-2">
+                  <ArrowLeftRight className="w-4 h-4 text-amber-400" /> Tutup Buku Bulanan (Period Lock)
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Mengunci periode akuntansi bulan tertentu agar transaksi &amp; jurnal tidak dapat ditambah atau di-void setelah rekonsiliasi.
+                </p>
               </div>
-
-              <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
-                <div>
-                  <h2 className="font-semibold text-base flex items-center gap-2">
-                    <ArrowLeftRight className="w-4 h-4 text-amber-400" /> Tutup Buku Bulanan (Period Lock)
-                  </h2>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Mengunci periode akuntansi bulan tertentu agar transaksi &amp; jurnal tidak dapat ditambah atau di-void setelah rekonsiliasi.
-                  </p>
-                </div>
-                <div className="flex gap-2 text-xs">
-                  <input
-                    type="month"
-                    value={closePeriodInput}
-                    onChange={(e) => setClosePeriodInput(e.target.value)}
-                    className="flex-1 px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
-                  />
-                  <button
-                    onClick={async () => {
-                      await api(`/api/finance/periods/${closePeriodInput}/toggle-close`, { method: 'POST' });
-                      await load();
-                    }}
-                    className="px-3 py-1.5 rounded-xs bg-amber-600 hover:bg-amber-500 font-semibold cursor-pointer"
-                  >
-                    Kunci / Buka Periode
-                  </button>
-                </div>
-                <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs text-xs">
-                  {periods.map((p) => (
-                    <div key={p.id} className="flex items-center justify-between p-2.5">
-                      <div>
-                        <span className="font-mono font-semibold">{p.period_key}</span>
-                        {p.closed_by && <span className="text-slate-400 ml-2">({p.closed_by})</span>}
-                      </div>
-                      <button
-                        onClick={async () => {
-                          await api(`/api/finance/periods/${p.period_key}/toggle-close`, { method: 'POST' });
-                          await load();
-                        }}
-                        className={`flex items-center gap-1 px-2 py-0.5 rounded-xs cursor-pointer ${
-                          p.is_closed ? 'bg-rose-950 text-rose-300' : 'bg-emerald-950 text-emerald-300'
-                        }`}
-                      >
-                        {p.is_closed ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                        {p.is_closed ? 'Terkunci' : 'Terbuka'}
-                      </button>
+              <div className="flex gap-2 text-xs">
+                <input
+                  type="month"
+                  value={closePeriodInput}
+                  onChange={(e) => setClosePeriodInput(e.target.value)}
+                  className="flex-1 px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
+                />
+                <button
+                  onClick={async () => {
+                    await api(`/api/finance/periods/${closePeriodInput}/toggle-close`, { method: 'POST' });
+                    await load();
+                  }}
+                  className="px-3 py-1.5 rounded-xs bg-amber-600 hover:bg-amber-500 font-semibold cursor-pointer"
+                >
+                  Kunci / Buka Periode
+                </button>
+              </div>
+              <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs text-xs">
+                {periods.map((p) => (
+                  <div key={p.id} className="flex items-center justify-between p-2.5">
+                    <div>
+                      <span className="font-mono font-semibold">{p.period_key}</span>
+                      {p.closed_by && <span className="text-slate-400 ml-2">({p.closed_by})</span>}
                     </div>
-                  ))}
-                  {periods.length === 0 && (
-                    <div className="p-4 text-center text-slate-500">Belum ada periode yang ditutup buku.</div>
-                  )}
-                </div>
+                    <button
+                      onClick={async () => {
+                        await api(`/api/finance/periods/${p.period_key}/toggle-close`, { method: 'POST' });
+                        await load();
+                      }}
+                      className={`flex items-center gap-1 px-2 py-0.5 rounded-xs cursor-pointer ${
+                        p.is_closed ? 'bg-rose-950 text-rose-300' : 'bg-emerald-950 text-emerald-300'
+                      }`}
+                    >
+                      {p.is_closed ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                      {p.is_closed ? 'Terkunci' : 'Terbuka'}
+                    </button>
+                  </div>
+                ))}
+                {periods.length === 0 && (
+                  <div className="p-4 text-center text-slate-500">Belum ada periode yang ditutup buku.</div>
+                )}
               </div>
             </div>
           )}
         </div>
       )}
+
+      {/* TAB 5: MASTER COA & JENIS TRANSAKSI (MAPPING COA) */}
+      {tab === 'master' && (
+        <div className="space-y-6">
+          {/* Master Jenis Transaksi & Pengaturan Mapping COA */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-semibold text-base">Master Jenis Transaksi &amp; Pengaturan Mapping COA</h2>
+                <p className="text-xs text-slate-400">
+                  Hubungkan setiap Kode Transaksi ke pasangan Akun COA Debit dan Akun COA Kredit agar pencatatan transaksi cukup memakai kode.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingTrxId(null);
+                  setTrxForm({
+                    code: '',
+                    name: '',
+                    category: 'expense',
+                    debit_account_id: expenseAccounts[0] ? String(expenseAccounts[0].id) : accounts[0] ? String(accounts[0].id) : '',
+                    credit_account_id: cashAccounts[0] ? String(cashAccounts[0].id) : accounts[0] ? String(accounts[0].id) : '',
+                    description_template: '',
+                    active: true,
+                  });
+                  setShowTrxModal(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-xs font-semibold cursor-pointer"
+              >
+                <Plus className="w-4 h-4" /> Tambah Jenis Transaksi
+              </button>
+            </div>
+
+            <div className="border border-slate-800 rounded-xs overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="p-2.5">Aksi</th>
+                    <th className="p-2.5">Kode</th>
+                    <th className="p-2.5">Nama Jenis Transaksi</th>
+                    <th className="p-2.5">Kategori</th>
+                    <th className="p-2.5">Akun COA Debit</th>
+                    <th className="p-2.5">Akun COA Kredit</th>
+                    <th className="p-2.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {transactionTypes.map((t) => (
+                    <tr key={t.id} className={!t.active ? 'opacity-50' : ''}>
+                      <td className="p-2.5 flex items-center gap-2">
+                        <button
+                          title="Atur Mapping / Edit"
+                          onClick={() => {
+                            setEditingTrxId(t.id);
+                            setTrxForm({
+                              code: t.code,
+                              name: t.name,
+                              category: t.category,
+                              debit_account_id: String(t.debit_account_id),
+                              credit_account_id: String(t.credit_account_id),
+                              description_template: t.description_template,
+                              active: t.active,
+                            });
+                            setShowTrxModal(true);
+                          }}
+                          className="text-sky-400 hover:text-sky-300 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          title="Hapus Jenis Transaksi"
+                          onClick={async () => {
+                            if (!confirm(`Hapus jenis transaksi ${t.code}?`)) return;
+                            await api(`/api/finance/transaction-types/${t.id}`, { method: 'DELETE' });
+                            await load();
+                          }}
+                          className="text-rose-400 hover:text-rose-300 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                      <td className="p-2.5 font-mono font-semibold text-sky-300">{t.code}</td>
+                      <td className="p-2.5">
+                        <div className="font-medium text-white">{t.name}</div>
+                        {t.description_template && (
+                          <div className="text-[11px] text-slate-400">{t.description_template}</div>
+                        )}
+                      </td>
+                      <td className="p-2.5 uppercase">{t.category}</td>
+                      <td className="p-2.5 font-mono text-emerald-300">
+                        {t.debit_account_code} — {t.debit_account_name}
+                      </td>
+                      <td className="p-2.5 font-mono text-amber-300">
+                        {t.credit_account_code} — {t.credit_account_name}
+                      </td>
+                      <td className="p-2.5">
+                        <span
+                          className={`px-1.5 py-0.5 rounded-xs text-[10px] ${
+                            t.active ? 'bg-emerald-950 text-emerald-300' : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {t.active ? 'Aktif' : 'Nonaktif'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Master COA */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-semibold text-base">Master Chart of Accounts / Bagan Akun ({accounts.length})</h2>
+                <p className="text-xs text-slate-400">
+                  Daftar akun akuntansi (Aset, Kewajiban, Ekuitas, Pendapatan, Beban) yang dipakai dalam jurnal dan mapping jenis transaksi.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingCoaId(null);
+                  setCoaForm({ code: '', name: '', account_type: 'expense', is_cash_bank: false, active: true });
+                  setShowCoaModal(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-xs font-semibold cursor-pointer"
+              >
+                <Plus className="w-4 h-4" /> Tambah Akun COA
+              </button>
+            </div>
+
+            <div className="border border-slate-800 rounded-xs overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="p-2.5">Aksi</th>
+                    <th className="p-2.5">Kode</th>
+                    <th className="p-2.5">Nama Akun</th>
+                    <th className="p-2.5">Tipe</th>
+                    <th className="p-2.5">Saldo Normal</th>
+                    <th className="p-2.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {accounts.map((a) => (
+                    <tr key={a.id} className={!a.active ? 'opacity-50' : ''}>
+                      <td className="p-2.5 flex items-center gap-2">
+                        <button
+                          title="Edit COA"
+                          onClick={() => {
+                            setEditingCoaId(a.id);
+                            setCoaForm({
+                              code: a.code,
+                              name: a.name,
+                              account_type: a.account_type,
+                              is_cash_bank: a.is_cash_bank,
+                              active: a.active,
+                            });
+                            setShowCoaModal(true);
+                          }}
+                          className="text-sky-400 hover:text-sky-300 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        {!a.is_system && (
+                          <button
+                            title="Hapus COA"
+                            onClick={async () => {
+                              if (!confirm(`Hapus akun COA ${a.code} ${a.name}?`)) return;
+                              setErrMsg(null);
+                              try {
+                                await api(`/api/finance/accounts/${a.id}`, { method: 'DELETE' });
+                                await load();
+                              } catch (err: unknown) {
+                                setErrMsg(err instanceof Error ? err.message : 'Gagal menghapus COA');
+                              }
+                            }}
+                            className="text-rose-400 hover:text-rose-300 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                      <td className="p-2.5 font-mono font-semibold">{a.code}</td>
+                      <td className="p-2.5">
+                        {a.name}{' '}
+                        {a.is_cash_bank && <span className="text-[10px] text-emerald-400">(Kas/Bank)</span>}
+                        {a.is_system && <span className="text-[10px] text-slate-500 ml-1">[Sistem]</span>}
+                      </td>
+                      <td className="p-2.5 uppercase">{a.account_type}</td>
+                      <td className="p-2.5 uppercase">{a.normal_balance}</td>
+                      <td className="p-2.5">
+                        <span
+                          className={`px-1.5 py-0.5 rounded-xs text-[10px] ${
+                            a.active ? 'bg-emerald-950 text-emerald-300' : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {a.active ? 'Aktif' : 'Nonaktif'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL TAMBAH / EDIT JENIS TRANSAKSI & MAPPING COA */}
+      <Modal
+        open={showTrxModal}
+        onClose={() => setShowTrxModal(false)}
+        title={editingTrxId ? 'Atur Mapping COA Jenis Transaksi' : 'Tambah Jenis Transaksi Baru'}
+        subtitle="Tentukan Kode Transaksi serta pasangan Akun COA Debit dan Kredit otomatis."
+        maxWidthClass="max-w-lg"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setErrMsg(null);
+            try {
+              const payload = {
+                code: trxForm.code.trim().toUpperCase(),
+                name: trxForm.name,
+                category: trxForm.category,
+                debit_account_id: Number(trxForm.debit_account_id),
+                credit_account_id: Number(trxForm.credit_account_id),
+                description_template: trxForm.description_template,
+                active: trxForm.active,
+              };
+              if (editingTrxId) {
+                await api(`/api/finance/transaction-types/${editingTrxId}`, {
+                  method: 'PUT',
+                  body: JSON.stringify(payload),
+                });
+              } else {
+                await api('/api/finance/transaction-types', {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+              }
+              setShowTrxModal(false);
+              setMsg(`Mapping jenis transaksi ${payload.code} tersimpan.`);
+              await load();
+            } catch (err: unknown) {
+              setErrMsg(err instanceof Error ? err.message : 'Gagal menyimpan jenis transaksi');
+            }
+          }}
+          className="space-y-3 text-sm"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Kode Transaksi *</label>
+              <input
+                required
+                placeholder="mis. BW, PSB, OPS"
+                value={trxForm.code}
+                onChange={(e) => setTrxForm({ ...trxForm, code: e.target.value.toUpperCase() })}
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Kategori</label>
+              <select
+                value={trxForm.category}
+                onChange={(e) =>
+                  setTrxForm({ ...trxForm, category: e.target.value as typeof trxForm.category })
+                }
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+              >
+                <option value="expense">Pengeluaran (Expense)</option>
+                <option value="income">Pemasukan (Income)</option>
+                <option value="transfer">Transfer Antar Kas</option>
+                <option value="adjustment">Penyesuaian / Modal</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Nama Jenis Transaksi *</label>
+            <input
+              required
+              placeholder="mis. Pembayaran Bandwidth Upstream"
+              value={trxForm.name}
+              onChange={(e) => setTrxForm({ ...trxForm, name: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Akun COA Debit *</label>
+            <select
+              required
+              value={trxForm.debit_account_id}
+              onChange={(e) => setTrxForm({ ...trxForm, debit_account_id: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            >
+              {accounts.filter((a) => a.active).map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.code} — {a.name} ({a.account_type})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Akun COA Kredit *</label>
+            <select
+              required
+              value={trxForm.credit_account_id}
+              onChange={(e) => setTrxForm({ ...trxForm, credit_account_id: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            >
+              {accounts.filter((a) => a.active).map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.code} — {a.name} ({a.account_type})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Template Keterangan Default</label>
+            <input
+              placeholder="mis. Pembayaran tagihan bandwidth bulan ini"
+              value={trxForm.description_template}
+              onChange={(e) => setTrxForm({ ...trxForm, description_template: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={trxForm.active}
+              onChange={(e) => setTrxForm({ ...trxForm, active: e.target.checked })}
+            />
+            <span>Jenis transaksi aktif (dapat digunakan saat pencatatan)</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button type="button" onClick={() => setShowTrxModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
+              Batal
+            </button>
+            <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
+              Simpan Mapping COA
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* MODAL TAMBAH / EDIT MASTER COA */}
+      <Modal
+        open={showCoaModal}
+        onClose={() => setShowCoaModal(false)}
+        title={editingCoaId ? 'Edit Akun COA' : 'Tambah Akun Bagan Akun (COA)'}
+        subtitle="Pengelolaan akun aset, kewajiban, modal, pendapatan, atau beban."
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setErrMsg(null);
+            try {
+              if (editingCoaId) {
+                await api(`/api/finance/accounts/${editingCoaId}`, {
+                  method: 'PUT',
+                  body: JSON.stringify(coaForm),
+                });
+              } else {
+                await api('/api/finance/accounts', {
+                  method: 'POST',
+                  body: JSON.stringify(coaForm),
+                });
+              }
+              setShowCoaModal(false);
+              setMsg(`Akun COA ${coaForm.code} tersimpan.`);
+              await load();
+            } catch (err: unknown) {
+              setErrMsg(err instanceof Error ? err.message : 'Gagal menyimpan COA');
+            }
+          }}
+          className="space-y-3 text-sm"
+        >
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Kode Akun *</label>
+            <input
+              required
+              placeholder="mis. 5106"
+              value={coaForm.code}
+              onChange={(e) => setCoaForm({ ...coaForm, code: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Nama Akun *</label>
+            <input
+              required
+              placeholder="Nama Akun"
+              value={coaForm.name}
+              onChange={(e) => setCoaForm({ ...coaForm, name: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Tipe Akun</label>
+            <select
+              value={coaForm.account_type}
+              onChange={(e) => setCoaForm({ ...coaForm, account_type: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            >
+              <option value="asset">Asset (Aset)</option>
+              <option value="liability">Liability (Kewajiban)</option>
+              <option value="equity">Equity (Modal)</option>
+              <option value="revenue">Revenue (Pendapatan)</option>
+              <option value="expense">Expense (Beban)</option>
+            </select>
+          </div>
+          {coaForm.account_type === 'asset' && (
+            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={coaForm.is_cash_bank}
+                onChange={(e) => setCoaForm({ ...coaForm, is_cash_bank: e.target.checked })}
+              />
+              <span>Termasuk Dompet Kas / Rekening Bank</span>
+            </label>
+          )}
+          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={coaForm.active}
+              onChange={(e) => setCoaForm({ ...coaForm, active: e.target.checked })}
+            />
+            <span>Akun Aktif</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button type="button" onClick={() => setShowCoaModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
+              Batal
+            </button>
+            <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
+              Simpan Akun
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* MODAL CATAT PEMBAYARAN PELANGGAN */}
       {payTarget && (

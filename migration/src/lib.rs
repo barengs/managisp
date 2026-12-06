@@ -6,6 +6,7 @@ mod m20261205_000003_add_customer_fields_to_ppp_secrets;
 mod m20261206_000004_create_ppp_isolir_and_billing;
 mod m20261206_000005_add_cutoff_at_to_ppp_isolir_settings;
 mod m20261206_000006_create_accounting_and_billing_tables;
+mod m20261206_000007_create_transaction_types_and_coa_mapping;
 
 pub struct Migrator;
 
@@ -19,6 +20,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261206_000004_create_ppp_isolir_and_billing::Migration),
             Box::new(m20261206_000005_add_cutoff_at_to_ppp_isolir_settings::Migration),
             Box::new(m20261206_000006_create_accounting_and_billing_tables::Migration),
+            Box::new(m20261206_000007_create_transaction_types_and_coa_mapping::Migration),
         ]
     }
 }

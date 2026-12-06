@@ -12,6 +12,7 @@ use crate::{
     models::{
         accounting_periods, customer_invoices, customer_payments, finance_accounts,
         journal_entries, journal_lines, ppp_isolir_settings, ppp_secrets, sales_records,
+        transaction_types,
     },
     services::isolir_service::{
         compute_next_paid_until, evaluate_billing_status, get_or_create_isolir_settings,
@@ -69,6 +70,56 @@ pub async fn ensure_default_coa(db: &DatabaseConnection) -> Result<()> {
             }
             .insert(db)
             .await?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn ensure_default_transaction_types(db: &DatabaseConnection) -> Result<()> {
+    ensure_default_coa(db).await?;
+    let accs: HashMap<String, i32> = finance_accounts::Entity::find()
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|a| (a.code, a.id))
+        .collect();
+
+    let defaults = [
+        ("PSB", "Pendapatan Pasang Baru (PSB)", "income", "1101", "4103", "Biaya pasang baru / instalasi pelanggan"),
+        ("VCH", "Setoran Penjualan Voucher Hotspot", "income", "1101", "4102", "Setoran penjualan voucher Hotspot"),
+        ("BW", "Pembayaran Bandwidth Upstream", "expense", "5101", "1103", "Pembayaran tagihan bandwidth upstream ISP"),
+        ("LSTR", "Biaya Listrik, Tower & Sewa ODP", "expense", "5102", "1101", "Pembayaran listrik, tower, atau sewa tiang/ODP"),
+        ("ALAT", "Pembelian Perangkat, Kabel & ONT", "expense", "5103", "1101", "Pembelian material/perangkat jaringan"),
+        ("GAJI", "Pembayaran Gaji Teknisi & Admin", "expense", "5104", "1103", "Pembayaran gaji teknisi dan staf"),
+        ("OPS", "Biaya Operasional & BBM", "expense", "5105", "1101", "Biaya operasional harian & BBM"),
+        ("STR-BANK", "Setor Tunai Kas Kantor ke Bank", "transfer", "1103", "1101", "Setor tunai dari kas kantor ke rekening bank"),
+        ("STR-KOL", "Setor Kas Kolektor ke Kas Kantor", "transfer", "1101", "1102", "Setoran hasil tagihan kolektor ke kas kantor"),
+        ("MODAL", "Setoran Modal Pemilik", "adjustment", "1103", "3101", "Setoran modal pemilik ke rekening bank"),
+    ];
+
+    let now = Utc::now().fixed_offset();
+    for (code, name, cat, deb_code, cred_code, tpl) in defaults {
+        let exists = transaction_types::Entity::find()
+            .filter(transaction_types::Column::Code.eq(code))
+            .one(db)
+            .await?;
+        if exists.is_none() {
+            if let (Some(&deb_id), Some(&cred_id)) = (accs.get(deb_code), accs.get(cred_code)) {
+                transaction_types::ActiveModel {
+                    code: Set(code.to_string()),
+                    name: Set(name.to_string()),
+                    category: Set(cat.to_string()),
+                    debit_account_id: Set(deb_id),
+                    credit_account_id: Set(cred_id),
+                    description_template: Set(tpl.to_string()),
+                    active: Set(true),
+                    created_at: Set(now),
+                    updated_at: Set(now),
+                    ..Default::default()
+                }
+                .insert(db)
+                .await?;
+            }
         }
     }
     Ok(())
@@ -138,6 +189,7 @@ pub struct PostJournalRequest {
     pub description: String,
     pub source_type: String,
     pub source_id: Option<i32>,
+    pub transaction_type_code: Option<String>,
     pub attachment_filename: Option<String>,
     pub created_by: String,
     pub lines: Vec<JournalLineInput>,
@@ -203,6 +255,7 @@ pub async fn post_journal_in_txn(
         description: Set(req.description),
         source_type: Set(req.source_type),
         source_id: Set(req.source_id),
+        transaction_type_code: Set(req.transaction_type_code),
         status: Set("posted".to_string()),
         reversed_entry_id: Set(None),
         attachment_filename: Set(req.attachment_filename),
@@ -241,6 +294,72 @@ pub async fn post_journal(
     let entry = post_journal_in_txn(&txn, req).await?;
     txn.commit().await?;
     Ok(entry)
+}
+
+pub async fn post_journal_by_code(
+    db: &DatabaseConnection,
+    router_id: Option<i32>,
+    entry_date: String,
+    transaction_code: &str,
+    amount: i64,
+    description_override: &str,
+    attachment_filename: Option<String>,
+    created_by: &str,
+) -> Result<journal_entries::Model> {
+    if amount <= 0 {
+        return Err(Error::BadRequest("Nominal transaksi harus lebih dari 0".into()));
+    }
+    ensure_default_transaction_types(db).await?;
+    let norm_code = transaction_code.trim().to_uppercase();
+    let trx = transaction_types::Entity::find()
+        .filter(transaction_types::Column::Code.eq(&norm_code))
+        .one(db)
+        .await?
+        .ok_or_else(|| Error::BadRequest(format!("Kode transaksi '{norm_code}' tidak ditemukan")))?;
+    if !trx.active {
+        return Err(Error::BadRequest(format!(
+            "Kode transaksi '{norm_code}' sedang nonaktif"
+        )));
+    }
+
+    let desc = if description_override.trim().is_empty() {
+        if trx.description_template.trim().is_empty() {
+            trx.name.clone()
+        } else {
+            trx.description_template.clone()
+        }
+    } else {
+        description_override.trim().to_string()
+    };
+
+    post_journal(
+        db,
+        PostJournalRequest {
+            router_id,
+            entry_date,
+            description: desc.clone(),
+            source_type: format!("trx_{}", trx.category),
+            source_id: Some(trx.id),
+            transaction_type_code: Some(trx.code),
+            attachment_filename,
+            created_by: created_by.to_string(),
+            lines: vec![
+                JournalLineInput {
+                    account_id: trx.debit_account_id,
+                    debit: amount,
+                    credit: 0,
+                    memo: desc.clone(),
+                },
+                JournalLineInput {
+                    account_id: trx.credit_account_id,
+                    debit: 0,
+                    credit: amount,
+                    memo: desc,
+                },
+            ],
+        },
+    )
+    .await
 }
 
 pub async fn void_journal_in_txn(
@@ -299,6 +418,7 @@ pub async fn void_journal_in_txn(
         )),
         source_type: Set("reversal".to_string()),
         source_id: Set(Some(orig.id)),
+        transaction_type_code: Set(orig.transaction_type_code.clone()),
         status: Set("posted".to_string()),
         reversed_entry_id: Set(Some(orig.id)),
         attachment_filename: Set(None),
@@ -475,6 +595,7 @@ pub async fn generate_invoices_for_router(
                 description: format!("Tagihan PPPoE {inv_num} — {} ({period_key})", s.name),
                 source_type: "ppp_invoice".to_string(),
                 source_id: Some(inv.id),
+                transaction_type_code: Some("INV-PPPOE".to_string()),
                 attachment_filename: None,
                 created_by: created_by.to_string(),
                 lines: vec![
@@ -711,6 +832,7 @@ pub async fn record_customer_payment(
             description: format!("Pembayaran PPPoE {pay_num} — {}", secret.name),
             source_type: "ppp_payment".to_string(),
             source_id: Some(pay.id),
+            transaction_type_code: Some("PAY-PPPOE".to_string()),
             attachment_filename: input.attachment_filename,
             created_by: input.received_by,
             lines: j_lines,
@@ -868,6 +990,7 @@ pub async fn sync_hotspot_sales_to_ledger(
             description: format!("Rekap penjualan {sales_count} voucher Hotspot MikroTik"),
             source_type: "hotspot_sale".to_string(),
             source_id: Some(router_id),
+            transaction_type_code: Some("VCH".to_string()),
             attachment_filename: None,
             created_by: user.to_string(),
             lines: vec![

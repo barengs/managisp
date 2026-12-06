@@ -14,6 +14,7 @@ pub mod ppp_secrets;
 pub mod quick_prints;
 pub mod routers;
 pub mod sales_records;
+pub mod transaction_types;
 pub mod users;
 pub mod voucher_batches;
 pub mod voucher_templates;

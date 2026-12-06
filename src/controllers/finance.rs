@@ -2,7 +2,8 @@ use axum::{extract::Multipart, http::StatusCode};
 use chrono::Utc;
 use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
+    QueryOrder, Set,
 };
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf};
@@ -11,13 +12,14 @@ use uuid::Uuid;
 use crate::{
     models::{
         accounting_periods, customer_invoices, customer_payments, finance_accounts,
-        journal_entries, journal_lines, ppp_secrets, users,
+        journal_entries, journal_lines, ppp_secrets, transaction_types, users,
     },
     services::finance_service::{
-        ensure_default_coa, generate_invoices_for_router, get_balance_sheet, get_cash_summary,
-        get_customer_billing_overview, get_general_ledger, get_profit_and_loss, post_journal,
-        record_customer_payment, sync_hotspot_sales_to_ledger, today_wib, void_invoice,
-        void_journal, JournalLineInput, PostJournalRequest, RecordPaymentInput,
+        ensure_default_coa, ensure_default_transaction_types, generate_invoices_for_router,
+        get_balance_sheet, get_cash_summary, get_customer_billing_overview, get_general_ledger,
+        get_profit_and_loss, post_journal, post_journal_by_code, record_customer_payment,
+        sync_hotspot_sales_to_ledger, today_wib, void_invoice, void_journal, JournalLineInput,
+        PostJournalRequest, RecordPaymentInput,
     },
 };
 
@@ -35,6 +37,18 @@ pub struct CreateAccountPayload {
     pub name: String,
     pub account_type: String,
     pub is_cash_bank: Option<bool>,
+    pub active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct TransactionTypePayload {
+    pub code: String,
+    pub name: String,
+    pub category: String, // "income" | "expense" | "transfer" | "adjustment"
+    pub debit_account_id: i32,
+    pub credit_account_id: i32,
+    pub description_template: Option<String>,
+    pub active: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -49,8 +63,9 @@ pub struct JournalLinePayload {
 pub struct CreateJournalPayload {
     pub router_id: Option<i32>,
     pub entry_date: String,
-    pub description: String,
-    pub mode: Option<String>, // "manual_income" | "manual_expense" | "cash_transfer" | "custom"
+    pub description: Option<String>,
+    pub mode: Option<String>, // "by_code" | "manual_income" | "manual_expense" | "cash_transfer" | "custom"
+    pub transaction_code: Option<String>,
     pub cash_account_id: Option<i32>,
     pub target_account_id: Option<i32>,
     pub amount: Option<i64>,
@@ -137,7 +152,7 @@ async fn create_account(
         normal_balance: Set(normal_balance.to_string()),
         is_cash_bank: Set(body.is_cash_bank.unwrap_or(false) && acc_type == "asset"),
         is_system: Set(false),
-        active: Set(true),
+        active: Set(body.active.unwrap_or(true)),
         created_at: Set(Utc::now().fixed_offset()),
         ..Default::default()
     }
@@ -145,6 +160,230 @@ async fn create_account(
     .await?;
 
     format::json(created)
+}
+
+async fn update_account(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<CreateAccountPayload>,
+) -> Result<Response> {
+    let existing = finance_accounts::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let code = body.code.trim().to_string();
+    let name = body.name.trim().to_string();
+    if code.is_empty() || name.is_empty() {
+        return bad_request("Kode dan nama akun wajib diisi");
+    }
+    let acc_type = body.account_type.as_str();
+    let normal_balance = match acc_type {
+        "asset" | "expense" => "debit",
+        "liability" | "equity" | "revenue" => "credit",
+        _ => return bad_request("Tipe akun harus asset/liability/equity/revenue/expense"),
+    };
+
+    let is_system = existing.is_system;
+    let prev_code = existing.code.clone();
+    let prev_type = existing.account_type.clone();
+    let prev_norm = existing.normal_balance.clone();
+    let prev_cash = existing.is_cash_bank;
+
+    let mut am: finance_accounts::ActiveModel = existing.into_active_model();
+    am.name = Set(name);
+    if !is_system {
+        am.code = Set(code);
+        am.account_type = Set(acc_type.to_string());
+        am.normal_balance = Set(normal_balance.to_string());
+        am.is_cash_bank = Set(body.is_cash_bank.unwrap_or(prev_cash) && acc_type == "asset");
+    } else {
+        am.code = Set(prev_code);
+        am.account_type = Set(prev_type);
+        am.normal_balance = Set(prev_norm);
+        am.is_cash_bank = Set(prev_cash);
+    }
+    if let Some(act) = body.active {
+        am.active = Set(act);
+    }
+    let updated = am.update(&ctx.db).await?;
+    format::json(updated)
+}
+
+async fn delete_account(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let existing = finance_accounts::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if existing.is_system {
+        return bad_request("Akun sistem bawaan tidak boleh dihapus");
+    }
+    let used_in_lines = journal_lines::Entity::find()
+        .filter(journal_lines::Column::AccountId.eq(id))
+        .count(&ctx.db)
+        .await?;
+    if used_in_lines > 0 {
+        return bad_request("Akun sudah dipakai pada jurnal; nonaktifkan saja jika tidak dipakai lagi");
+    }
+    let used_in_trx = transaction_types::Entity::find()
+        .filter(
+            sea_orm::Condition::any()
+                .add(transaction_types::Column::DebitAccountId.eq(id))
+                .add(transaction_types::Column::CreditAccountId.eq(id)),
+        )
+        .count(&ctx.db)
+        .await?;
+    if used_in_trx > 0 {
+        return bad_request("Akun masih terhubung pada mapping Jenis Transaksi");
+    }
+    finance_accounts::Entity::delete_by_id(id).exec(&ctx.db).await?;
+    format::json(serde_json::json!({ "deleted": true }))
+}
+
+async fn list_transaction_types(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    ensure_default_transaction_types(&ctx.db).await?;
+    let types = transaction_types::Entity::find()
+        .order_by_asc(transaction_types::Column::Code)
+        .all(&ctx.db)
+        .await?;
+    let accs: HashMap<i32, finance_accounts::Model> = finance_accounts::Entity::find()
+        .all(&ctx.db)
+        .await?
+        .into_iter()
+        .map(|a| (a.id, a))
+        .collect();
+
+    let out: Vec<serde_json::Value> = types
+        .into_iter()
+        .map(|t| {
+            let d = accs.get(&t.debit_account_id);
+            let c = accs.get(&t.credit_account_id);
+            serde_json::json!({
+                "id": t.id,
+                "code": t.code,
+                "name": t.name,
+                "category": t.category,
+                "debit_account_id": t.debit_account_id,
+                "debit_account_code": d.map(|a| a.code.as_str()).unwrap_or(""),
+                "debit_account_name": d.map(|a| a.name.as_str()).unwrap_or(""),
+                "credit_account_id": t.credit_account_id,
+                "credit_account_code": c.map(|a| a.code.as_str()).unwrap_or(""),
+                "credit_account_name": c.map(|a| a.name.as_str()).unwrap_or(""),
+                "description_template": t.description_template,
+                "active": t.active,
+            })
+        })
+        .collect();
+    format::json(out)
+}
+
+async fn create_transaction_type(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<TransactionTypePayload>,
+) -> Result<Response> {
+    let code = body.code.trim().to_uppercase();
+    let name = body.name.trim().to_string();
+    if code.is_empty() || name.is_empty() {
+        return bad_request("Kode dan nama jenis transaksi wajib diisi");
+    }
+    if body.debit_account_id == body.credit_account_id {
+        return bad_request("Akun COA Debit dan Kredit tidak boleh sama");
+    }
+    finance_accounts::Entity::find_by_id(body.debit_account_id)
+        .one(&ctx.db)
+        .await?
+        .ok_or_else(|| Error::BadRequest("Akun COA Debit tidak ditemukan".into()))?;
+    finance_accounts::Entity::find_by_id(body.credit_account_id)
+        .one(&ctx.db)
+        .await?
+        .ok_or_else(|| Error::BadRequest("Akun COA Kredit tidak ditemukan".into()))?;
+
+    let category = match body.category.as_str() {
+        "income" | "expense" | "transfer" | "adjustment" => body.category,
+        _ => return bad_request("Kategori harus income/expense/transfer/adjustment"),
+    };
+    let now = Utc::now().fixed_offset();
+    let created = transaction_types::ActiveModel {
+        code: Set(code),
+        name: Set(name),
+        category: Set(category),
+        debit_account_id: Set(body.debit_account_id),
+        credit_account_id: Set(body.credit_account_id),
+        description_template: Set(body.description_template.unwrap_or_default()),
+        active: Set(body.active.unwrap_or(true)),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&ctx.db)
+    .await?;
+
+    format::json(created)
+}
+
+async fn update_transaction_type(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<TransactionTypePayload>,
+) -> Result<Response> {
+    let existing = transaction_types::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let code = body.code.trim().to_uppercase();
+    let name = body.name.trim().to_string();
+    if code.is_empty() || name.is_empty() {
+        return bad_request("Kode dan nama jenis transaksi wajib diisi");
+    }
+    if body.debit_account_id == body.credit_account_id {
+        return bad_request("Akun COA Debit dan Kredit tidak boleh sama");
+    }
+    finance_accounts::Entity::find_by_id(body.debit_account_id)
+        .one(&ctx.db)
+        .await?
+        .ok_or_else(|| Error::BadRequest("Akun COA Debit tidak ditemukan".into()))?;
+    finance_accounts::Entity::find_by_id(body.credit_account_id)
+        .one(&ctx.db)
+        .await?
+        .ok_or_else(|| Error::BadRequest("Akun COA Kredit tidak ditemukan".into()))?;
+
+    let category = match body.category.as_str() {
+        "income" | "expense" | "transfer" | "adjustment" => body.category,
+        _ => return bad_request("Kategori harus income/expense/transfer/adjustment"),
+    };
+
+    let mut am: transaction_types::ActiveModel = existing.into_active_model();
+    am.code = Set(code);
+    am.name = Set(name);
+    am.category = Set(category);
+    am.debit_account_id = Set(body.debit_account_id);
+    am.credit_account_id = Set(body.credit_account_id);
+    am.description_template = Set(body.description_template.unwrap_or_default());
+    if let Some(act) = body.active {
+        am.active = Set(act);
+    }
+    am.updated_at = Set(Utc::now().fixed_offset());
+    let updated = am.update(&ctx.db).await?;
+
+    format::json(updated)
+}
+
+async fn delete_transaction_type(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    transaction_types::Entity::delete_by_id(id).exec(&ctx.db).await?;
+    format::json(serde_json::json!({ "deleted": true }))
 }
 
 async fn list_journals(
@@ -210,6 +449,7 @@ async fn list_journals(
                 "description": e.description,
                 "source_type": e.source_type,
                 "source_id": e.source_id,
+                "transaction_type_code": e.transaction_type_code,
                 "status": e.status,
                 "reversed_entry_id": e.reversed_entry_id,
                 "attachment_filename": e.attachment_filename,
@@ -232,7 +472,36 @@ async fn create_journal(
     State(ctx): State<AppContext>,
     Json(body): Json<CreateJournalPayload>,
 ) -> Result<Response> {
-    let mode = body.mode.unwrap_or_else(|| "custom".into());
+    let mode = body.mode.unwrap_or_else(|| {
+        if body.transaction_code.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+            "by_code".into()
+        } else {
+            "custom".into()
+        }
+    });
+
+    if mode == "by_code" {
+        let trx_code = body
+            .transaction_code
+            .filter(|c| !c.trim().is_empty())
+            .ok_or_else(|| Error::BadRequest("Kode transaksi wajib dipilih".into()))?;
+        let amt = body.amount.unwrap_or(0);
+        let desc = body.description.unwrap_or_default();
+        let entry = post_journal_by_code(
+            &ctx.db,
+            body.router_id,
+            body.entry_date,
+            &trx_code,
+            amt,
+            &desc,
+            body.attachment_filename,
+            &auth.user.username,
+        )
+        .await?;
+        return format::json(entry);
+    }
+
+    let description = body.description.unwrap_or_default();
     let lines: Vec<JournalLineInput> = if mode == "custom" {
         body.lines
             .unwrap_or_default()
@@ -262,13 +531,13 @@ async fn create_journal(
                     account_id: cash_id,
                     debit: amt,
                     credit: 0,
-                    memo: body.description.clone(),
+                    memo: description.clone(),
                 },
                 JournalLineInput {
                     account_id: target_id,
                     debit: 0,
                     credit: amt,
-                    memo: body.description.clone(),
+                    memo: description.clone(),
                 },
             ],
             "manual_expense" => vec![
@@ -276,13 +545,13 @@ async fn create_journal(
                     account_id: target_id,
                     debit: amt,
                     credit: 0,
-                    memo: body.description.clone(),
+                    memo: description.clone(),
                 },
                 JournalLineInput {
                     account_id: cash_id,
                     debit: 0,
                     credit: amt,
-                    memo: body.description.clone(),
+                    memo: description.clone(),
                 },
             ],
             "cash_transfer" => vec![
@@ -290,13 +559,13 @@ async fn create_journal(
                     account_id: target_id,
                     debit: amt,
                     credit: 0,
-                    memo: format!("Transfer masuk: {}", body.description),
+                    memo: format!("Transfer masuk: {}", description),
                 },
                 JournalLineInput {
                     account_id: cash_id,
                     debit: 0,
                     credit: amt,
-                    memo: format!("Transfer keluar: {}", body.description),
+                    memo: format!("Transfer keluar: {}", description),
                 },
             ],
             _ => return bad_request("Mode transaksi tidak dikenal"),
@@ -308,9 +577,10 @@ async fn create_journal(
         PostJournalRequest {
             router_id: body.router_id,
             entry_date: body.entry_date,
-            description: body.description,
+            description,
             source_type: mode,
             source_id: None,
+            transaction_type_code: None,
             attachment_filename: body.attachment_filename,
             created_by: auth.user.username,
             lines,
@@ -602,6 +872,9 @@ pub fn routes() -> Routes {
     Routes::new()
         .prefix("api")
         .add("/finance/accounts", get(list_accounts).post(create_account))
+        .add("/finance/accounts/{id}", put(update_account).delete(delete_account))
+        .add("/finance/transaction-types", get(list_transaction_types).post(create_transaction_type))
+        .add("/finance/transaction-types/{id}", put(update_transaction_type).delete(delete_transaction_type))
         .add("/finance/journals", get(list_journals).post(create_journal))
         .add("/finance/journals/{id}/void", post(void_journal_handler))
         .add("/finance/attachments", post(upload_attachment))
