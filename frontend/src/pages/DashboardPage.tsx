@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Activity,
@@ -6,11 +6,14 @@ import {
   Cpu,
   DollarSign,
   Plus,
+  RefreshCw,
+  Search,
   Server,
   Shield,
   Ticket,
   Users,
   Wifi,
+  WifiOff,
 } from 'lucide-react';
 import {
   Area,
@@ -21,8 +24,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { Badge, DataColumn, DataTable } from '../components';
 import { useRouterTelemetry } from '../hooks/useRouterTelemetry';
-import { api, formatBps, formatCurrency, RouterItem } from '../lib/api';
+import { api, formatBps, formatCurrency, PppSecret, RouterItem } from '../lib/api';
+
+type InactiveFilter = 'all' | 'offline' | 'isolated' | 'disabled';
 
 export const DashboardPage: React.FC = () => {
   const { routerId } = useParams();
@@ -38,6 +44,39 @@ export const DashboardPage: React.FC = () => {
     month_count: 0,
     month_income: 0,
   });
+  const [pppSecrets, setPppSecrets] = useState<PppSecret[]>([]);
+  const [activePppNames, setActivePppNames] = useState<string[]>([]);
+  const [pppLoading, setPppLoading] = useState(false);
+  const [pppFetchError, setPppFetchError] = useState<string | null>(null);
+  const [pppSearch, setPppSearch] = useState('');
+  const [pppFilter, setPppFilter] = useState<InactiveFilter>('all');
+
+  const loadInactivePpp = useCallback(
+    async (silent = false) => {
+      if (!rid) return;
+      if (!silent) setPppLoading(true);
+      try {
+        const [secretsRes, activeRes] = await Promise.all([
+          api<PppSecret[]>(`/api/routers/${rid}/ppp/secrets`),
+          api<Array<Record<string, string>>>(`/api/routers/${rid}/ppp/active`),
+        ]);
+        setPppSecrets(secretsRes);
+        setActivePppNames(
+          activeRes.map((r) => (r.name || '').trim().toLowerCase()).filter(Boolean),
+        );
+        setPppFetchError(null);
+      } catch (err: unknown) {
+        setPppFetchError(
+          err instanceof Error
+            ? err.message
+            : 'Gagal memuat sesi aktif PPPoE dari MikroTik.',
+        );
+      } finally {
+        if (!silent) setPppLoading(false);
+      }
+    },
+    [rid],
+  );
 
   useEffect(() => {
     if (!rid) return;
@@ -48,9 +87,137 @@ export const DashboardPage: React.FC = () => {
     api<typeof income>(`/api/routers/${rid}/reports/live`)
       .then(setIncome)
       .catch(() => {});
-  }, [rid]);
+    loadInactivePpp(false);
+    const timer = window.setInterval(() => loadInactivePpp(true), 30000);
+    return () => window.clearInterval(timer);
+  }, [rid, loadInactivePpp]);
 
   const cur = router?.currency || 'Rp';
+
+  const inactivePppList = useMemo(() => {
+    if (pppFetchError) return [];
+    const activeSet = new Set(activePppNames);
+    return pppSecrets.filter((s) => {
+      const svc = (s.service || 'pppoe').trim().toLowerCase();
+      if (svc !== '' && svc !== 'pppoe' && svc !== 'any') return false;
+      return !activeSet.has(s.name.trim().toLowerCase());
+    });
+  }, [pppSecrets, activePppNames, pppFetchError]);
+
+  const filteredInactivePpp = useMemo(() => {
+    const q = pppSearch.trim().toLowerCase();
+    return inactivePppList.filter((s) => {
+      if (pppFilter === 'isolated' && !s.is_isolated) return false;
+      if (pppFilter === 'disabled' && !s.disabled) return false;
+      if (pppFilter === 'offline' && (s.is_isolated || s.disabled)) return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        (s.nama_pengguna || '').toLowerCase().includes(q) ||
+        (s.no_hp || '').toLowerCase().includes(q) ||
+        (s.alamat || '').toLowerCase().includes(q) ||
+        s.profile.toLowerCase().includes(q) ||
+        (s.comment || '').toLowerCase().includes(q)
+      );
+    });
+  }, [inactivePppList, pppSearch, pppFilter]);
+
+  const inactiveColumns: DataColumn<PppSecret>[] = [
+    {
+      key: 'name',
+      header: 'Username PPP',
+      render: (s) => (
+        <div className="space-y-1">
+          <div className="font-mono font-semibold text-white">{s.name}</div>
+          <div className="flex flex-wrap gap-1">
+            {s.is_free && (
+              <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-semibold bg-purple-950 text-purple-300 border border-purple-800/70">
+                BEBAS BIAYA
+              </span>
+            )}
+            {s.is_isolated && <Badge tone="danger">TERISOLIR</Badge>}
+            {s.disabled && <Badge tone="warning">DISABLED</Badge>}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'customer',
+      header: 'Pelanggan & Kontak',
+      render: (s) => (
+        <div>
+          <div className="text-slate-200 font-medium">{s.nama_pengguna || '—'}</div>
+          {s.no_hp && <div className="text-[11px] text-slate-400">{s.no_hp}</div>}
+          {s.alamat && <div className="text-[11px] text-slate-500 max-w-xs truncate">{s.alamat}</div>}
+        </div>
+      ),
+    },
+    {
+      key: 'profile',
+      header: 'Paket / Profile',
+      render: (s) => (
+        <div>
+          <span className="px-1.5 py-0.5 rounded-xs bg-slate-800 text-sky-300 font-mono text-[11px]">
+            {s.profile || 'default'}
+          </span>
+          {s.monthly_price ? (
+            <div className="text-[11px] text-slate-400 mt-0.5">
+              {formatCurrency(s.monthly_price, cur)}/bln
+            </div>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status Koneksi',
+      render: (s) =>
+        s.disabled ? (
+          <Badge tone="warning">Disabled</Badge>
+        ) : s.is_isolated ? (
+          <Badge tone="danger">Terisolir (Offline)</Badge>
+        ) : (
+          <Badge tone="neutral">Offline / Nonaktif</Badge>
+        ),
+    },
+    {
+      key: 'billing',
+      header: 'Status Billing',
+      render: (s) => {
+        if (s.is_free) {
+          return (
+            <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-medium bg-purple-950 text-purple-300 border border-purple-800/70">
+              Bebas Biaya
+            </span>
+          );
+        }
+        switch (s.billing_status) {
+          case 'isolated':
+            return <Badge tone="danger">Terisolir</Badge>;
+          case 'overdue_isolate':
+            return <Badge tone="danger">Lewat Jatuh Tempo</Badge>;
+          case 'grace_period':
+            return <Badge tone="warning">Masa Tenggang</Badge>;
+          case 'active':
+            return <Badge tone="success">Aktif (Terbayar)</Badge>;
+          case 'exempt':
+            return <Badge tone="info">Bebas Isolir</Badge>;
+          default:
+            return <Badge tone="neutral">Belum Diatur</Badge>;
+        }
+      },
+    },
+    {
+      key: 'info',
+      header: 'Remote IP / Catatan',
+      render: (s) => (
+        <div className="text-[11px] text-slate-400">
+          <div>{s.remote_address || '—'}</div>
+          {s.comment && <div className="text-slate-500 max-w-xs truncate">{s.comment}</div>}
+        </div>
+      ),
+    },
+  ];
 
   return (
     <div className="space-y-6">
@@ -251,6 +418,83 @@ export const DashboardPage: React.FC = () => {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Row 3: Pelanggan PPPoE Nonaktif (Di bawah statistik traffic) */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 border border-slate-800 rounded-xs p-4">
+          <div>
+            <h2 className="font-semibold text-base flex items-center gap-2">
+              <WifiOff className="w-4 h-4 text-rose-400" />
+              Pelanggan PPPoE Nonaktif ({pppFetchError ? '—' : filteredInactivePpp.length})
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Daftar secret PPPoE yang sedang tidak terkoneksi di MikroTik (offline, terisolir, atau disabled).
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+              <input
+                placeholder="Cari nama, username, HP, profil..."
+                value={pppSearch}
+                onChange={(e) => setPppSearch(e.target.value)}
+                className="pl-8 pr-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700 w-60"
+              />
+            </div>
+            <select
+              value={pppFilter}
+              onChange={(e) => setPppFilter(e.target.value as InactiveFilter)}
+              className="px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
+            >
+              <option value="all">Semua Nonaktif ({inactivePppList.length})</option>
+              <option value="offline">Offline Biasa</option>
+              <option value="isolated">Terisolir</option>
+              <option value="disabled">Disabled</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => loadInactivePpp(false)}
+              disabled={pppLoading}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${pppLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+            <Link
+              to={`/r/${rid}/ppp`}
+              className="px-3 py-1.5 rounded-xs bg-indigo-600/20 border border-indigo-500/40 text-indigo-300 hover:border-indigo-400 font-medium"
+            >
+              Kelola PPP
+            </Link>
+          </div>
+        </div>
+
+        {pppFetchError ? (
+          <div className="p-4 rounded-xs bg-amber-950/50 border border-amber-800 text-amber-200 text-xs flex items-center justify-between gap-3">
+            <span>Tidak dapat memuat daftar PPPoE nonaktif: {pppFetchError}</span>
+            <button
+              type="button"
+              onClick={() => loadInactivePpp(false)}
+              className="px-3 py-1 rounded-xs bg-amber-800/60 hover:bg-amber-700/70 text-white cursor-pointer"
+            >
+              Coba Lagi
+            </button>
+          </div>
+        ) : (
+          <DataTable
+            columns={inactiveColumns}
+            data={filteredInactivePpp}
+            rowKey={(s) => s.id}
+            defaultPageSize={10}
+            emptyMessage={
+              pppLoading
+                ? 'Memeriksa status aktif pelanggan PPPoE dari MikroTik...'
+                : 'Semua pelanggan PPPoE saat ini sedang aktif terkoneksi.'
+            }
+          />
+        )}
       </div>
     </div>
   );
