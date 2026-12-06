@@ -40,6 +40,7 @@ import {
   TransactionTypeDto,
 } from '../lib/api';
 import { Modal } from '../components/Modal';
+import { RupiahInput } from '../components/RupiahInput';
 
 type FinanceTab = 'customers' | 'invoices' | 'journal' | 'reports' | 'master';
 type ReportView = 'pnl' | 'balance' | 'ledger' | 'closing';
@@ -121,6 +122,10 @@ export const FinancePage: React.FC = () => {
 
   // Receipt modal
   const [receiptPayment, setReceiptPayment] = useState<CustomerPayment | null>(null);
+
+  // Tariff modal
+  const [tariffTarget, setTariffTarget] = useState<CustomerFinanceRow | null>(null);
+  const [tariffAmount, setTariffAmount] = useState('');
 
   // Journal form
   const [showJrnForm, setShowJrnForm] = useState(false);
@@ -214,7 +219,7 @@ export const FinancePage: React.FC = () => {
   }, [tab, reportView, ledgerAccountId, startDate, endDate]);
 
   const activeRouter = routers.find((r) => r.id === selectedRid);
-  const currency = activeRouter?.currency || 'Rp';
+  const currency = 'Rp';
 
   const cashAccounts = useMemo(() => accounts.filter((a) => a.is_cash_bank && a.active), [accounts]);
   const revenueAccounts = useMemo(() => accounts.filter((a) => a.account_type === 'revenue' && a.active), [accounts]);
@@ -515,15 +520,10 @@ export const FinancePage: React.FC = () => {
                     <td className="p-3 text-xs">
                       <div className="text-slate-200">{c.profile}</div>
                       <button
-                        onClick={async () => {
-                          const val = prompt(`Masukkan tarif bulanan untuk ${c.secret_name} (Rp):`, String(c.monthly_price || 0));
-                          if (val === null) return;
-                          const num = Number(val);
-                          await api(`/api/routers/${selectedRid}/finance/customers/${c.secret_id}/tariff`, {
-                            method: 'PUT',
-                            body: JSON.stringify({ monthly_price: Number.isFinite(num) && num > 0 ? num : null }),
-                          });
-                          await load();
+                        type="button"
+                        onClick={() => {
+                          setTariffTarget(c);
+                          setTariffAmount(c.monthly_price ? String(c.monthly_price) : '');
                         }}
                         className="text-sky-400 hover:underline cursor-pointer"
                       >
@@ -549,7 +549,7 @@ export const FinancePage: React.FC = () => {
                     </td>
                     <td className="p-3 text-right text-xs">
                       <div className={`font-semibold ${c.total_arrears > 0 ? 'text-rose-400' : 'text-slate-400'}`}>
-                        {c.total_arrears > 0 ? formatCurrency(c.total_arrears, currency) : 'Rp 0'}
+                        {formatCurrency(c.total_arrears, currency)}
                       </div>
                       {c.unpaid_invoices_count > 0 && (
                         <div className="text-[11px] text-slate-400">
@@ -1008,14 +1008,12 @@ export const FinancePage: React.FC = () => {
 
               <div>
                 <label className="block text-xs text-slate-400 mb-1.5">Nominal ({currency}) *</label>
-                <input
-                  type="number"
+                <RupiahInput
                   min={1}
                   required
-                  placeholder="mis. 500000"
+                  placeholder="500.000"
                   value={jrnForm.amount}
-                  onChange={(e) => setJrnForm({ ...jrnForm, amount: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                  onChange={(digits) => setJrnForm({ ...jrnForm, amount: digits })}
                 />
               </div>
 
@@ -1947,13 +1945,12 @@ export const FinancePage: React.FC = () => {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs text-slate-400 mb-1">Nominal Bayar ({currency}) *</label>
-                <input
-                  type="number"
+                <RupiahInput
                   min={1}
                   required
+                  placeholder="150.000"
                   value={payForm.amount}
-                  onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                  onChange={(digits) => setPayForm({ ...payForm, amount: digits })}
                 />
               </div>
               <div>
@@ -2086,13 +2083,11 @@ export const FinancePage: React.FC = () => {
               <label className="block text-xs text-slate-400 mb-1">
                 Tarif Default Opsional (dipakai jika pelanggan belum punya tarif khusus)
               </label>
-              <input
-                type="number"
+              <RupiahInput
                 min={0}
-                placeholder="mis. 150000"
+                placeholder="150.000"
                 value={genForm.default_amount}
-                onChange={(e) => setGenForm({ ...genForm, default_amount: e.target.value })}
-                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                onChange={(digits) => setGenForm({ ...genForm, default_amount: digits })}
               />
             </div>
             <div className="flex justify-end gap-2">
@@ -2106,6 +2101,62 @@ export const FinancePage: React.FC = () => {
           </form>
         </div>
       )}
+
+      {/* MODAL ATUR TARIF BULANAN PELANGGAN */}
+      <Modal
+        open={Boolean(tariffTarget)}
+        onClose={() => setTariffTarget(null)}
+        title="Atur Tarif Bulanan Pelanggan"
+        subtitle={
+          tariffTarget
+            ? `${tariffTarget.nama_pengguna || tariffTarget.secret_name} (${tariffTarget.secret_name})`
+            : undefined
+        }
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!tariffTarget) return;
+            setErrMsg(null);
+            try {
+              const num = tariffAmount ? Number(tariffAmount) : 0;
+              await api(`/api/routers/${selectedRid}/finance/customers/${tariffTarget.secret_id}/tariff`, {
+                method: 'PUT',
+                body: JSON.stringify({ monthly_price: Number.isFinite(num) && num > 0 ? num : null }),
+              });
+              setMsg(
+                num > 0
+                  ? `Tarif bulanan ${tariffTarget.secret_name} diatur ke ${formatCurrency(num)}.`
+                  : `Tarif khusus ${tariffTarget.secret_name} dikosongkan.`,
+              );
+              setTariffTarget(null);
+              await load();
+            } catch (err: unknown) {
+              setErrMsg(err instanceof Error ? err.message : 'Gagal menyimpan tarif pelanggan');
+            }
+          }}
+          className="space-y-4 text-sm"
+        >
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">Tarif Bulanan ({currency})</label>
+            <RupiahInput
+              min={0}
+              placeholder="150.000 (kosongkan untuk hapus tarif)"
+              value={tariffAmount}
+              onChange={(digits) => setTariffAmount(digits)}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button type="button" onClick={() => setTariffTarget(null)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
+              Batal
+            </button>
+            <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
+              Simpan Tarif
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* MODAL KWITANSI PEMBAYARAN */}
       {receiptPayment && (

@@ -121,8 +121,11 @@ export const ReportsPage: React.FC = () => {
               <AreaChart data={resumeDaily}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                 <XAxis dataKey="date" stroke="#64748b" fontSize={11} />
-                <YAxis stroke="#64748b" fontSize={11} />
-                <Tooltip contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155' }} />
+                <YAxis stroke="#64748b" fontSize={11} width={95} tickFormatter={(v) => formatCurrency(Number(v))} />
+                <Tooltip
+                  contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155' }}
+                  formatter={(value: unknown) => [formatCurrency(Number(value)), 'Penjualan']}
+                />
                 <Area type="monotone" dataKey="amount" name="Penjualan" stroke="#34d399" fill="#34d399" fillOpacity={0.2} />
               </AreaChart>
             </ResponsiveContainer>

@@ -457,12 +457,10 @@ export async function api<T = unknown>(path: string, init?: RequestInit): Promis
   return res.json();
 }
 
-export function formatCurrency(val: number, currency = 'Rp'): string {
-  const isIndo = ['rp', 'rp.', 'idr', 'idr.'].includes(currency.toLowerCase());
-  if (isIndo) {
-    return `${currency} ${Math.round(val).toLocaleString('id-ID')}`;
-  }
-  return `${currency} ${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export function formatCurrency(val: number, _currency = 'Rp'): string {
+  const num = Number.isFinite(val) ? Math.round(val) : 0;
+  const sign = num < 0 ? '-' : '';
+  return `${sign}Rp ${Math.abs(num).toLocaleString('id-ID')}`;
 }
 
 export function formatBps(bps: number): string {

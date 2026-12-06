@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { Edit3, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { api, formatCurrency, HotspotProfile, RouterItem, SyncReport, SyncStatusInfo } from '../lib/api';
 import { Modal } from '../components/Modal';
+import { RupiahInput } from '../components/RupiahInput';
 
 const emptyProfile = {
   name: '',
@@ -193,12 +194,22 @@ export const HotspotProfilesPage: React.FC = () => {
             </div>
           )}
           <div>
-            <label className="text-slate-400 block mb-1">Harga Modal ({router?.currency})</label>
-            <input type="number" value={form.price} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
+            <label className="text-slate-400 block mb-1">Harga Modal (Rp)</label>
+            <RupiahInput
+              min={0}
+              placeholder="0"
+              value={form.price > 0 ? form.price : ''}
+              onChange={(digits) => setForm({ ...form, price: digits ? Number(digits) : 0 })}
+            />
           </div>
           <div>
-            <label className="text-slate-400 block mb-1">Harga Jual Voucher ({router?.currency})</label>
-            <input type="number" value={form.selling_price} onChange={(e) => setForm({ ...form, selling_price: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
+            <label className="text-slate-400 block mb-1">Harga Jual Voucher (Rp)</label>
+            <RupiahInput
+              min={0}
+              placeholder="0"
+              value={form.selling_price > 0 ? form.selling_price : ''}
+              onChange={(digits) => setForm({ ...form, selling_price: digits ? Number(digits) : 0 })}
+            />
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Lock User (MAC)</label>

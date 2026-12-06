@@ -73,7 +73,7 @@ export const SessionsPage: React.FC = () => {
       api_password: '',
       hotspot_name: r.hotspot_name,
       dns_name: r.dns_name,
-      currency: r.currency,
+      currency: 'Rp',
       auto_reload_sec: r.auto_reload_sec,
       traffic_iface: r.traffic_iface,
       idle_timeout_min: r.idle_timeout_min,
@@ -252,11 +252,13 @@ export const SessionsPage: React.FC = () => {
             </div>
             <div>
               <label className="block text-slate-400 mb-1">Mata Uang</label>
-              <input
-                value={form.currency}
+              <select
+                value={form.currency || 'Rp'}
                 onChange={(e) => setForm({ ...form, currency: e.target.value })}
                 className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
-              />
+              >
+                <option value="Rp">Rp (Rupiah / IDR)</option>
+              </select>
             </div>
             <div>
               <label className="block text-slate-400 mb-1">Traffic Interface Index (1-based)</label>
