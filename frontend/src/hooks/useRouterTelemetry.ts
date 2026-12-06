@@ -25,6 +25,11 @@ export interface HotspotStatsState {
   total_users: string;
 }
 
+export interface PppStatsState {
+  active_count: string;
+  total_secrets: string;
+}
+
 export interface LogEntryState {
   time: string;
   user_ip: string;
@@ -37,6 +42,7 @@ export function useRouterTelemetry(routerId: number | null) {
   const [traffic, setTraffic] = useState<TrafficPoint[]>([]);
   const [resource, setResource] = useState<SystemResourceState | null>(null);
   const [stats, setStats] = useState<HotspotStatsState>({ active_count: '0', total_users: '0' });
+  const [pppStats, setPppStats] = useState<PppStatsState>({ active_count: '0', total_secrets: '0' });
   const [logs, setLogs] = useState<LogEntryState[]>([]);
   const [error, setError] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -80,6 +86,8 @@ export function useRouterTelemetry(routerId: number | null) {
             setResource(msg.data);
           } else if (msg.type === 'HotspotStats') {
             setStats(msg.data);
+          } else if (msg.type === 'PppStats') {
+            setPppStats(msg.data);
           } else if (msg.type === 'HotspotLogs') {
             setLogs(msg.data.entries || []);
           } else if (msg.type === 'Error') {
@@ -112,5 +120,5 @@ export function useRouterTelemetry(routerId: number | null) {
     wsRef.current?.send(JSON.stringify({ action: 'switch_iface', iface: newIface }));
   };
 
-  return { connected, iface, traffic, resource, stats, logs, error, switchInterface };
+  return { connected, iface, traffic, resource, stats, pppStats, logs, error, switchInterface };
 }

@@ -34,6 +34,10 @@ pub enum TelemetryEvent {
         active_count: String,
         total_users: String,
     },
+    PppStats {
+        active_count: String,
+        total_secrets: String,
+    },
     HotspotLogs {
         entries: Vec<LogEntry>,
     },
@@ -224,6 +228,23 @@ impl TelemetryHub {
                     let _ = tx.send(TelemetryEvent::HotspotStats {
                         active_count,
                         total_users,
+                    });
+
+                    let ppp_active_count = cli
+                        .comm_scalar("/ppp/active/print", &[("count-only", "")])
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| "0".to_string());
+                    let ppp_total_secrets = cli
+                        .comm_scalar("/ppp/secret/print", &[("count-only", "")])
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| "0".to_string());
+                    let _ = tx.send(TelemetryEvent::PppStats {
+                        active_count: ppp_active_count,
+                        total_secrets: ppp_total_secrets,
                     });
 
                     if let Ok(logs) = cli

@@ -7,6 +7,7 @@ import {
   DollarSign,
   Plus,
   Server,
+  Shield,
   Ticket,
   Users,
   Wifi,
@@ -26,7 +27,7 @@ import { api, formatBps, formatCurrency, RouterItem } from '../lib/api';
 export const DashboardPage: React.FC = () => {
   const { routerId } = useParams();
   const rid = routerId ? Number(routerId) : null;
-  const { connected, iface, traffic, resource, stats, logs, error, switchInterface } =
+  const { connected, iface, traffic, resource, stats, pppStats, logs, error, switchInterface } =
     useRouterTelemetry(rid);
 
   const [router, setRouter] = useState<RouterItem | null>(null);
@@ -116,7 +117,7 @@ export const DashboardPage: React.FC = () => {
       {/* Row 2: Hotspot Action Cards & Live Income */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4">
             <Link
               to={`/r/${rid}/active`}
               className="bg-sky-600/20 border border-sky-500/30 hover:border-sky-400 rounded-xs p-4 transition"
@@ -124,6 +125,15 @@ export const DashboardPage: React.FC = () => {
               <div className="text-2xl font-bold">{stats.active_count}</div>
               <div className="text-xs text-sky-300 flex items-center gap-1 mt-1">
                 <Wifi className="w-3.5 h-3.5" /> Hotspot Active
+              </div>
+            </Link>
+            <Link
+              to={`/r/${rid}/ppp`}
+              className="bg-indigo-600/20 border border-indigo-500/30 hover:border-indigo-400 rounded-xs p-4 transition"
+            >
+              <div className="text-2xl font-bold">{pppStats.active_count}</div>
+              <div className="text-xs text-indigo-300 flex items-center gap-1 mt-1">
+                <Shield className="w-3.5 h-3.5" /> PPPoE Active ({pppStats.total_secrets})
               </div>
             </Link>
             <Link
