@@ -65,7 +65,7 @@ pub async fn get_or_create_isolir_settings(
     let created = ppp_isolir_settings::ActiveModel {
         router_id: Set(router_id),
         enabled: Set(false),
-        billing_cycle_type: Set("fixed_day".to_string()),
+        billing_cycle_type: Set("fixed_date".to_string()),
         default_due_day: Set(20),
         grace_days: Set(3),
         billing_period_days: Set(30),

@@ -88,11 +88,33 @@ function billingStatusBadge(status: PppBillingStatus, isIsolated: boolean) {
   }
 }
 
+function defaultSettings(routerId: number): PppIsolirSettings {
+  return {
+    id: 0,
+    router_id: routerId,
+    enabled: false,
+    billing_cycle_type: 'fixed_date',
+    default_due_day: 20,
+    grace_days: 3,
+    billing_period_days: 30,
+    isolir_action: 'change_profile',
+    isolir_profile: 'ISOLIR',
+    isolir_comment_prefix: '[ISOLIR]',
+    auto_kick_active: true,
+    check_interval_min: 15,
+    cutoff_at: null,
+    isolate_unpaid_without_date: true,
+    last_run_at: null,
+    last_run_summary: null,
+    updated_at: new Date().toISOString(),
+  };
+}
+
 export const AutoIsolirPage: React.FC = () => {
   const { routerId } = useParams();
   const rid = Number(routerId);
 
-  const [settings, setSettings] = useState<PppIsolirSettings | null>(null);
+  const [settings, setSettings] = useState<PppIsolirSettings>(() => defaultSettings(rid));
   const [profiles, setProfiles] = useState<PppProfile[]>([]);
   const [secrets, setSecrets] = useState<PppSecret[]>([]);
   const [logs, setLogs] = useState<PppIsolirLog[]>([]);
@@ -110,21 +132,29 @@ export const AutoIsolirPage: React.FC = () => {
 
   const load = async () => {
     setErrMsg(null);
-    const [st, profs, secs, logRows] = await Promise.all([
+    const [stRes, profRes, secRes, logRes] = await Promise.allSettled([
       api<PppIsolirSettings>(`/api/routers/${rid}/ppp/isolir/settings`),
       api<PppProfile[]>(`/api/routers/${rid}/ppp/profiles`),
       api<PppSecret[]>(`/api/routers/${rid}/ppp/secrets`),
       api<PppIsolirLog[]>(`/api/routers/${rid}/ppp/isolir/logs`),
     ]);
-    setSettings(st);
-    setCutoffDate(toDateInputValue(st.cutoff_at));
-    setCutoffTime(toTimeInputValue(st.cutoff_at));
-    setProfiles(profs);
-    setSecrets(secs);
-    setLogs(logRows);
+
+    const errors: string[] = [];
+    if (stRes.status === 'fulfilled') {
+      setSettings(stRes.value);
+      setCutoffDate(toDateInputValue(stRes.value.cutoff_at));
+      setCutoffTime(toTimeInputValue(stRes.value.cutoff_at));
+    } else {
+      errors.push(stRes.reason instanceof Error ? stRes.reason.message : 'Gagal memuat pengaturan isolir');
+    }
+    if (profRes.status === 'fulfilled') setProfiles(profRes.value);
+    if (secRes.status === 'fulfilled') setSecrets(secRes.value);
+    if (logRes.status === 'fulfilled') setLogs(logRes.value);
+    if (errors.length > 0) setErrMsg(errors[0]);
   };
 
   useEffect(() => {
+    setSettings(defaultSettings(rid));
     load().catch((e) => setErrMsg(e instanceof Error ? e.message : 'Gagal memuat pengaturan Auto Isolir'));
   }, [rid]);
 
@@ -291,11 +321,10 @@ export const AutoIsolirPage: React.FC = () => {
       </div>
 
       {/* Form Pengaturan Global Auto Isolir */}
-      {settings && (
-        <form
-          onSubmit={handleSaveSettings}
-          className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4"
-        >
+      <form
+        onSubmit={handleSaveSettings}
+        className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4"
+      >
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
             <div>
               <h2 className="text-base font-semibold">Aturan Global Auto Isolir &amp; Periode Pembayaran</h2>
@@ -589,7 +618,6 @@ export const AutoIsolirPage: React.FC = () => {
             </button>
           </div>
         </form>
-      )}
 
       {/* Terapkan Periode Pembayaran Secara Massal */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
