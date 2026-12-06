@@ -11,6 +11,7 @@ import { NetworkToolsPage } from './pages/NetworkToolsPage';
 import { PppPage } from './pages/PppPage';
 import { AutoIsolirPage } from './pages/AutoIsolirPage';
 import { FinancePage } from './pages/FinancePage';
+import { FinanceMasterPage } from './pages/FinanceMasterPage';
 import { PublicStatusPage } from './pages/PublicStatusPage';
 import { QuickPrintPage } from './pages/QuickPrintPage';
 import { ReportsPage } from './pages/ReportsPage';
@@ -42,6 +43,7 @@ export function App() {
           <Route index element={<Navigate to="/sessions" replace />} />
           <Route path="sessions" element={<SessionsPage />} />
           <Route path="finance" element={<FinancePage />} />
+          <Route path="finance/master" element={<FinanceMasterPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="r/:routerId/dashboard" element={<DashboardPage />} />
           <Route path="r/:routerId/users" element={<HotspotUsersPage />} />

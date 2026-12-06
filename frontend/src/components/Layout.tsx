@@ -3,9 +3,11 @@ import { Link, Outlet, useLocation, useNavigate, useParams } from 'react-router-
 import {
   Activity,
   BarChart3,
+  BookOpen,
   Clock,
   Cpu,
   FileText,
+  GitCompareArrows,
   Layers,
   LogOut,
   Network,
@@ -15,6 +17,7 @@ import {
   Settings,
   Shield,
   ShieldAlert,
+  Tags,
   Ticket,
   Users,
   Wallet,
@@ -75,7 +78,11 @@ export const Layout: React.FC = () => {
   };
 
   const navLink = (to: string, label: string, icon: React.ReactNode) => {
-    const active = location.pathname === to;
+    const [toPath, toSearch] = to.split('?');
+    const active = toSearch
+      ? location.pathname === toPath &&
+        (location.search === `?${toSearch}` || (!location.search && toSearch === 'tab=types'))
+      : location.pathname === toPath;
     return (
       <Link
         to={to}
@@ -116,8 +123,15 @@ export const Layout: React.FC = () => {
             Manajemen
           </div>
           {navLink('/sessions', 'Router Sessions', <Layers className="w-4 h-4" />)}
-          {navLink('/finance', 'Keuangan & Akuntansi', <Wallet className="w-4 h-4" />)}
+          {navLink('/finance', 'Transaksi Keuangan', <Wallet className="w-4 h-4" />)}
           {navLink('/settings', 'Admin & Templates', <Settings className="w-4 h-4" />)}
+
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
+            Master Data Keuangan
+          </div>
+          {navLink('/finance/master?tab=types', 'Jenis Transaksi', <Tags className="w-4 h-4" />)}
+          {navLink('/finance/master?tab=coa', 'Master COA (Akun)', <BookOpen className="w-4 h-4" />)}
+          {navLink('/finance/master?tab=mapping', 'Mapping Transaksi & COA', <GitCompareArrows className="w-4 h-4" />)}
 
           {routerId && (
             <>
