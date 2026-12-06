@@ -1,10 +1,11 @@
+use axum::http::StatusCode;
 use chrono::Utc;
 use loco_rs::{auth::jwt::JWT, controller::extractor::auth as auth_ext, hash, prelude::*};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
-use crate::models::users;
+use crate::{models::users, seed};
 
 #[derive(Deserialize)]
 pub struct LoginReq {
@@ -27,14 +28,28 @@ pub struct UpdateAdminReq {
 }
 
 async fn login(State(ctx): State<AppContext>, Json(body): Json<LoginReq>) -> Result<Response> {
-    let user = users::Entity::find()
+    if users::Entity::find().count(&ctx.db).await? == 0 {
+        seed::ensure_initial_data(&ctx.db).await?;
+    }
+
+    let invalid_login = || {
+        Ok((
+            StatusCode::UNAUTHORIZED,
+            axum::Json(serde_json::json!({ "error": "Username atau password salah" })),
+        )
+            .into_response())
+    };
+
+    let Some(user) = users::Entity::find()
         .filter(users::Column::Username.eq(body.username.trim()))
         .one(&ctx.db)
         .await?
-        .ok_or_else(|| Error::Unauthorized("Invalid username or password".to_string()))?;
+    else {
+        return invalid_login();
+    };
 
     if !hash::verify_password(&body.password, &user.password_hash) {
-        return unauthorized("Invalid username or password");
+        return invalid_login();
     }
 
     let jwt_cfg = ctx

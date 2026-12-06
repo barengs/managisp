@@ -461,7 +461,10 @@ export async function api<T = unknown>(path: string, init?: RequestInit): Promis
     let msg = text;
     try {
       const parsed = JSON.parse(text);
-      msg = parsed.description || parsed.error || parsed.message || text;
+      msg = parsed.error || parsed.description || parsed.message || text;
+      if (res.status === 401 && path.includes('/api/auth/login') && msg === 'You do not have permission to access this resource') {
+        msg = 'Username atau password salah';
+      }
     } catch {
       if (text.trimStart().startsWith('<')) {
         msg = `HTTP ${res.status}: Respons HTML dari server (pastikan backend ManagISP versi terbaru sudah di-build & restart).`;
