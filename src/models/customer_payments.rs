@@ -11,6 +11,8 @@ pub struct Model {
     pub secret_name: String,
     pub invoice_id: Option<i32>,
     pub payment_number: String,
+    pub gross_amount: i64,
+    pub discount_amount: i64,
     pub amount: i64,
     pub payment_method: String,
     pub cash_account_id: i32,

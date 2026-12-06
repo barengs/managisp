@@ -126,6 +126,7 @@ export interface PppSecret {
   isolated_at: string | null;
   original_profile: string | null;
   auto_isolir_exempt: boolean;
+  is_free: boolean;
   billing_status: PppBillingStatus;
   sync_status: string;
 }
@@ -297,13 +298,14 @@ export interface CustomerFinanceRow {
   paid_until: string | null;
   is_isolated: boolean;
   auto_isolir_exempt: boolean;
+  is_free: boolean;
   billing_status: PppBillingStatus;
   total_billed: number;
   total_paid: number;
   total_arrears: number;
   unpaid_invoices_count: number;
   overdue_invoices_count: number;
-  payment_status: 'menunggak' | 'belum_lunas' | 'cicil' | 'lunas' | 'belum_ada_tagihan';
+  payment_status: 'menunggak' | 'belum_lunas' | 'cicil' | 'lunas' | 'belum_ada_tagihan' | 'bebas_biaya';
 }
 
 export interface CustomerInvoice {
@@ -331,6 +333,8 @@ export interface CustomerPayment {
   invoice_id: number | null;
   payment_number: string;
   amount: number;
+  gross_amount?: number;
+  discount_amount?: number;
   payment_method: string;
   cash_account_id: number;
   paid_at: string;

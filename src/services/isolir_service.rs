@@ -92,7 +92,7 @@ pub fn evaluate_billing_status(
     settings: &ppp_isolir_settings::Model,
     now: DateTime<FixedOffset>,
 ) -> BillingStatus {
-    if secret.auto_isolir_exempt {
+    if secret.is_free || secret.auto_isolir_exempt {
         return BillingStatus::Exempt;
     }
     if secret.is_isolated {
@@ -635,6 +635,7 @@ mod tests {
             isolated_at: None,
             original_profile: None,
             auto_isolir_exempt: exempt,
+            is_free: false,
             sync_status: "synced".into(),
             last_synced_at: None,
             updated_at: now,

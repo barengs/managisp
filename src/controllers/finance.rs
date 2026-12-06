@@ -110,11 +110,17 @@ pub struct RecordPaymentPayload {
     pub ppp_secret_id: i32,
     pub invoice_id: Option<i32>,
     pub amount: i64,
+    pub discount_amount: Option<i64>,
     pub payment_method: Option<String>,
     pub cash_account_id: Option<i32>,
     pub months: Option<i32>,
     pub notes: Option<String>,
     pub attachment_filename: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ToggleFreePayload {
+    pub is_free: bool,
 }
 
 #[derive(Deserialize)]
@@ -853,6 +859,31 @@ async fn update_customer_tariff(
     format::json(serde_json::json!({ "id": updated.id, "monthly_price": updated.monthly_price }))
 }
 
+async fn update_customer_free_status(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path((router_id, secret_id)): Path<(i32, i32)>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<ToggleFreePayload>,
+) -> Result<Response> {
+    let existing = ppp_secrets::Entity::find_by_id(secret_id)
+        .filter(ppp_secrets::Column::RouterId.eq(router_id))
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let mut am: ppp_secrets::ActiveModel = existing.into_active_model();
+    am.is_free = Set(body.is_free);
+    if body.is_free {
+        am.auto_isolir_exempt = Set(true);
+    }
+    am.updated_at = Set(Utc::now().fixed_offset());
+    let updated = am.update(&ctx.db).await?;
+    format::json(serde_json::json!({
+        "id": updated.id,
+        "is_free": updated.is_free,
+        "auto_isolir_exempt": updated.auto_isolir_exempt,
+    }))
+}
+
 async fn list_finance_packages(
     _auth: auth_ext::JWTWithUser<users::Model>,
     Path(router_id): Path<i32>,
@@ -1043,6 +1074,7 @@ async fn create_payment(
             ppp_secret_id: body.ppp_secret_id,
             invoice_id: body.invoice_id,
             amount: body.amount,
+            discount_amount: body.discount_amount.unwrap_or(0),
             payment_method: body.payment_method.unwrap_or_else(|| "cash".into()),
             cash_account_id: body.cash_account_id,
             months: body.months,
@@ -1089,6 +1121,7 @@ pub fn routes() -> Routes {
         .add("/finance/reports/ledger", get(report_ledger))
         .add("/routers/{router_id}/finance/customers", get(list_finance_customers))
         .add("/routers/{router_id}/finance/customers/{secret_id}/tariff", put(update_customer_tariff))
+        .add("/routers/{router_id}/finance/customers/{secret_id}/free", put(update_customer_free_status))
         .add("/routers/{router_id}/finance/packages", get(list_finance_packages))
         .add("/routers/{router_id}/finance/packages/{profile_id}/price", put(update_package_price))
         .add("/routers/{router_id}/finance/invoices", get(list_invoices).post(create_single_invoice))

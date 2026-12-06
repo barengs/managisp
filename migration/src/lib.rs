@@ -9,6 +9,7 @@ mod m20261206_000006_create_accounting_and_billing_tables;
 mod m20261206_000007_create_transaction_types_and_coa_mapping;
 mod m20261206_000008_add_hierarchy_to_finance_accounts;
 mod m20261206_000009_add_monthly_price_to_ppp_profiles;
+mod m20261206_000010_add_discount_and_free_customer_flags;
 
 pub struct Migrator;
 
@@ -25,6 +26,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261206_000007_create_transaction_types_and_coa_mapping::Migration),
             Box::new(m20261206_000008_add_hierarchy_to_finance_accounts::Migration),
             Box::new(m20261206_000009_add_monthly_price_to_ppp_profiles::Migration),
+            Box::new(m20261206_000010_add_discount_and_free_customer_flags::Migration),
         ]
     }
 }

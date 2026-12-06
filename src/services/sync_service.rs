@@ -701,6 +701,7 @@ async fn sync_inner(
                 isolated_at: Set(None),
                 original_profile: Set(None),
                 auto_isolir_exempt: Set(false),
+                is_free: Set(false),
                 sync_status: Set("synced".to_string()),
                 last_synced_at: Set(Some(now)),
                 updated_at: Set(now),

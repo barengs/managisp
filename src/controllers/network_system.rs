@@ -145,6 +145,7 @@ pub struct PppSecretPayload {
     pub billing_cycle_day: Option<i32>,
     pub paid_until: Option<String>,
     pub auto_isolir_exempt: Option<bool>,
+    pub is_free: Option<bool>,
 }
 
 fn parse_opt_cutoff_at(val: Option<String>) -> Result<Option<DateTime<FixedOffset>>> {
@@ -410,6 +411,7 @@ async fn list_ppp_secrets(
                 "isolated_at": r.isolated_at,
                 "original_profile": r.original_profile,
                 "auto_isolir_exempt": r.auto_isolir_exempt,
+                "is_free": r.is_free,
                 "billing_status": billing_status,
                 "sync_status": r.sync_status,
             })
@@ -477,6 +479,7 @@ async fn create_ppp_secret(
         isolated_at: Set(None),
         original_profile: Set(None),
         auto_isolir_exempt: Set(body.auto_isolir_exempt.unwrap_or(false)),
+        is_free: Set(body.is_free.unwrap_or(false)),
         sync_status: Set(sync_status.clone()),
         last_synced_at: Set(last_synced),
         updated_at: Set(now),
@@ -505,6 +508,7 @@ async fn update_ppp_secret(
     let paid_until = parse_opt_paid_until(body.paid_until)?;
     let cycle_day = body.billing_cycle_day.map(|d| d.clamp(1, 31));
     let exempt = body.auto_isolir_exempt.unwrap_or(existing.auto_isolir_exempt);
+    let is_free = body.is_free.unwrap_or(existing.is_free);
 
     let mut sync_status = "pending_push".to_string();
     let mut last_synced = existing.last_synced_at;
@@ -556,6 +560,7 @@ async fn update_ppp_secret(
     am.billing_cycle_day = Set(cycle_day);
     am.paid_until = Set(paid_until);
     am.auto_isolir_exempt = Set(exempt);
+    am.is_free = Set(is_free);
     am.sync_status = Set(sync_status.clone());
     am.last_synced_at = Set(last_synced);
     am.updated_at = Set(now);

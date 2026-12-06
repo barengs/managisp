@@ -28,6 +28,7 @@ pub const CODE_AR_PPPOE: &str = "1201";
 pub const CODE_REV_PPPOE: &str = "4101";
 pub const CODE_REV_HOTSPOT: &str = "4102";
 pub const CODE_REV_INSTALL: &str = "4103";
+pub const CODE_REV_DISCOUNT: &str = "4104";
 
 pub async fn ensure_default_coa(db: &DatabaseConnection) -> Result<()> {
     // Standar Hirarki COA (SAK): Level 1 Golongan -> Level 2 Sub-Golongan -> Level 3 Akun Detail (Posting)
@@ -59,6 +60,7 @@ pub async fn ensure_default_coa(db: &DatabaseConnection) -> Result<()> {
         ("4101", "Pendapatan Langganan PPPoE", "revenue", "credit", Some("4100"), 3, false, false, true),
         ("4102", "Pendapatan Voucher Hotspot", "revenue", "credit", Some("4100"), 3, false, false, true),
         ("4103", "Pendapatan Pasang Baru & Lainnya", "revenue", "credit", Some("4100"), 3, false, false, false),
+        ("4104", "Potongan / Diskon Langganan", "revenue", "credit", Some("4100"), 3, false, false, true),
         ("5101", "Beban Bandwidth Upstream", "expense", "debit", Some("5100"), 3, false, false, false),
         ("5102", "Beban Listrik, Tower & ODP", "expense", "debit", Some("5100"), 3, false, false, false),
         ("5103", "Beban Perangkat, Kabel & ONT", "expense", "debit", Some("5100"), 3, false, false, false),
@@ -523,6 +525,7 @@ pub struct GenerateInvoicesReport {
     pub generated_count: usize,
     pub skipped_existing: usize,
     pub skipped_no_price: usize,
+    pub skipped_free: usize,
     pub total_billed: i64,
 }
 
@@ -721,9 +724,14 @@ pub async fn generate_invoices_for_router(
     let mut generated_count = 0usize;
     let mut skipped_existing = 0usize;
     let mut skipped_no_price = 0usize;
+    let mut skipped_free = 0usize;
     let mut total_billed: i64 = 0;
 
     for s in secrets {
+        if s.is_free {
+            skipped_free += 1;
+            continue;
+        }
         if s.auto_isolir_exempt {
             continue;
         }
@@ -780,6 +788,7 @@ pub async fn generate_invoices_for_router(
         generated_count,
         skipped_existing,
         skipped_no_price,
+        skipped_free,
         total_billed,
     })
 }
@@ -802,6 +811,13 @@ pub async fn create_single_invoice_for_customer(
         .one(db)
         .await?
         .ok_or(Error::NotFound)?;
+
+    if secret.is_free {
+        return Err(Error::BadRequest(format!(
+            "Pelanggan {} berstatus Bebas Biaya (Gratis).",
+            secret.name
+        )));
+    }
 
     let now_wib = today_wib();
     let period_key = period_key_opt
@@ -913,6 +929,7 @@ pub struct RecordPaymentInput {
     pub ppp_secret_id: i32,
     pub invoice_id: Option<i32>,
     pub amount: i64,
+    pub discount_amount: i64,
     pub payment_method: String,
     pub cash_account_id: Option<i32>,
     pub months: Option<i32>,
@@ -936,8 +953,15 @@ pub async fn record_customer_payment(
     router_id: i32,
     input: RecordPaymentInput,
 ) -> Result<RecordPaymentResult> {
-    if input.amount <= 0 {
-        return Err(Error::BadRequest("Nominal pembayaran harus lebih dari 0".into()));
+    if input.amount < 0 || input.discount_amount < 0 {
+        return Err(Error::BadRequest("Nominal pembayaran dan diskon tidak boleh negatif".into()));
+    }
+    let gross_amount = input
+        .amount
+        .checked_add(input.discount_amount)
+        .ok_or_else(|| Error::BadRequest("Overflow nominal pembayaran".into()))?;
+    if gross_amount <= 0 {
+        return Err(Error::BadRequest("Total nilai pembayaran + diskon harus lebih dari 0".into()));
     }
     ensure_default_coa(db).await?;
     let settings = get_or_create_isolir_settings(db, router_id).await?;
@@ -965,6 +989,11 @@ pub async fn record_customer_payment(
     };
     let ar_acc = get_account_by_code(&txn, CODE_AR_PPPOE).await?;
     let rev_acc = get_account_by_code(&txn, CODE_REV_PPPOE).await?;
+    let disc_acc = if input.discount_amount > 0 {
+        Some(get_account_by_code(&txn, CODE_REV_DISCOUNT).await?)
+    } else {
+        None
+    };
 
     let open_invoices = customer_invoices::Entity::find()
         .filter(customer_invoices::Column::RouterId.eq(router_id))
@@ -987,7 +1016,7 @@ pub async fn record_customer_payment(
     let period_key = period_key_from_date(&entry_date)?;
     let now = Utc::now().fixed_offset();
 
-    let mut remaining = input.amount;
+    let mut remaining = gross_amount;
     let mut settled_against_ar: i64 = 0;
     let mut primary_invoice_id = input.invoice_id;
     let mut fully_paid_count = 0i32;
@@ -1021,12 +1050,25 @@ pub async fn record_customer_payment(
     }
 
     let advance_amount = remaining;
-    let mut j_lines = vec![JournalLineInput {
-        account_id: cash_acc.id,
-        debit: input.amount,
-        credit: 0,
-        memo: format!("Terima bayar PPPoE {}", secret.name),
-    }];
+    let mut j_lines = Vec::new();
+    if input.amount > 0 {
+        j_lines.push(JournalLineInput {
+            account_id: cash_acc.id,
+            debit: input.amount,
+            credit: 0,
+            memo: format!("Terima bayar PPPoE {}", secret.name),
+        });
+    }
+    if input.discount_amount > 0 {
+        if let Some(ref d_acc) = disc_acc {
+            j_lines.push(JournalLineInput {
+                account_id: d_acc.id,
+                debit: input.discount_amount,
+                credit: 0,
+                memo: format!("Diskon pembayaran PPPoE {}", secret.name),
+            });
+        }
+    }
     if settled_against_ar > 0 {
         j_lines.push(JournalLineInput {
             account_id: ar_acc.id,
@@ -1053,6 +1095,8 @@ pub async fn record_customer_payment(
         secret_name: Set(secret.name.clone()),
         invoice_id: Set(primary_invoice_id),
         payment_number: Set(pay_num.clone()),
+        gross_amount: Set(gross_amount),
+        discount_amount: Set(input.discount_amount),
         amount: Set(input.amount),
         payment_method: Set(input.payment_method),
         cash_account_id: Set(cash_acc.id),
@@ -1068,12 +1112,21 @@ pub async fn record_customer_payment(
     .insert(&txn)
     .await?;
 
+    let jrn_desc = if input.discount_amount > 0 {
+        format!(
+            "Pembayaran PPPoE {pay_num} — {} (Diskon Rp {})",
+            secret.name, input.discount_amount
+        )
+    } else {
+        format!("Pembayaran PPPoE {pay_num} — {}", secret.name)
+    };
+
     let jrn = post_journal_in_txn(
         &txn,
         PostJournalRequest {
             router_id: Some(router_id),
             entry_date,
-            description: format!("Pembayaran PPPoE {pay_num} — {}", secret.name),
+            description: jrn_desc,
             source_type: "ppp_payment".to_string(),
             source_id: Some(pay.id),
             transaction_type_code: Some("PAY-PPPOE".to_string()),
@@ -1283,13 +1336,14 @@ pub struct CustomerFinanceRow {
     pub paid_until: Option<DateTime<FixedOffset>>,
     pub is_isolated: bool,
     pub auto_isolir_exempt: bool,
+    pub is_free: bool,
     pub billing_status: BillingStatus,
     pub total_billed: i64,
     pub total_paid: i64,
     pub total_arrears: i64,
     pub unpaid_invoices_count: usize,
     pub overdue_invoices_count: usize,
-    pub payment_status: String, // "menunggak" | "belum_lunas" | "cicil" | "lunas" | "belum_ada_tagihan"
+    pub payment_status: String, // "bebas_biaya" | "menunggak" | "belum_lunas" | "cicil" | "lunas" | "belum_ada_tagihan"
 }
 
 pub async fn get_customer_billing_overview(
@@ -1349,6 +1403,8 @@ pub async fn get_customer_billing_overview(
 
             let payment_status = if overdue_cnt > 0 {
                 "menunggak"
+            } else if s.is_free && unpaid_cnt == 0 {
+                "bebas_biaya"
             } else if has_partial {
                 "cicil"
             } else if unpaid_cnt > 0 {
@@ -1362,14 +1418,18 @@ pub async fn get_customer_billing_overview(
             }
             .to_string();
 
-            let (effective_price, package_price, custom_price) = resolve_customer_monthly_tariff(
-                s.monthly_price,
-                &s.profile,
-                s.original_profile.as_deref(),
-                s.is_isolated,
-                &profile_prices,
-                None,
-            );
+            let (effective_price, package_price, custom_price) = if s.is_free {
+                (None, None, None)
+            } else {
+                resolve_customer_monthly_tariff(
+                    s.monthly_price,
+                    &s.profile,
+                    s.original_profile.as_deref(),
+                    s.is_isolated,
+                    &profile_prices,
+                    None,
+                )
+            };
             let display_profile = if s.is_isolated {
                 s.original_profile.unwrap_or(s.profile)
             } else {
@@ -1389,6 +1449,7 @@ pub async fn get_customer_billing_overview(
                 paid_until: s.paid_until,
                 is_isolated: s.is_isolated,
                 auto_isolir_exempt: s.auto_isolir_exempt,
+                is_free: s.is_free,
                 billing_status: b_status,
                 total_billed,
                 total_paid,
@@ -1846,5 +1907,15 @@ mod tests {
             resolve_customer_monthly_tariff(Some(85_000), "10Mb", None, false, &prices, None),
             (Some(85_000), Some(150_000), Some(85_000))
         );
+    }
+
+    #[test]
+    fn validates_payment_with_discount_journal_balance() {
+        let lines = vec![
+            JournalLineInput { account_id: 1, debit: 80_000, credit: 0, memo: "Kas".into() },
+            JournalLineInput { account_id: 12, debit: 20_000, credit: 0, memo: "Diskon".into() },
+            JournalLineInput { account_id: 5, debit: 0, credit: 100_000, memo: "Piutang".into() },
+        ];
+        assert_eq!(validate_balanced_lines(&lines).unwrap(), 100_000);
     }
 }

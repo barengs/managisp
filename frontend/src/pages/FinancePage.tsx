@@ -7,8 +7,10 @@ import {
   CreditCard,
   Download,
   FileText,
+  Gift,
   Lock,
   Paperclip,
+  Percent,
   Plus,
   Printer,
   RefreshCw,
@@ -70,6 +72,8 @@ function paymentStatusBadge(status: CustomerFinanceRow['payment_status']) {
       return <span className="px-2 py-0.5 rounded-xs text-[11px] font-medium bg-amber-950 text-amber-300 border border-amber-800/60">Cicil / Sebagian</span>;
     case 'belum_lunas':
       return <span className="px-2 py-0.5 rounded-xs text-[11px] font-medium bg-sky-950 text-sky-300 border border-sky-800/60">Belum Lunas</span>;
+    case 'bebas_biaya':
+      return <span className="px-2 py-0.5 rounded-xs text-[11px] font-semibold bg-purple-950 text-purple-300 border border-purple-800/70">Bebas Biaya</span>;
     default:
       return <span className="px-2 py-0.5 rounded-xs text-[11px] bg-slate-800 text-slate-400">Belum Ada Tagihan</span>;
   }
@@ -106,7 +110,9 @@ export const FinancePage: React.FC = () => {
   const [ledgerAccountId, setLedgerAccountId] = useState<number>(0);
 
   const [searchText, setSearchText] = useState('');
-  const [custFilter, setCustFilter] = useState<'all' | 'menunggak' | 'isolated' | 'lunas' | 'belum_lunas'>('all');
+  const [custFilter, setCustFilter] = useState<
+    'all' | 'menunggak' | 'isolated' | 'lunas' | 'belum_lunas' | 'bebas_biaya'
+  >('all');
 
   const [msg, setMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -114,7 +120,9 @@ export const FinancePage: React.FC = () => {
   // Payment modal
   const [payTarget, setPayTarget] = useState<CustomerFinanceRow | null>(null);
   const [payForm, setPayForm] = useState({
-    amount: '',
+    subtotal: '',
+    discountType: 'rp' as 'rp' | 'percent',
+    discountValue: '',
     payment_method: 'cash',
     cash_account_id: '',
     months: 1,
@@ -225,10 +233,23 @@ export const FinancePage: React.FC = () => {
     return { totalArrears, overdueCusts, isolatedCusts, paidCusts };
   }, [customers]);
 
+  const paySummary = useMemo(() => {
+    const subtotalNum = Math.max(0, Number(payForm.subtotal) || 0);
+    const rawDisc = Math.max(0, Number(payForm.discountValue) || 0);
+    const computedDisc =
+      payForm.discountType === 'percent'
+        ? Math.round((subtotalNum * Math.min(100, rawDisc)) / 100)
+        : rawDisc;
+    const discountNum = Math.min(subtotalNum, computedDisc);
+    const netAmount = Math.max(0, subtotalNum - discountNum);
+    return { subtotalNum, discountNum, netAmount };
+  }, [payForm.subtotal, payForm.discountType, payForm.discountValue]);
+
   const filteredCustomers = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return customers.filter((c) => {
       if (custFilter === 'isolated' && !c.is_isolated) return false;
+      if (custFilter === 'bebas_biaya' && !c.is_free) return false;
       if (custFilter === 'menunggak' && c.payment_status !== 'menunggak') return false;
       if (custFilter === 'lunas' && c.payment_status !== 'lunas') return false;
       if (custFilter === 'belum_lunas' && c.payment_status !== 'belum_lunas' && c.payment_status !== 'cicil') {
@@ -260,8 +281,13 @@ export const FinancePage: React.FC = () => {
     let totalEstimated = 0;
     let totalNoPrice = 0;
     let exemptCount = 0;
+    let freeCount = 0;
 
     for (const c of customers) {
+      if (c.is_free) {
+        freeCount++;
+        continue;
+      }
       if (c.auto_isolir_exempt) {
         exemptCount++;
         continue;
@@ -292,11 +318,12 @@ export const FinancePage: React.FC = () => {
       totalEstimated,
       totalNoPrice,
       exemptCount,
+      freeCount,
     };
   }, [customers]);
 
   const openGenerateModal = (singleCustomer?: CustomerFinanceRow) => {
-    const target = singleCustomer || customers[0];
+    const target = singleCustomer || customers.find((c) => !c.is_free) || customers[0];
     setGenForm({
       mode: singleCustomer ? 'single' : 'bulk',
       period_key: currentPeriodKey(),
@@ -454,6 +481,7 @@ export const FinancePage: React.FC = () => {
                 <option value="belum_lunas">Belum Lunas / Cicil</option>
                 <option value="isolated">Sedang Terisolir</option>
                 <option value="lunas">Lunas</option>
+                <option value="bebas_biaya">Bebas Biaya / Gratis</option>
               </select>
             </div>
 
@@ -521,13 +549,15 @@ export const FinancePage: React.FC = () => {
               <tbody className="divide-y divide-slate-800">
                 {customersPagination.paginatedItems.map((c) => (
                   <tr key={c.secret_id} className="hover:bg-slate-800/30">
-                    <td className="p-3 flex items-center gap-2">
+                    <td className="p-3 flex items-center gap-1.5">
                       <button
                         title="Catat Pembayaran"
                         onClick={() => {
                           setPayTarget(c);
                           setPayForm({
-                            amount: String(c.total_arrears > 0 ? c.total_arrears : c.monthly_price || ''),
+                            subtotal: String(c.total_arrears > 0 ? c.total_arrears : c.monthly_price || ''),
+                            discountType: 'rp',
+                            discountValue: '',
                             payment_method: 'cash',
                             cash_account_id: cashAccounts[0] ? String(cashAccounts[0].id) : '',
                             months: 1,
@@ -540,11 +570,43 @@ export const FinancePage: React.FC = () => {
                         <CreditCard className="w-3.5 h-3.5" /> Bayar
                       </button>
                       <button
-                        title="Buat Tagihan Periode Ini (sesuai paket PPPoE)"
+                        title={
+                          c.is_free
+                            ? 'Pelanggan Bebas Biaya tidak dibuatkan tagihan'
+                            : 'Buat Tagihan Periode Ini (sesuai paket PPPoE)'
+                        }
+                        disabled={c.is_free}
                         onClick={() => openGenerateModal(c)}
-                        className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
+                        className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-sky-300 cursor-pointer"
                       >
                         <FileText className="w-4 h-4" />
+                      </button>
+                      <button
+                        title={c.is_free ? 'Matikan status Bebas Biaya' : 'Jadikan Pelanggan Bebas Biaya (Gratis)'}
+                        onClick={async () => {
+                          setErrMsg(null);
+                          try {
+                            await api(`/api/routers/${selectedRid}/finance/customers/${c.secret_id}/free`, {
+                              method: 'PUT',
+                              body: JSON.stringify({ is_free: !c.is_free }),
+                            });
+                            setMsg(
+                              !c.is_free
+                                ? `${c.secret_name} ditandai Bebas Biaya (tidak ditagih & bebas isolir).`
+                                : `Status Bebas Biaya untuk ${c.secret_name} dimatikan.`,
+                            );
+                            await load();
+                          } catch (err: unknown) {
+                            setErrMsg(err instanceof Error ? err.message : 'Gagal mengubah status bebas biaya');
+                          }
+                        }}
+                        className={`p-1.5 rounded-xs border cursor-pointer ${
+                          c.is_free
+                            ? 'bg-purple-950 border-purple-700 text-purple-300 hover:bg-purple-900'
+                            : 'bg-slate-800 border-transparent text-slate-400 hover:text-purple-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        <Gift className="w-4 h-4" />
                       </button>
                       <button
                         title={c.is_isolated ? 'Buka Isolir' : 'Isolir Pelanggan'}
@@ -572,21 +634,29 @@ export const FinancePage: React.FC = () => {
                     </td>
                     <td className="p-3 text-xs">
                       <div className="text-slate-200 font-medium">{c.profile}</div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTariffTarget(c);
-                          setTariffAmount(c.custom_monthly_price ? String(c.custom_monthly_price) : '');
-                        }}
-                        className="text-sky-400 hover:underline cursor-pointer text-left"
-                      >
-                        {c.monthly_price ? formatCurrency(c.monthly_price, currency) : 'Set tarif bulanan'}
-                      </button>
-                      {c.custom_monthly_price ? (
-                        <div className="text-[10px] text-amber-300">Tarif khusus pelanggan</div>
-                      ) : c.package_price ? (
-                        <div className="text-[10px] text-slate-400">Sesuai harga paket</div>
-                      ) : null}
+                      {c.is_free ? (
+                        <div className="inline-block mt-0.5 px-1.5 py-0.5 rounded-xs text-[10px] font-semibold bg-purple-950 text-purple-300 border border-purple-800/70">
+                          Rp 0 (Bebas Biaya)
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTariffTarget(c);
+                              setTariffAmount(c.custom_monthly_price ? String(c.custom_monthly_price) : '');
+                            }}
+                            className="text-sky-400 hover:underline cursor-pointer text-left"
+                          >
+                            {c.monthly_price ? formatCurrency(c.monthly_price, currency) : 'Set tarif bulanan'}
+                          </button>
+                          {c.custom_monthly_price ? (
+                            <div className="text-[10px] text-amber-300">Tarif khusus pelanggan</div>
+                          ) : c.package_price ? (
+                            <div className="text-[10px] text-slate-400">Sesuai harga paket</div>
+                          ) : null}
+                        </>
+                      )}
                     </td>
                     <td className="p-3 text-xs space-y-1">
                       <div>{paymentStatusBadge(c.payment_status)}</div>
@@ -598,6 +668,10 @@ export const FinancePage: React.FC = () => {
                       {c.is_isolated ? (
                         <span className="px-2 py-0.5 rounded-xs text-[11px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/70">
                           TERISOLIR
+                        </span>
+                      ) : c.is_free ? (
+                        <span className="px-2 py-0.5 rounded-xs text-[11px] bg-purple-950 text-purple-300 border border-purple-800/70">
+                          Bebas Biaya &amp; Isolir
                         </span>
                       ) : c.auto_isolir_exempt ? (
                         <span className="px-2 py-0.5 rounded-xs text-[11px] bg-sky-950 text-sky-300">VIP (Bebas Isolir)</span>
@@ -774,8 +848,16 @@ export const FinancePage: React.FC = () => {
                       <td className="p-3 text-slate-400">{new Date(p.paid_at).toLocaleString('id-ID')}</td>
                       <td className="p-3 font-medium">{p.secret_name}</td>
                       <td className="p-3 uppercase">{p.payment_method}</td>
-                      <td className="p-3 text-right text-emerald-300 font-semibold">
-                        {formatCurrency(p.amount, currency)}
+                      <td className="p-3 text-right">
+                        <div className="text-emerald-300 font-semibold">
+                          {formatCurrency(p.amount, currency)}
+                        </div>
+                        {(p.discount_amount || 0) > 0 && (
+                          <div className="text-[10px] text-amber-300">
+                            Tagihan {formatCurrency(p.gross_amount || p.amount + (p.discount_amount || 0), currency)} • Diskon{' '}
+                            {formatCurrency(p.discount_amount || 0, currency)}
+                          </div>
+                        )}
                       </td>
                       <td className="p-3">{p.received_by}</td>
                       <td className="p-3 flex items-center gap-3">
@@ -1583,6 +1665,10 @@ export const FinancePage: React.FC = () => {
             onSubmit={async (e) => {
               e.preventDefault();
               setErrMsg(null);
+              if (paySummary.subtotalNum <= 0) {
+                setErrMsg('Nominal tagihan / pelunasan harus lebih besar dari Rp 0');
+                return;
+              }
               try {
                 const res = await api<{
                   journal_entry_number: string;
@@ -1592,7 +1678,8 @@ export const FinancePage: React.FC = () => {
                   method: 'POST',
                   body: JSON.stringify({
                     ppp_secret_id: payTarget.secret_id,
-                    amount: Number(payForm.amount),
+                    amount: paySummary.netAmount,
+                    discount_amount: paySummary.discountNum,
                     payment_method: payForm.payment_method,
                     cash_account_id: payForm.cash_account_id ? Number(payForm.cash_account_id) : null,
                     months: Number(payForm.months),
@@ -1600,8 +1687,12 @@ export const FinancePage: React.FC = () => {
                     attachment_filename: payForm.attachment_filename || null,
                   }),
                 });
+                const discNote =
+                  paySummary.discountNum > 0
+                    ? ` (termasuk diskon ${formatCurrency(paySummary.discountNum, currency)})`
+                    : '';
                 setMsg(
-                  `Pembayaran ${res.payment.payment_number} (${res.journal_entry_number}) dicatat.${
+                  `Pembayaran ${res.payment.payment_number} (${res.journal_entry_number}) dicatat${discNote}.${
                     res.unisolated ? ' Isolir pelanggan otomatis dibuka!' : ''
                   }`,
                 );
@@ -1630,13 +1721,13 @@ export const FinancePage: React.FC = () => {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Nominal Bayar ({currency}) *</label>
+                <label className="block text-xs text-slate-400 mb-1">Nilai Tagihan / Pelunasan ({currency}) *</label>
                 <RupiahInput
                   min={1}
                   required
-                  placeholder="150.000"
-                  value={payForm.amount}
-                  onChange={(digits) => setPayForm({ ...payForm, amount: digits })}
+                  placeholder="100.000"
+                  value={payForm.subtotal}
+                  onChange={(digits) => setPayForm({ ...payForm, subtotal: digits })}
                 />
               </div>
               <div>
@@ -1651,14 +1742,88 @@ export const FinancePage: React.FC = () => {
                     setPayForm((prev) => ({
                       ...prev,
                       months: nextMonths,
-                      amount:
+                      subtotal:
                         payTarget.total_arrears === 0 && payTarget.monthly_price
                           ? String(payTarget.monthly_price * nextMonths)
-                          : prev.amount,
+                          : prev.subtotal,
                     }));
                   }}
                   className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 />
+              </div>
+
+              <div className="col-span-2 rounded-xs bg-slate-950/70 border border-slate-800 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-amber-300 flex items-center gap-1.5">
+                    <Percent className="w-3.5 h-3.5" /> Diskon Pembayaran (Opsional)
+                  </label>
+                  <div className="flex bg-slate-900 border border-slate-800 rounded-xs p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setPayForm((p) => ({ ...p, discountType: 'rp', discountValue: '' }))}
+                      className={`px-2.5 py-0.5 rounded-xs cursor-pointer ${
+                        payForm.discountType === 'rp' ? 'bg-amber-600 text-white font-semibold' : 'text-slate-400'
+                      }`}
+                    >
+                      Nominal (Rp)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPayForm((p) => ({ ...p, discountType: 'percent', discountValue: '' }))}
+                      className={`px-2.5 py-0.5 rounded-xs cursor-pointer ${
+                        payForm.discountType === 'percent' ? 'bg-amber-600 text-white font-semibold' : 'text-slate-400'
+                      }`}
+                    >
+                      Persen (%)
+                    </button>
+                  </div>
+                </div>
+                {payForm.discountType === 'rp' ? (
+                  <RupiahInput
+                    min={0}
+                    placeholder="0 (kosongkan jika tanpa diskon)"
+                    value={payForm.discountValue}
+                    onChange={(digits) => setPayForm({ ...payForm, discountValue: digits })}
+                  />
+                ) : (
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="1"
+                      placeholder="0 - 100"
+                      value={payForm.discountValue}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === '' || (Number(val) >= 0 && Number(val) <= 100)) {
+                          setPayForm({ ...payForm, discountValue: val });
+                        }
+                      }}
+                      className="w-full px-3 py-2 pr-8 rounded-xs bg-slate-950 border border-slate-700"
+                    />
+                    <span className="absolute right-3 top-2 text-xs text-slate-400">%</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-slate-800/80 text-xs">
+                  <div>
+                    <div className="text-[10px] text-slate-500">Pelunasan Tagihan</div>
+                    <div className="font-mono text-slate-200">{formatCurrency(paySummary.subtotalNum, currency)}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500">Diskon (Akun 4104)</div>
+                    <div className="font-mono text-amber-300">
+                      -{formatCurrency(paySummary.discountNum, currency)}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[10px] text-slate-400">Net Dibayar (Kas/Bank)</div>
+                    <div className="font-mono font-bold text-emerald-400">
+                      {formatCurrency(paySummary.netAmount, currency)}
+                    </div>
+                  </div>
+                </div>
               </div>
               <div>
                 <label className="block text-xs text-slate-400 mb-1">Metode Pembayaran</label>
@@ -1742,6 +1907,7 @@ export const FinancePage: React.FC = () => {
                   generated_count: number;
                   skipped_existing: number;
                   skipped_no_price: number;
+                  skipped_free?: number;
                   total_billed: number;
                 }>(`/api/routers/${selectedRid}/finance/invoices/generate`, {
                   method: 'POST',
@@ -1750,11 +1916,12 @@ export const FinancePage: React.FC = () => {
                     default_amount: genForm.default_amount ? Number(genForm.default_amount) : null,
                   }),
                 });
+                const freeSuffix = res.skipped_free ? `, ${res.skipped_free} bebas biaya` : '';
                 setMsg(
                   `Tagihan ${res.period_key}: ${res.generated_count} invoice dibuat (${formatCurrency(
                     res.total_billed,
                     currency,
-                  )}), ${res.skipped_existing} sudah ada, ${res.skipped_no_price} belum punya harga paket.`,
+                  )}), ${res.skipped_existing} sudah ada, ${res.skipped_no_price} belum punya harga paket${freeSuffix}.`,
                 );
               } else {
                 const inv = await api<{ invoice_number: string; amount: number; secret_name: string }>(
@@ -1883,9 +2050,16 @@ export const FinancePage: React.FC = () => {
                     </tbody>
                   </table>
                 </div>
-                {billingPackageSummary.exemptCount > 0 && (
+                {(billingPackageSummary.exemptCount > 0 || billingPackageSummary.freeCount > 0) && (
                   <p className="text-[11px] text-slate-400">
-                    {billingPackageSummary.exemptCount} pelanggan VIP (bebas isolir) otomatis dilewati.
+                    {billingPackageSummary.freeCount > 0 && (
+                      <span className="text-purple-300 mr-2">
+                        {billingPackageSummary.freeCount} pelanggan Bebas Biaya otomatis dilewati.
+                      </span>
+                    )}
+                    {billingPackageSummary.exemptCount > 0 && (
+                      <span>{billingPackageSummary.exemptCount} pelanggan VIP (bebas isolir) dilewati.</span>
+                    )}
                   </p>
                 )}
               </div>
@@ -1926,9 +2100,9 @@ export const FinancePage: React.FC = () => {
                     >
                       <option value="">-- Pilih Pelanggan --</option>
                       {customers.map((c) => (
-                        <option key={c.secret_id} value={c.secret_id}>
+                        <option key={c.secret_id} value={c.secret_id} disabled={c.is_free}>
                           {c.nama_pengguna || c.secret_name} ({c.secret_name}) — Paket: {c.profile}
-                          {c.monthly_price ? ` (${formatCurrency(c.monthly_price)})` : ''}
+                          {c.is_free ? ' [Bebas Biaya]' : c.monthly_price ? ` (${formatCurrency(c.monthly_price)})` : ''}
                         </option>
                       ))}
                     </select>
@@ -2158,6 +2332,23 @@ export const FinancePage: React.FC = () => {
               <div className="flex justify-between"><span className="text-slate-500">Tanggal Bayar</span><span>{new Date(receiptPayment.paid_at).toLocaleString('id-ID')}</span></div>
               <div className="flex justify-between"><span className="text-slate-500">Metode</span><span className="uppercase">{receiptPayment.payment_method}</span></div>
               <div className="flex justify-between"><span className="text-slate-500">Diterima Oleh</span><span>{receiptPayment.received_by}</span></div>
+              {(receiptPayment.discount_amount || 0) > 0 && (
+                <>
+                  <div className="flex justify-between border-t border-slate-200 pt-2">
+                    <span className="text-slate-500">Subtotal Tagihan</span>
+                    <span>
+                      {formatCurrency(
+                        receiptPayment.gross_amount || receiptPayment.amount + (receiptPayment.discount_amount || 0),
+                        currency,
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-amber-700">
+                    <span>Diskon Pembayaran</span>
+                    <span>-{formatCurrency(receiptPayment.discount_amount || 0, currency)}</span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-bold">
                 <span>Total Dibayar</span>
                 <span className="text-emerald-700">{formatCurrency(receiptPayment.amount, currency)}</span>

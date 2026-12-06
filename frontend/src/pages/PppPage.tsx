@@ -22,6 +22,7 @@ const emptySecretForm = {
   no_hp: '',
   lat: '',
   lang: '',
+  is_free: false,
 };
 
 export const PppPage: React.FC = () => {
@@ -205,12 +206,13 @@ export const PppPage: React.FC = () => {
                   no_hp: secretForm.no_hp.trim() || null,
                   lat: secretForm.lat.trim() === '' ? null : Number(secretForm.lat),
                   lang: secretForm.lang.trim() === '' ? null : Number(secretForm.lang),
+                  is_free: secretForm.is_free,
                   ...(editingSecretMeta
                     ? {
                         monthly_price: editingSecretMeta.monthly_price,
                         billing_cycle_day: editingSecretMeta.billing_cycle_day,
                         paid_until: editingSecretMeta.paid_until,
-                        auto_isolir_exempt: editingSecretMeta.auto_isolir_exempt,
+                        auto_isolir_exempt: secretForm.is_free ? true : editingSecretMeta.auto_isolir_exempt,
                       }
                     : {}),
                 };
@@ -380,6 +382,22 @@ export const PppPage: React.FC = () => {
                     onChange={(e) => setSecretForm({ ...secretForm, lang: e.target.value })}
                     className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono text-xs"
                   />
+                </div>
+                <div className="sm:col-span-2 pt-1">
+                  <label className="flex items-center gap-2.5 p-2.5 rounded-xs bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-purple-700/70">
+                    <input
+                      type="checkbox"
+                      checked={secretForm.is_free}
+                      onChange={(e) => setSecretForm({ ...secretForm, is_free: e.target.checked })}
+                      className="rounded-xs accent-purple-500"
+                    />
+                    <div className="text-xs">
+                      <span className="font-semibold text-purple-300">Pelanggan Bebas Biaya (Gratis)</span>
+                      <span className="block text-[11px] text-slate-400">
+                        Tidak dibuatkan tagihan bulanan dan otomatis dikecualikan dari Auto-Isolir.
+                      </span>
+                    </div>
+                  </label>
                 </div>
               </div>
 
@@ -553,6 +571,7 @@ export const PppPage: React.FC = () => {
                           no_hp: r.no_hp || '',
                           lat: r.lat != null ? String(r.lat) : '',
                           lang: r.lang != null ? String(r.lang) : '',
+                          is_free: Boolean(r.is_free),
                         });
                         setShowAdd(true);
                       }}
@@ -589,6 +608,11 @@ export const PppPage: React.FC = () => {
                   <td className="p-3 font-medium">
                     <div className="flex items-center gap-1.5">
                       <span>{r.name}</span>
+                      {r.is_free && (
+                        <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-semibold bg-purple-950 text-purple-300 border border-purple-800/70">
+                          BEBAS BIAYA
+                        </span>
+                      )}
                       {r.is_isolated && (
                         <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/70">
                           TERISOLIR
