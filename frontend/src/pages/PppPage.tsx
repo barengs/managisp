@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Edit3, Lock, Plus, RefreshCw, ShieldAlert, Trash2, Unlock, UserX, X } from 'lucide-react';
+import { Edit3, Lock, Plus, RefreshCw, Search, ShieldAlert, Trash2, Unlock, UserX, X } from 'lucide-react';
 import { api, formatCurrency, PppProfile, PppSecret, RouterItem, SyncReport } from '../lib/api';
 import { MapPicker } from '../components/MapPicker';
 import { Modal } from '../components/Modal';
@@ -42,6 +42,9 @@ export const PppPage: React.FC = () => {
     'monthly_price' | 'billing_cycle_day' | 'paid_until' | 'auto_isolir_exempt'
   > | null>(null);
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState('');
+  const [secretStatusFilter, setSecretStatusFilter] = useState<'all' | 'active' | 'isolated' | 'disabled' | 'free'>('all');
+  const [secretProfileFilter, setSecretProfileFilter] = useState<string>('all');
   const [secretForm, setSecretForm] = useState(emptySecretForm);
   const [profForm, setProfForm] = useState({
     name: '',
@@ -98,9 +101,63 @@ export const PppPage: React.FC = () => {
     setEditingSecretMeta(null);
   };
 
-  const secretsPagination = usePagination(secrets, 25);
-  const profilesPagination = usePagination(profiles, 25);
-  const activePagination = usePagination(activeRows, 25);
+  const secretProfileOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const p of profiles) if (p.name) names.add(p.name);
+    for (const s of secrets) if (s.profile) names.add(s.profile);
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [profiles, secrets]);
+
+  const filteredSecrets = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return secrets.filter((r) => {
+      if (secretProfileFilter !== 'all' && r.profile !== secretProfileFilter) return false;
+      if (secretStatusFilter === 'isolated' && !r.is_isolated) return false;
+      if (secretStatusFilter === 'disabled' && !r.disabled) return false;
+      if (secretStatusFilter === 'free' && !r.is_free) return false;
+      if (secretStatusFilter === 'active' && (r.disabled || r.is_isolated)) return false;
+      if (!q) return true;
+      return (
+        r.name.toLowerCase().includes(q) ||
+        (r.nama_pengguna || '').toLowerCase().includes(q) ||
+        (r.no_hp || '').toLowerCase().includes(q) ||
+        (r.alamat || '').toLowerCase().includes(q) ||
+        (r.profile || '').toLowerCase().includes(q) ||
+        (r.service || '').toLowerCase().includes(q) ||
+        (r.remote_address || '').toLowerCase().includes(q) ||
+        (r.comment || '').toLowerCase().includes(q)
+      );
+    });
+  }, [secrets, searchText, secretStatusFilter, secretProfileFilter]);
+
+  const filteredProfiles = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (!q) return profiles;
+    return profiles.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        (r.local_address || '').toLowerCase().includes(q) ||
+        (r.remote_address || '').toLowerCase().includes(q) ||
+        (r.rate_limit || '').toLowerCase().includes(q),
+    );
+  }, [profiles, searchText]);
+
+  const filteredActiveRows = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (!q) return activeRows;
+    return activeRows.filter(
+      (r) =>
+        (r.name || '').toLowerCase().includes(q) ||
+        (r.service || '').toLowerCase().includes(q) ||
+        (r['caller-id'] || '').toLowerCase().includes(q) ||
+        (r.address || '').toLowerCase().includes(q) ||
+        (r.uptime || '').toLowerCase().includes(q),
+    );
+  }, [activeRows, searchText]);
+
+  const secretsPagination = usePagination(filteredSecrets, 25);
+  const profilesPagination = usePagination(filteredProfiles, 25);
+  const activePagination = usePagination(filteredActiveRows, 25);
 
   return (
     <div className="space-y-4">
@@ -529,6 +586,83 @@ export const PppPage: React.FC = () => {
         </form>
       </Modal>
 
+      {/* Search & Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xs p-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-2" />
+            <input
+              type="text"
+              placeholder={
+                tab === 'secrets'
+                  ? 'Cari username PPP, nama pengguna, no. HP, alamat, profil, atau comment...'
+                  : tab === 'profiles'
+                  ? 'Cari nama profile, IP lokal/remote, atau rate limit...'
+                  : 'Cari username aktif, service, caller ID, atau IP address...'
+              }
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              className="w-full pl-8 pr-8 py-1.5 rounded-xs bg-slate-950 border border-slate-700 text-xs focus:outline-none focus:border-sky-500"
+            />
+            {searchText && (
+              <button
+                type="button"
+                title="Bersihkan pencarian"
+                onClick={() => setSearchText('')}
+                className="absolute right-2 top-1.5 p-0.5 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {tab === 'secrets' && (
+            <>
+              <select
+                value={secretProfileFilter}
+                onChange={(e) => setSecretProfileFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
+              >
+                <option value="all">Semua Profile ({secrets.length})</option>
+                {secretProfileOptions.map((p) => (
+                  <option key={p} value={p}>
+                    Profile: {p}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={secretStatusFilter}
+                onChange={(e) => setSecretStatusFilter(e.target.value as typeof secretStatusFilter)}
+                className="px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
+              >
+                <option value="all">Semua Status</option>
+                <option value="active">Normal / Aktif</option>
+                <option value="isolated">Terisolir</option>
+                <option value="disabled">Disabled</option>
+                <option value="free">Bebas Biaya</option>
+              </select>
+            </>
+          )}
+        </div>
+        <div className="text-slate-400">
+          {tab === 'secrets' && (
+            <span>
+              Menampilkan <strong className="text-slate-200">{filteredSecrets.length}</strong> dari {secrets.length} secret
+            </span>
+          )}
+          {tab === 'profiles' && (
+            <span>
+              Menampilkan <strong className="text-slate-200">{filteredProfiles.length}</strong> dari {profiles.length} profile
+            </span>
+          )}
+          {tab === 'active' && (
+            <span>
+              Menampilkan <strong className="text-slate-200">{filteredActiveRows.length}</strong> dari {activeRows.length} sesi aktif
+            </span>
+          )}
+        </div>
+      </div>
+
       <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
         {tab === 'secrets' && (
           <>
@@ -648,6 +782,15 @@ export const PppPage: React.FC = () => {
                   <td className="p-3 text-slate-400">{r.comment}</td>
                 </tr>
               ))}
+              {secretsPagination.paginatedItems.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="p-6 text-center text-slate-500 text-xs">
+                    {secrets.length === 0
+                      ? 'Belum ada PPP Secret. Klik Sync untuk menarik data dari MikroTik.'
+                      : 'Tidak ada PPP Secret yang cocok dengan filter pencarian.'}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
           <TablePagination
@@ -729,6 +872,15 @@ export const PppPage: React.FC = () => {
                   </td>
                 </tr>
               ))}
+              {profilesPagination.paginatedItems.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="p-6 text-center text-slate-500 text-xs">
+                    {profiles.length === 0
+                      ? 'Belum ada PPP Profile.'
+                      : 'Tidak ada PPP Profile yang cocok dengan pencarian.'}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
           <TablePagination
@@ -780,6 +932,15 @@ export const PppPage: React.FC = () => {
                   <td className="p-3">{r.uptime}</td>
                 </tr>
               ))}
+              {activePagination.paginatedItems.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="p-6 text-center text-slate-500 text-xs">
+                    {activeRows.length === 0
+                      ? 'Tidak ada sesi PPP aktif saat ini.'
+                      : 'Tidak ada sesi aktif yang cocok dengan pencarian.'}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
           <TablePagination
