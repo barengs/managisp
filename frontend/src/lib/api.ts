@@ -125,7 +125,7 @@ export interface PppIsolirSettings {
   id: number;
   router_id: number;
   enabled: boolean;
-  billing_cycle_type: 'fixed_day' | 'per_user';
+  billing_cycle_type: 'fixed_date' | 'fixed_day' | 'per_user';
   default_due_day: number;
   grace_days: number;
   billing_period_days: number;
@@ -134,6 +134,8 @@ export interface PppIsolirSettings {
   isolir_comment_prefix: string;
   auto_kick_active: boolean;
   check_interval_min: number;
+  cutoff_at: string | null;
+  isolate_unpaid_without_date: boolean;
   last_run_at: string | null;
   last_run_summary: string | null;
   updated_at: string;

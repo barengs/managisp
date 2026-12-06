@@ -74,6 +74,8 @@ pub async fn get_or_create_isolir_settings(
         isolir_comment_prefix: Set("[ISOLIR]".to_string()),
         auto_kick_active: Set(true),
         check_interval_min: Set(15),
+        cutoff_at: Set(None),
+        isolate_unpaid_without_date: Set(true),
         last_run_at: Set(None),
         last_run_summary: Set(None),
         updated_at: Set(now),
@@ -87,7 +89,7 @@ pub async fn get_or_create_isolir_settings(
 
 pub fn evaluate_billing_status(
     secret: &ppp_secrets::Model,
-    grace_days: i32,
+    settings: &ppp_isolir_settings::Model,
     now: DateTime<FixedOffset>,
 ) -> BillingStatus {
     if secret.auto_isolir_exempt {
@@ -96,18 +98,67 @@ pub fn evaluate_billing_status(
     if secret.is_isolated {
         return BillingStatus::Isolated;
     }
-    let Some(paid_until) = secret.paid_until else {
-        return BillingStatus::Unconfigured;
-    };
-    if now <= paid_until {
-        return BillingStatus::Active;
+
+    if settings.billing_cycle_type == "fixed_date" {
+        let Some(cutoff) = settings.cutoff_at else {
+            return BillingStatus::Unconfigured;
+        };
+        if let Some(paid_until) = secret.paid_until {
+            if paid_until >= cutoff {
+                return BillingStatus::Active;
+            }
+            if now >= cutoff {
+                return BillingStatus::OverdueIsolate;
+            }
+            if now <= paid_until {
+                return BillingStatus::Active;
+            }
+            return BillingStatus::GracePeriod;
+        }
+        return if settings.isolate_unpaid_without_date {
+            if now >= cutoff {
+                BillingStatus::OverdueIsolate
+            } else {
+                BillingStatus::Active
+            }
+        } else {
+            BillingStatus::Unconfigured
+        };
     }
-    let grace_deadline = paid_until + Duration::days(grace_days.max(0) as i64);
-    if now <= grace_deadline {
-        BillingStatus::GracePeriod
-    } else {
-        BillingStatus::OverdueIsolate
+
+    if let Some(paid_until) = secret.paid_until {
+        if now <= paid_until {
+            return BillingStatus::Active;
+        }
+        let grace_deadline = paid_until + Duration::days(settings.grace_days.max(0) as i64);
+        return if now <= grace_deadline {
+            BillingStatus::GracePeriod
+        } else {
+            BillingStatus::OverdueIsolate
+        };
     }
+
+    if settings.billing_cycle_type == "fixed_day" && settings.isolate_unpaid_without_date {
+        let now_local = now.date_naive();
+        let max_d = days_in_month(now_local.year(), now_local.month());
+        let due_day = (settings.default_due_day.clamp(1, 31) as u32).min(max_d);
+        let due_date = NaiveDate::from_ymd_opt(now_local.year(), now_local.month(), due_day).unwrap();
+        let cutoff_naive = (due_date + Duration::days(settings.grace_days.max(0) as i64))
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let cutoff_dt = now
+            .offset()
+            .from_local_datetime(&cutoff_naive)
+            .single()
+            .unwrap_or(now);
+        return if now >= cutoff_dt {
+            BillingStatus::OverdueIsolate
+        } else {
+            BillingStatus::Active
+        };
+    }
+
+    BillingStatus::Unconfigured
 }
 
 fn days_in_month(year: i32, month: u32) -> u32 {
@@ -146,6 +197,20 @@ pub fn compute_next_paid_until(
         let d = (base + added).date_naive();
         let dt = d.and_hms_opt(23, 59, 59).unwrap();
         return offset.from_local_datetime(&dt).single().unwrap_or(base + added);
+    }
+
+    if settings.billing_cycle_type == "fixed_date" {
+        if let Some(cutoff) = settings.cutoff_at {
+            let anchor = if current_paid_until.is_some_and(|pu| pu >= cutoff && pu > now) {
+                current_paid_until.unwrap()
+            } else {
+                cutoff
+            };
+            let ad = anchor.date_naive();
+            let next_date = add_months_clamped(ad.year(), ad.month(), ad.day(), months);
+            let dt = next_date.and_hms_opt(23, 59, 59).unwrap();
+            return offset.from_local_datetime(&dt).single().unwrap_or(anchor);
+        }
     }
 
     // fixed_day billing cycle
@@ -388,7 +453,7 @@ pub async fn run_auto_isolir_for_router(
 
     for s in secrets {
         evaluated += 1;
-        match evaluate_billing_status(&s, settings.grace_days, now) {
+        match evaluate_billing_status(&s, &settings, now) {
             BillingStatus::Exempt => exempt_count += 1,
             BillingStatus::Isolated => already_isolated += 1,
             BillingStatus::Unconfigured => unconfigured_count += 1,
@@ -410,10 +475,21 @@ pub async fn run_auto_isolir_for_router(
 
         for s in overdue_candidates {
             let name = s.name.clone();
-            let reason = format!(
-                "Auto isolir: jatuh tempo + grace {} hari terlewati",
-                settings.grace_days
-            );
+            let reason = if settings.billing_cycle_type == "fixed_date" {
+                if let Some(cutoff) = settings.cutoff_at {
+                    format!(
+                        "Auto isolir: melewati tanggal batas pembatasan ({})",
+                        cutoff.format("%Y-%m-%d %H:%M")
+                    )
+                } else {
+                    "Auto isolir: melewati tanggal batas pembatasan".to_string()
+                }
+            } else {
+                format!(
+                    "Auto isolir: jatuh tempo + grace {} hari terlewati",
+                    settings.grace_days
+                )
+            };
             if isolate_secret(db, router_id, s, &settings, &reason, cli_conn.as_mut())
                 .await
                 .is_ok()
@@ -526,6 +602,8 @@ mod tests {
             isolir_comment_prefix: "[ISOLIR]".to_string(),
             auto_kick_active: true,
             check_interval_min: 15,
+            cutoff_at: None,
+            isolate_unpaid_without_date: true,
             last_run_at: None,
             last_run_summary: None,
             updated_at: now,
@@ -566,18 +644,43 @@ mod tests {
     #[test]
     fn evaluates_active_grace_overdue_unconfigured_correctly() {
         let now = Utc.with_ymd_and_hms(2026, 12, 10, 12, 0, 0).unwrap().fixed_offset();
-        assert_eq!(evaluate_billing_status(&sample_secret(None, false, false), 3, now), BillingStatus::Unconfigured);
-        assert_eq!(evaluate_billing_status(&sample_secret(None, false, true), 3, now), BillingStatus::Exempt);
-        assert_eq!(evaluate_billing_status(&sample_secret(None, true, false), 3, now), BillingStatus::Isolated);
+        let per_user = sample_settings("per_user", 20, 30);
+        assert_eq!(evaluate_billing_status(&sample_secret(None, false, false), &per_user, now), BillingStatus::Unconfigured);
+        assert_eq!(evaluate_billing_status(&sample_secret(None, false, true), &per_user, now), BillingStatus::Exempt);
+        assert_eq!(evaluate_billing_status(&sample_secret(None, true, false), &per_user, now), BillingStatus::Isolated);
 
         let active_until = Utc.with_ymd_and_hms(2026, 12, 20, 23, 59, 59).unwrap().fixed_offset();
-        assert_eq!(evaluate_billing_status(&sample_secret(Some(active_until), false, false), 3, now), BillingStatus::Active);
+        assert_eq!(evaluate_billing_status(&sample_secret(Some(active_until), false, false), &per_user, now), BillingStatus::Active);
 
         let grace_until = Utc.with_ymd_and_hms(2026, 12, 8, 23, 59, 59).unwrap().fixed_offset();
-        assert_eq!(evaluate_billing_status(&sample_secret(Some(grace_until), false, false), 3, now), BillingStatus::GracePeriod);
+        assert_eq!(evaluate_billing_status(&sample_secret(Some(grace_until), false, false), &per_user, now), BillingStatus::GracePeriod);
 
         let overdue_until = Utc.with_ymd_and_hms(2026, 12, 6, 23, 59, 59).unwrap().fixed_offset();
-        assert_eq!(evaluate_billing_status(&sample_secret(Some(overdue_until), false, false), 3, now), BillingStatus::OverdueIsolate);
+        assert_eq!(evaluate_billing_status(&sample_secret(Some(overdue_until), false, false), &per_user, now), BillingStatus::OverdueIsolate);
+    }
+
+    #[test]
+    fn evaluates_explicit_cutoff_date_for_unpaid_and_paid_users() {
+        let mut fixed_date = sample_settings("fixed_date", 20, 30);
+        let cutoff = Utc.with_ymd_and_hms(2026, 12, 20, 0, 0, 0).unwrap().fixed_offset();
+        fixed_date.cutoff_at = Some(cutoff);
+        fixed_date.isolate_unpaid_without_date = true;
+
+        let before_cutoff = Utc.with_ymd_and_hms(2026, 12, 19, 23, 59, 0).unwrap().fixed_offset();
+        let on_cutoff = Utc.with_ymd_and_hms(2026, 12, 20, 0, 1, 0).unwrap().fixed_offset();
+        let unpaid = sample_secret(None, false, false);
+        let paid_past = sample_secret(
+            Some(Utc.with_ymd_and_hms(2027, 1, 20, 23, 59, 59).unwrap().fixed_offset()),
+            false,
+            false,
+        );
+
+        assert_eq!(evaluate_billing_status(&unpaid, &fixed_date, before_cutoff), BillingStatus::Active);
+        assert_eq!(evaluate_billing_status(&unpaid, &fixed_date, on_cutoff), BillingStatus::OverdueIsolate);
+        assert_eq!(evaluate_billing_status(&paid_past, &fixed_date, on_cutoff), BillingStatus::Active);
+
+        let next_paid = compute_next_paid_until(on_cutoff, None, &fixed_date, None, 1);
+        assert_eq!((next_paid.year(), next_paid.month(), next_paid.day()), (2027, 1, 20));
     }
 
     #[test]

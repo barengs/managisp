@@ -17,6 +17,8 @@ pub struct Model {
     pub isolir_comment_prefix: String,
     pub auto_kick_active: bool,
     pub check_interval_min: i32,
+    pub cutoff_at: Option<DateTimeWithTimeZone>,
+    pub isolate_unpaid_without_date: bool,
     pub last_run_at: Option<DateTimeWithTimeZone>,
     pub last_run_summary: Option<String>,
     pub updated_at: DateTimeWithTimeZone,

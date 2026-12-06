@@ -21,7 +21,29 @@ import {
 
 function toDateInputValue(iso: string | null | undefined): string {
   if (!iso) return '';
-  return iso.slice(0, 10);
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function toTimeInputValue(iso: string | null | undefined): string {
+  if (!iso) return '00:00';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '00:00';
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function computeMonthlyEffectiveCutoff(dueDay: number, graceDays: number): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const lastDay = new Date(y, m + 1, 0).getDate();
+  const clamped = Math.max(1, Math.min(dueDay || 1, lastDay));
+  const d = new Date(y, m, clamped + Math.max(0, graceDays || 0), 0, 0, 0);
+  return d.toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' });
 }
 
 function billingStatusBadge(status: PppBillingStatus, isIsolated: boolean) {
@@ -77,6 +99,8 @@ export const AutoIsolirPage: React.FC = () => {
 
   const [bulkMonths, setBulkMonths] = useState(1);
   const [bulkOnlyUnconfigured, setBulkOnlyUnconfigured] = useState(true);
+  const [cutoffDate, setCutoffDate] = useState('');
+  const [cutoffTime, setCutoffTime] = useState('00:00');
   const [searchText, setSearchText] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PppBillingStatus>('all');
   const [running, setRunning] = useState(false);
@@ -93,6 +117,8 @@ export const AutoIsolirPage: React.FC = () => {
       api<PppIsolirLog[]>(`/api/routers/${rid}/ppp/isolir/logs`),
     ]);
     setSettings(st);
+    setCutoffDate(toDateInputValue(st.cutoff_at));
+    setCutoffTime(toTimeInputValue(st.cutoff_at));
     setProfiles(profs);
     setSecrets(secs);
     setLogs(logRows);
@@ -147,11 +173,17 @@ export const AutoIsolirPage: React.FC = () => {
     setStatusMsg(null);
     setErrMsg(null);
     try {
+      const payload = {
+        ...settings,
+        cutoff_at: cutoffDate ? `${cutoffDate}T${cutoffTime || '00:00'}:00+07:00` : null,
+      };
       const saved = await api<PppIsolirSettings>(`/api/routers/${rid}/ppp/isolir/settings`, {
         method: 'PUT',
-        body: JSON.stringify(settings),
+        body: JSON.stringify(payload),
       });
       setSettings(saved);
+      setCutoffDate(toDateInputValue(saved.cutoff_at));
+      setCutoffTime(toTimeInputValue(saved.cutoff_at));
       setStatusMsg('Pengaturan Auto Isolir PPPoE berhasil disimpan dan berlaku untuk seluruh pengguna router ini.');
       await load();
     } catch (err: unknown) {
@@ -285,61 +317,100 @@ export const AutoIsolirPage: React.FC = () => {
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Tipe Periode Pembayaran</label>
+              <label className="block text-xs text-slate-400 mb-1">Mode Tanggal Batas Pembatasan</label>
               <select
                 value={settings.billing_cycle_type}
                 onChange={(e) =>
                   setSettings({
                     ...settings,
-                    billing_cycle_type: e.target.value as 'fixed_day' | 'per_user',
+                    billing_cycle_type: e.target.value as 'fixed_date' | 'fixed_day' | 'per_user',
                   })
                 }
                 className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
               >
-                <option value="fixed_day">Tanggal Tetap Setiap Bulan (Fixed Day)</option>
+                <option value="fixed_date">Tanggal Batas Spesifik (Pilih Tanggal)</option>
+                <option value="fixed_day">Tanggal Tetap Bulanan (Berulang Tiap Bulan)</option>
                 <option value="per_user">Periode Interval Hari (Per 30 Hari / Custom)</option>
               </select>
             </div>
 
-            {settings.billing_cycle_type === 'fixed_day' ? (
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Tanggal Jatuh Tempo Bulanan (1–31)</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={31}
-                  value={settings.default_due_day}
-                  onChange={(e) => setSettings({ ...settings, default_due_day: Number(e.target.value) })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                />
-              </div>
+            {settings.billing_cycle_type === 'fixed_date' ? (
+              <>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Tanggal Batas Pembatasan (Pemutusan) *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={cutoffDate}
+                    onChange={(e) => setCutoffDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Jam Eksekusi Putus/Nonaktif</label>
+                  <input
+                    type="time"
+                    value={cutoffTime}
+                    onChange={(e) => setCutoffTime(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+              </>
+            ) : settings.billing_cycle_type === 'fixed_day' ? (
+              <>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Tanggal Jatuh Tempo Bulanan (1–31)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={settings.default_due_day}
+                    onChange={(e) => setSettings({ ...settings, default_due_day: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Masa Tenggang / Grace Period (Hari)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={60}
+                    value={settings.grace_days}
+                    onChange={(e) => setSettings({ ...settings, grace_days: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+              </>
             ) : (
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Durasi Periode Standar (Hari)</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={365}
-                  value={settings.billing_period_days}
-                  onChange={(e) =>
-                    setSettings({ ...settings, billing_period_days: Number(e.target.value) })
-                  }
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                />
-              </div>
+              <>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Durasi Periode Standar (Hari)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={settings.billing_period_days}
+                    onChange={(e) =>
+                      setSettings({ ...settings, billing_period_days: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Masa Tenggang / Grace Period (Hari)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={60}
+                    value={settings.grace_days}
+                    onChange={(e) => setSettings({ ...settings, grace_days: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+              </>
             )}
-
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Masa Tenggang / Grace Period (Hari)</label>
-              <input
-                type="number"
-                min={0}
-                max={60}
-                value={settings.grace_days}
-                onChange={(e) => setSettings({ ...settings, grace_days: Number(e.target.value) })}
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-              />
-            </div>
 
             <div>
               <label className="block text-xs text-slate-400 mb-1">Aksi Saat Isolir</label>
@@ -395,7 +466,50 @@ export const AutoIsolirPage: React.FC = () => {
               </select>
             </div>
 
-            <label className="flex items-center gap-2 pt-2 text-xs text-slate-300 cursor-pointer md:col-span-3">
+            {settings.billing_cycle_type !== 'per_user' && (
+              <div className="md:col-span-3 rounded-lg bg-amber-950/30 border border-amber-800/50 px-3 py-2.5 text-xs text-amber-200 space-y-2">
+                <div>
+                  {settings.billing_cycle_type === 'fixed_date' ? (
+                    cutoffDate ? (
+                      <>
+                        <strong>Tanggal Batas Pembatasan:</strong> Pada{' '}
+                        <span className="font-semibold underline">
+                          {new Date(`${cutoffDate}T${cutoffTime || '00:00'}:00`).toLocaleString('id-ID', {
+                            dateStyle: 'full',
+                            timeStyle: 'short',
+                          })}
+                        </span>
+                        , jaringan pelanggan PPPoE yang belum lunas akan otomatis diputus / dinonaktifkan.
+                      </>
+                    ) : (
+                      'Pilih tanggal batas pembatasan agar sistem tahu kapan harus memutus/menonaktifkan pelanggan.'
+                    )
+                  ) : (
+                    <>
+                      <strong>Tanggal Batas Pembatasan Bulan Ini:</strong>{' '}
+                      <span className="font-semibold underline">
+                        {computeMonthlyEffectiveCutoff(settings.default_due_day, settings.grace_days)}
+                      </span>{' '}
+                      (Jatuh tempo tgl {settings.default_due_day} + {settings.grace_days} hari tenggang).
+                    </>
+                  )}
+                </div>
+                <label className="flex items-center gap-2 cursor-pointer text-amber-100">
+                  <input
+                    type="checkbox"
+                    checked={settings.isolate_unpaid_without_date}
+                    onChange={(e) =>
+                      setSettings({ ...settings, isolate_unpaid_without_date: e.target.checked })
+                    }
+                  />
+                  <span>
+                    Ikut putus/isolir pelanggan yang belum memiliki catatan tanggal bayar (`paid_until`) saat mencapai tanggal batas pembatasan
+                  </span>
+                </label>
+              </div>
+            )}
+
+            <label className="flex items-center gap-2 pt-1 text-xs text-slate-300 cursor-pointer md:col-span-3">
               <input
                 type="checkbox"
                 checked={settings.auto_kick_active}

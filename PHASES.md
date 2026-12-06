@@ -80,6 +80,7 @@ Dokumen ini memantau seluruh fase penulisan ulang **MIKHMON v3** ke arsitektur m
 
 ### Fase 9: Pengaturan Auto Isolir PPPoE & Periode Pembayaran
 - [x] Migrasi PostgreSQL/SQLite (`m20261206_000004_create_ppp_isolir_and_billing`) untuk tabel `ppp_isolir_settings`, `ppp_isolir_logs`, dan kolom periode pembayaran/isolir pada `ppp_secrets` (`monthly_price`, `billing_cycle_day`, `paid_until`, `is_isolated`, `isolated_at`, `original_profile`, `auto_isolir_exempt`)
-- [x] Engine auto-isolir & billing (`src/services/isolir_service.rs`) dengan background loop di `Hooks::before_run`, dukungan siklus `fixed_day` & `per_user`, `grace_days`, aksi `change_profile`/`disable_secret` + auto-kick sesi aktif, serta pemulihan profile asli saat pembayaran dicatat
+- [x] Engine auto-isolir & billing (`src/services/isolir_service.rs`) dengan background loop di `Hooks::before_run`, dukungan siklus `fixed_date` (Tanggal Batas Pembatasan `cutoff_at`), `fixed_day`, & `per_user`, `grace_days`, aksi `change_profile`/`disable_secret` + auto-kick sesi aktif, serta pemulihan profile asli saat pembayaran dicatat
+- [x] Migrasi lanjutan (`m20261206_000005_add_cutoff_at_to_ppp_isolir_settings`) menambahkan kolom `cutoff_at` & `isolate_unpaid_without_date`
 - [x] Endpoint API `/ppp/isolir/settings`, `/ppp/isolir/run`, `/ppp/isolir/logs`, `/ppp/secrets/{id}/pay`, `/ppp/secrets/{id}/isolir`, `/ppp/secrets/bulk-period`
 - [x] UI Modal PPP Secret dengan Leaflet `MapPicker` (default area Palengaan Dajah) & menu terpusat **Auto Isolir PPPoE** (`/r/:routerId/auto-isolir` -> `AutoIsolirPage.tsx`)

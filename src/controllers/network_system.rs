@@ -1,4 +1,4 @@
-use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set};
 use serde::Deserialize;
@@ -147,6 +147,34 @@ pub struct PppSecretPayload {
     pub auto_isolir_exempt: Option<bool>,
 }
 
+fn parse_opt_cutoff_at(val: Option<String>) -> Result<Option<DateTime<FixedOffset>>> {
+    let Some(raw) = normalize_opt_str(val) else {
+        return Ok(None);
+    };
+    if let Ok(dt) = DateTime::parse_from_rfc3339(&raw) {
+        return Ok(Some(dt));
+    }
+    let offset = FixedOffset::east_opt(7 * 3600).unwrap();
+    for fmt in ["%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(&raw, fmt) {
+            let dt = offset
+                .from_local_datetime(&ndt)
+                .single()
+                .unwrap_or_else(|| Utc.from_utc_datetime(&ndt).fixed_offset());
+            return Ok(Some(dt));
+        }
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(&raw, "%Y-%m-%d") {
+        let naive = d.and_hms_opt(0, 0, 0).unwrap();
+        let dt = offset
+            .from_local_datetime(&naive)
+            .single()
+            .unwrap_or_else(|| Utc.from_utc_datetime(&naive).fixed_offset());
+        return Ok(Some(dt));
+    }
+    Err(Error::BadRequest(format!("Format tanggal batas tidak valid: {raw}")))
+}
+
 #[derive(Deserialize)]
 pub struct IsolirSettingsPayload {
     pub enabled: bool,
@@ -159,6 +187,8 @@ pub struct IsolirSettingsPayload {
     pub isolir_comment_prefix: Option<String>,
     pub auto_kick_active: bool,
     pub check_interval_min: i32,
+    pub cutoff_at: Option<String>,
+    pub isolate_unpaid_without_date: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -356,7 +386,7 @@ async fn list_ppp_secrets(
     let out: Vec<serde_json::Value> = rows
         .into_iter()
         .map(|r| {
-            let billing_status = evaluate_billing_status(&r, settings.grace_days, now);
+            let billing_status = evaluate_billing_status(&r, &settings, now);
             serde_json::json!({
                 "id": r.id.to_string(),
                 "mikrotik_id": r.mikrotik_id,
@@ -836,10 +866,10 @@ async fn update_isolir_settings(
     Json(body): Json<IsolirSettingsPayload>,
 ) -> Result<Response> {
     let existing = get_or_create_isolir_settings(&ctx.db, router_id).await?;
-    let cycle_type = if body.billing_cycle_type == "per_user" {
-        "per_user".to_string()
-    } else {
-        "fixed_day".to_string()
+    let cycle_type = match body.billing_cycle_type.as_str() {
+        "fixed_date" => "fixed_date".to_string(),
+        "per_user" => "per_user".to_string(),
+        _ => "fixed_day".to_string(),
     };
     let isolir_action = if body.isolir_action == "disable_secret" {
         "disable_secret".to_string()
@@ -851,6 +881,10 @@ async fn update_isolir_settings(
     } else {
         body.isolir_profile.trim().to_string()
     };
+    let cutoff_at = parse_opt_cutoff_at(body.cutoff_at)?;
+    let isolate_unpaid = body
+        .isolate_unpaid_without_date
+        .unwrap_or(existing.isolate_unpaid_without_date);
 
     let mut am: ppp_isolir_settings::ActiveModel = existing.into_active_model();
     am.enabled = Set(body.enabled);
@@ -865,6 +899,8 @@ async fn update_isolir_settings(
         .unwrap_or_else(|| "[ISOLIR]".to_string()));
     am.auto_kick_active = Set(body.auto_kick_active);
     am.check_interval_min = Set(body.check_interval_min.clamp(1, 1440));
+    am.cutoff_at = Set(cutoff_at);
+    am.isolate_unpaid_without_date = Set(isolate_unpaid);
     am.updated_at = Set(Utc::now().fixed_offset());
     let updated = am.update(&ctx.db).await?;
 
