@@ -15,11 +15,11 @@ use crate::{
         journal_entries, journal_lines, ppp_profiles, ppp_secrets, transaction_types, users,
     },
     services::finance_service::{
-        ensure_default_coa, ensure_default_transaction_types, generate_invoices_for_router,
-        get_balance_sheet, get_cash_summary, get_customer_billing_overview, get_general_ledger,
-        get_profit_and_loss, post_journal, post_journal_by_code, record_customer_payment,
-        sync_hotspot_sales_to_ledger, today_wib, void_invoice, void_journal, JournalLineInput,
-        PostJournalRequest, RecordPaymentInput,
+        create_single_invoice_for_customer, ensure_default_coa, ensure_default_transaction_types,
+        generate_invoices_for_router, get_balance_sheet, get_cash_summary,
+        get_customer_billing_overview, get_general_ledger, get_profit_and_loss, post_journal,
+        post_journal_by_code, record_customer_payment, sync_hotspot_sales_to_ledger, today_wib,
+        void_invoice, void_journal, JournalLineInput, PostJournalRequest, RecordPaymentInput,
     },
 };
 
@@ -94,6 +94,15 @@ pub struct ReportFilterQuery {
 pub struct GenerateInvoicesPayload {
     pub period_key: Option<String>,
     pub default_amount: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateSingleInvoicePayload {
+    pub ppp_secret_id: i32,
+    pub period_key: Option<String>,
+    pub due_date: Option<String>,
+    pub amount: Option<i64>,
+    pub notes: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -920,7 +929,64 @@ async fn list_invoices(
         .order_by_desc(customer_invoices::Column::Id)
         .all(&ctx.db)
         .await?;
-    format::json(rows)
+    let secrets = ppp_secrets::Entity::find()
+        .filter(ppp_secrets::Column::RouterId.eq(router_id))
+        .all(&ctx.db)
+        .await?;
+    let prof_map: HashMap<i32, String> = secrets
+        .into_iter()
+        .map(|s| {
+            let pkg = if s.is_isolated {
+                s.original_profile.unwrap_or(s.profile)
+            } else {
+                s.profile
+            };
+            (s.id, pkg)
+        })
+        .collect();
+
+    let out: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|inv| {
+            let profile = prof_map.get(&inv.ppp_secret_id).cloned().unwrap_or_default();
+            serde_json::json!({
+                "id": inv.id,
+                "router_id": inv.router_id,
+                "ppp_secret_id": inv.ppp_secret_id,
+                "secret_name": inv.secret_name,
+                "profile": profile,
+                "invoice_number": inv.invoice_number,
+                "period_key": inv.period_key,
+                "due_date": inv.due_date,
+                "amount": inv.amount,
+                "paid_amount": inv.paid_amount,
+                "status": inv.status,
+                "notes": inv.notes,
+                "created_at": inv.created_at,
+            })
+        })
+        .collect();
+    format::json(out)
+}
+
+async fn create_single_invoice(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<CreateSingleInvoicePayload>,
+) -> Result<Response> {
+    let inv = create_single_invoice_for_customer(
+        &ctx.db,
+        router_id,
+        body.ppp_secret_id,
+        body.period_key,
+        body.due_date,
+        body.amount,
+        body.notes,
+        &auth.user.username,
+    )
+    .await?;
+    format::json(inv)
 }
 
 async fn generate_invoices(
@@ -1025,7 +1091,7 @@ pub fn routes() -> Routes {
         .add("/routers/{router_id}/finance/customers/{secret_id}/tariff", put(update_customer_tariff))
         .add("/routers/{router_id}/finance/packages", get(list_finance_packages))
         .add("/routers/{router_id}/finance/packages/{profile_id}/price", put(update_package_price))
-        .add("/routers/{router_id}/finance/invoices", get(list_invoices))
+        .add("/routers/{router_id}/finance/invoices", get(list_invoices).post(create_single_invoice))
         .add("/routers/{router_id}/finance/invoices/generate", post(generate_invoices))
         .add("/routers/{router_id}/finance/invoices/{id}/void", post(void_invoice_handler))
         .add("/routers/{router_id}/finance/payments", get(list_payments).post(create_payment))

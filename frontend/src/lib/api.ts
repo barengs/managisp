@@ -311,6 +311,7 @@ export interface CustomerInvoice {
   router_id: number;
   ppp_secret_id: number;
   secret_name: string;
+  profile?: string;
   invoice_number: string;
   period_key: string;
   due_date: string;

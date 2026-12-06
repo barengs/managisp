@@ -122,9 +122,17 @@ export const FinancePage: React.FC = () => {
     attachment_filename: '',
   });
 
-  // Generate invoice modal
+  // Generate / create invoice modal
   const [showGenModal, setShowGenModal] = useState(false);
-  const [genForm, setGenForm] = useState({ period_key: currentPeriodKey(), default_amount: '' });
+  const [genForm, setGenForm] = useState({
+    mode: 'bulk' as 'bulk' | 'single',
+    period_key: currentPeriodKey(),
+    default_amount: '',
+    secret_id: '',
+    amount: '',
+    due_date: '',
+    notes: '',
+  });
 
   // Receipt modal
   const [receiptPayment, setReceiptPayment] = useState<CustomerPayment | null>(null);
@@ -241,6 +249,65 @@ export const FinancePage: React.FC = () => {
   const paymentsPagination = usePagination(payments, 10);
   const journalsPagination = usePagination(journals, 10);
   const ledgerPagination = usePagination(ledgerRows, 10);
+
+  // Live billing breakdown grouped by PPPoE Secret package for the Generate Invoice modal
+  const billingPackageSummary = useMemo(() => {
+    const groups = new Map<
+      string,
+      { profile: string; count: number; totalAmount: number; pricedCount: number; noPriceCount: number }
+    >();
+    let readyCount = 0;
+    let totalEstimated = 0;
+    let totalNoPrice = 0;
+    let exemptCount = 0;
+
+    for (const c of customers) {
+      if (c.auto_isolir_exempt) {
+        exemptCount++;
+        continue;
+      }
+      const key = c.profile || 'default';
+      const entry = groups.get(key) || {
+        profile: key,
+        count: 0,
+        totalAmount: 0,
+        pricedCount: 0,
+        noPriceCount: 0,
+      };
+      entry.count += 1;
+      if (c.monthly_price && c.monthly_price > 0) {
+        entry.pricedCount += 1;
+        entry.totalAmount += c.monthly_price;
+        readyCount += 1;
+        totalEstimated += c.monthly_price;
+      } else {
+        entry.noPriceCount += 1;
+        totalNoPrice += 1;
+      }
+      groups.set(key, entry);
+    }
+    return {
+      rows: Array.from(groups.values()).sort((a, b) => a.profile.localeCompare(b.profile)),
+      readyCount,
+      totalEstimated,
+      totalNoPrice,
+      exemptCount,
+    };
+  }, [customers]);
+
+  const openGenerateModal = (singleCustomer?: CustomerFinanceRow) => {
+    const target = singleCustomer || customers[0];
+    setGenForm({
+      mode: singleCustomer ? 'single' : 'bulk',
+      period_key: currentPeriodKey(),
+      default_amount: '',
+      secret_id: target ? String(target.secret_id) : '',
+      amount: target?.monthly_price ? String(target.monthly_price) : '',
+      due_date: '',
+      notes: '',
+    });
+    setShowGenModal(true);
+  };
 
   const handleUploadAttachment = async (file: File): Promise<string | null> => {
     const fd = new FormData();
@@ -429,7 +496,7 @@ export const FinancePage: React.FC = () => {
                 <Ticket className="w-4 h-4" /> Rekap Voucher ke Pembukuan
               </button>
               <button
-                onClick={() => setShowGenModal(true)}
+                onClick={() => openGenerateModal()}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer"
               >
                 <Plus className="w-4 h-4" /> Generate Tagihan Bulanan
@@ -471,6 +538,13 @@ export const FinancePage: React.FC = () => {
                         className="flex items-center gap-1 px-2.5 py-1 rounded-xs bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold cursor-pointer"
                       >
                         <CreditCard className="w-3.5 h-3.5" /> Bayar
+                      </button>
+                      <button
+                        title="Buat Tagihan Periode Ini (sesuai paket PPPoE)"
+                        onClick={() => openGenerateModal(c)}
+                        className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
+                      >
+                        <FileText className="w-4 h-4" />
                       </button>
                       <button
                         title={c.is_isolated ? 'Buka Isolir' : 'Isolir Pelanggan'}
@@ -578,10 +652,10 @@ export const FinancePage: React.FC = () => {
             <div className="p-4 border-b border-slate-800 flex items-center justify-between">
               <h2 className="font-semibold text-base">Daftar Tagihan / Invoice ({invoices.length})</h2>
               <button
-                onClick={() => setShowGenModal(true)}
+                onClick={() => openGenerateModal()}
                 className="flex items-center gap-1 px-3 py-1.5 rounded-xs bg-sky-600 hover:bg-sky-500 text-xs font-semibold cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" /> Generate Tagihan
+                <Plus className="w-3.5 h-3.5" /> Buat / Generate Tagihan
               </button>
             </div>
             <div className="overflow-x-auto">
@@ -590,6 +664,7 @@ export const FinancePage: React.FC = () => {
                   <tr>
                     <th className="p-3">No. Invoice</th>
                     <th className="p-3">Pelanggan</th>
+                    <th className="p-3">Paket PPPoE</th>
                     <th className="p-3">Periode</th>
                     <th className="p-3">Jatuh Tempo</th>
                     <th className="p-3 text-right">Tagihan</th>
@@ -602,7 +677,15 @@ export const FinancePage: React.FC = () => {
                   {invoicesPagination.paginatedItems.map((inv) => (
                     <tr key={inv.id} className={inv.status === 'void' ? 'opacity-50' : ''}>
                       <td className="p-3 font-mono">{inv.invoice_number}</td>
-                      <td className="p-3 font-medium">{inv.secret_name}</td>
+                      <td className="p-3 font-medium">
+                        <div>{inv.secret_name}</div>
+                        {inv.notes && <div className="text-[10px] text-slate-400">{inv.notes}</div>}
+                      </td>
+                      <td className="p-3">
+                        <span className="px-1.5 py-0.5 rounded-xs bg-slate-800 text-sky-300 font-mono text-[11px]">
+                          {inv.profile || '—'}
+                        </span>
+                      </td>
                       <td className="p-3">{inv.period_key}</td>
                       <td className="p-3">{inv.due_date}</td>
                       <td className="p-3 text-right">{formatCurrency(inv.amount, currency)}</td>
@@ -647,7 +730,7 @@ export const FinancePage: React.FC = () => {
                   ))}
                   {invoices.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="p-6 text-center text-slate-500">
+                      <td colSpan={9} className="p-6 text-center text-slate-500">
                         Belum ada tagihan. Klik <strong>Generate Tagihan</strong> untuk membuat invoice periode ini.
                       </td>
                     </tr>
@@ -1640,15 +1723,20 @@ export const FinancePage: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL GENERATE TAGIHAN BULANAN */}
-      {showGenModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4" onClick={() => setShowGenModal(false)}>
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setErrMsg(null);
-              try {
+      {/* MODAL BUAT / GENERATE TAGIHAN BULANAN */}
+      <Modal
+        open={showGenModal}
+        onClose={() => setShowGenModal(false)}
+        title="Buat / Generate Tagihan (Invoice)"
+        subtitle="Nominal tagihan otomatis mengikuti paket PPPoE pada data secret user (atau tarif khusus pelanggan jika diatur)."
+        maxWidthClass="max-w-xl"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setErrMsg(null);
+            try {
+              if (genForm.mode === 'bulk') {
                 const res = await api<{
                   period_key: string;
                   generated_count: number;
@@ -1666,24 +1754,70 @@ export const FinancePage: React.FC = () => {
                   `Tagihan ${res.period_key}: ${res.generated_count} invoice dibuat (${formatCurrency(
                     res.total_billed,
                     currency,
-                  )}), ${res.skipped_existing} sudah ada, ${res.skipped_no_price} belum punya tarif.`,
+                  )}), ${res.skipped_existing} sudah ada, ${res.skipped_no_price} belum punya harga paket.`,
                 );
-                setShowGenModal(false);
-                await load();
-              } catch (err: unknown) {
-                setErrMsg(err instanceof Error ? err.message : 'Gagal generate tagihan');
+              } else {
+                const inv = await api<{ invoice_number: string; amount: number; secret_name: string }>(
+                  `/api/routers/${selectedRid}/finance/invoices`,
+                  {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      ppp_secret_id: Number(genForm.secret_id),
+                      period_key: genForm.period_key,
+                      due_date: genForm.due_date || null,
+                      amount: genForm.amount ? Number(genForm.amount) : null,
+                      notes: genForm.notes || null,
+                    }),
+                  },
+                );
+                setMsg(
+                  `Invoice ${inv.invoice_number} untuk ${inv.secret_name} senilai ${formatCurrency(
+                    inv.amount,
+                    currency,
+                  )} berhasil dibuat.`,
+                );
               }
-            }}
-            className="bg-slate-900 border border-slate-700 rounded-xs w-full max-w-md p-6 space-y-4 text-sm shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h2 className="text-lg font-bold">Generate Tagihan Bulanan (Invoice)</h2>
-              <button type="button" onClick={() => setShowGenModal(false)} className="text-slate-400 hover:text-white cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+              setShowGenModal(false);
+              await load();
+            } catch (err: unknown) {
+              setErrMsg(err instanceof Error ? err.message : 'Gagal membuat tagihan');
+            }
+          }}
+          className="space-y-4 text-sm"
+        >
+          <div className="flex gap-1 bg-slate-950 p-1 rounded-xs border border-slate-800 text-xs">
+            <button
+              type="button"
+              onClick={() => setGenForm((f) => ({ ...f, mode: 'bulk' }))}
+              className={`flex-1 py-1.5 rounded-xs font-medium cursor-pointer ${
+                genForm.mode === 'bulk' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Massal (Semua Pelanggan per Paket PPPoE)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const selectedCust =
+                  customers.find((c) => String(c.secret_id) === genForm.secret_id) || customers[0];
+                setGenForm((f) => ({
+                  ...f,
+                  mode: 'single',
+                  secret_id: selectedCust ? String(selectedCust.secret_id) : '',
+                  amount: selectedCust?.monthly_price ? String(selectedCust.monthly_price) : f.amount,
+                }));
+              }}
+              className={`flex-1 py-1.5 rounded-xs font-medium cursor-pointer ${
+                genForm.mode === 'single' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Per Pelanggan (1 Tagihan)
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Periode Tagihan (YYYY-MM)</label>
+              <label className="block text-xs text-slate-400 mb-1">Periode Tagihan (YYYY-MM) *</label>
               <input
                 type="month"
                 required
@@ -1692,28 +1826,165 @@ export const FinancePage: React.FC = () => {
                 className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
               />
             </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">
-                Tarif Default Opsional (hanya dipakai jika pelanggan &amp; paket PPP belum punya harga)
-              </label>
-              <RupiahInput
-                min={0}
-                placeholder="100.000"
-                value={genForm.default_amount}
-                onChange={(digits) => setGenForm({ ...genForm, default_amount: digits })}
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowGenModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
-                Batal
-              </button>
-              <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
-                Generate Sekarang
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+
+            {genForm.mode === 'single' && (
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Jatuh Tempo Opsional</label>
+                <input
+                  type="date"
+                  value={genForm.due_date}
+                  onChange={(e) => setGenForm({ ...genForm, due_date: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                />
+              </div>
+            )}
+          </div>
+
+          {genForm.mode === 'bulk' ? (
+            <>
+              <div className="rounded-xs border border-slate-800 bg-slate-950/70 p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-200">
+                    Rincian Tagihan Otomatis dari Paket Secret PPPoE
+                  </span>
+                  <span className="text-emerald-300 font-semibold">
+                    {billingPackageSummary.readyCount} siap ditagih • {formatCurrency(billingPackageSummary.totalEstimated)}
+                  </span>
+                </div>
+                <div className="border border-slate-800 rounded-xs overflow-x-auto max-h-44 overflow-y-auto">
+                  <table className="w-full text-[11px] text-left">
+                    <thead className="bg-slate-900 text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="p-2">Paket Secret</th>
+                        <th className="p-2 text-center">Jumlah User</th>
+                        <th className="p-2 text-right">Status Harga</th>
+                        <th className="p-2 text-right">Estimasi Total</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {billingPackageSummary.rows.map((r) => (
+                        <tr key={r.profile}>
+                          <td className="p-2 font-mono font-semibold text-sky-300">{r.profile}</td>
+                          <td className="p-2 text-center">{r.count}</td>
+                          <td className="p-2 text-right">
+                            {r.noPriceCount === 0 ? (
+                              <span className="text-emerald-300">Sesuai paket / tarif</span>
+                            ) : r.pricedCount > 0 ? (
+                              <span className="text-amber-300">{r.noPriceCount} belum bertarif</span>
+                            ) : (
+                              <span className="text-amber-300">Belum ada harga paket</span>
+                            )}
+                          </td>
+                          <td className="p-2 text-right font-mono">
+                            {r.totalAmount > 0 ? formatCurrency(r.totalAmount) : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {billingPackageSummary.exemptCount > 0 && (
+                  <p className="text-[11px] text-slate-400">
+                    {billingPackageSummary.exemptCount} pelanggan VIP (bebas isolir) otomatis dilewati.
+                  </p>
+                )}
+              </div>
+
+              {billingPackageSummary.totalNoPrice > 0 && (
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Tarif Fallback Opsional (hanya untuk {billingPackageSummary.totalNoPrice} pelanggan yang paketnya belum punya harga)
+                  </label>
+                  <RupiahInput
+                    min={0}
+                    placeholder="Kosongkan untuk lewati yang belum bertarif"
+                    value={genForm.default_amount}
+                    onChange={(digits) => setGenForm({ ...genForm, default_amount: digits })}
+                  />
+                </div>
+              )}
+            </>
+          ) : (
+            (() => {
+              const selectedCust = customers.find((c) => String(c.secret_id) === genForm.secret_id);
+              return (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Pelanggan PPPoE *</label>
+                    <select
+                      required
+                      value={genForm.secret_id}
+                      onChange={(e) => {
+                        const found = customers.find((c) => String(c.secret_id) === e.target.value);
+                        setGenForm((f) => ({
+                          ...f,
+                          secret_id: e.target.value,
+                          amount: found?.monthly_price ? String(found.monthly_price) : '',
+                        }));
+                      }}
+                      className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                    >
+                      <option value="">-- Pilih Pelanggan --</option>
+                      {customers.map((c) => (
+                        <option key={c.secret_id} value={c.secret_id}>
+                          {c.nama_pengguna || c.secret_name} ({c.secret_name}) — Paket: {c.profile}
+                          {c.monthly_price ? ` (${formatCurrency(c.monthly_price)})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {selectedCust && (
+                    <div className="rounded-xs bg-slate-950 border border-slate-800 px-3 py-2 text-xs flex items-center justify-between">
+                      <span>
+                        Paket Secret PPPoE: <strong className="text-sky-300 font-mono">{selectedCust.profile}</strong>
+                      </span>
+                      <span>
+                        Tarif Paket:{' '}
+                        <strong className="text-emerald-300">
+                          {selectedCust.monthly_price ? formatCurrency(selectedCust.monthly_price) : 'Belum diatur'}
+                        </strong>
+                      </span>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Nominal Tagihan ({currency}) — otomatis terisi dari paket PPPoE *
+                    </label>
+                    <RupiahInput
+                      min={1}
+                      required
+                      placeholder="100.000"
+                      value={genForm.amount}
+                      onChange={(digits) => setGenForm({ ...genForm, amount: digits })}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Catatan (opsional)</label>
+                    <input
+                      placeholder="Otomatis terisi nama paket & periode jika kosong"
+                      value={genForm.notes}
+                      onChange={(e) => setGenForm({ ...genForm, notes: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                </div>
+              );
+            })()
+          )}
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button type="button" onClick={() => setShowGenModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
+              Batal
+            </button>
+            <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
+              {genForm.mode === 'bulk' ? 'Generate Tagihan Sekarang' : 'Buat Tagihan Pelanggan'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* MODAL PENGATURAN HARGA PAKET PPP */}
       <Modal

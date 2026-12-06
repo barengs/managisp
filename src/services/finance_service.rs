@@ -557,7 +557,11 @@ async fn load_profile_price_map(
         .await?;
     Ok(profiles
         .into_iter()
-        .filter_map(|p| p.monthly_price.filter(|&v| v > 0).map(|v| (p.name, v)))
+        .filter_map(|p| {
+            p.monthly_price
+                .filter(|&v| v > 0)
+                .map(|v| (p.name.trim().to_lowercase(), v))
+        })
         .collect())
 }
 
@@ -576,12 +580,102 @@ pub fn resolve_customer_monthly_tariff(
     } else {
         profile_name
     };
-    let package_price = profile_prices.get(pkg_name).copied().filter(|&p| p > 0);
+    let normalized = pkg_name.trim().to_lowercase();
+    let package_price = profile_prices
+        .get(&normalized)
+        .or_else(|| profile_prices.get(pkg_name))
+        .copied()
+        .filter(|&p| p > 0);
     let custom_price = secret_monthly_price.filter(|&p| p > 0);
     let effective = custom_price
         .or(package_price)
         .or_else(|| fallback_default.filter(|&p| p > 0));
     (effective, package_price, custom_price)
+}
+
+async fn insert_invoice_and_journal_in_txn(
+    txn: &DatabaseTransaction,
+    router_id: i32,
+    secret: &ppp_secrets::Model,
+    pkg_label: &str,
+    period_key: &str,
+    due_date: &str,
+    entry_date: &str,
+    today_str: &str,
+    inv_seq: u64,
+    amount: i64,
+    ar_acc_id: i32,
+    rev_acc_id: i32,
+    created_by: &str,
+    notes_override: Option<String>,
+) -> Result<customer_invoices::Model> {
+    let now = Utc::now().fixed_offset();
+    let inv_num = unique_doc_number("INV", period_key, inv_seq);
+    let display_name = secret
+        .nama_pengguna
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or(&secret.name);
+    let notes = notes_override
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| format!("Tagihan PPPoE {display_name} ({pkg_label}) periode {period_key}"));
+
+    let inv = customer_invoices::ActiveModel {
+        router_id: Set(router_id),
+        ppp_secret_id: Set(secret.id),
+        secret_name: Set(secret.name.clone()),
+        invoice_number: Set(inv_num.clone()),
+        period_key: Set(period_key.to_string()),
+        due_date: Set(due_date.to_string()),
+        amount: Set(amount),
+        paid_amount: Set(0),
+        status: Set(if today_str > due_date {
+            "overdue".to_string()
+        } else {
+            "unpaid".to_string()
+        }),
+        notes: Set(notes),
+        journal_entry_id: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(txn)
+    .await?;
+
+    let jrn = post_journal_in_txn(
+        txn,
+        PostJournalRequest {
+            router_id: Some(router_id),
+            entry_date: entry_date.to_string(),
+            description: format!("Tagihan PPPoE {inv_num} — {} ({pkg_label}, {period_key})", secret.name),
+            source_type: "ppp_invoice".to_string(),
+            source_id: Some(inv.id),
+            transaction_type_code: Some("INV-PPPOE".to_string()),
+            attachment_filename: None,
+            created_by: created_by.to_string(),
+            lines: vec![
+                JournalLineInput {
+                    account_id: ar_acc_id,
+                    debit: amount,
+                    credit: 0,
+                    memo: format!("Piutang {inv_num}"),
+                },
+                JournalLineInput {
+                    account_id: rev_acc_id,
+                    debit: 0,
+                    credit: amount,
+                    memo: format!("Pendapatan PPPoE {pkg_label} {period_key} ({})", secret.name),
+                },
+            ],
+        },
+    )
+    .await?;
+
+    let mut inv_am: customer_invoices::ActiveModel = inv.into_active_model();
+    inv_am.journal_entry_id = Set(Some(jrn.id));
+    let updated = inv_am.update(txn).await?;
+    Ok(updated)
 }
 
 pub async fn generate_invoices_for_router(
@@ -628,7 +722,6 @@ pub async fn generate_invoices_for_router(
     let mut skipped_existing = 0usize;
     let mut skipped_no_price = 0usize;
     let mut total_billed: i64 = 0;
-    let now = Utc::now().fixed_offset();
 
     for s in secrets {
         if s.auto_isolir_exempt {
@@ -658,69 +751,24 @@ pub async fn generate_invoices_for_router(
         };
 
         inv_count += 1;
-        let inv_num = unique_doc_number("INV", &period_key, inv_count);
         let due_date = default_due_date_for_period(&period_key, &settings, s.billing_cycle_day);
-        let display_name = s
-            .nama_pengguna
-            .as_deref()
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or(&s.name);
-
-        let inv = customer_invoices::ActiveModel {
-            router_id: Set(router_id),
-            ppp_secret_id: Set(s.id),
-            secret_name: Set(s.name.clone()),
-            invoice_number: Set(inv_num.clone()),
-            period_key: Set(period_key.clone()),
-            due_date: Set(due_date.clone()),
-            amount: Set(amount),
-            paid_amount: Set(0),
-            status: Set(if now_wib.format("%Y-%m-%d").to_string() > due_date {
-                "overdue".to_string()
-            } else {
-                "unpaid".to_string()
-            }),
-            notes: Set(format!("Tagihan PPPoE {display_name} ({pkg_label}) periode {period_key}")),
-            journal_entry_id: Set(None),
-            created_at: Set(now),
-            updated_at: Set(now),
-            ..Default::default()
-        }
-        .insert(&txn)
-        .await?;
-
-        let jrn = post_journal_in_txn(
+        insert_invoice_and_journal_in_txn(
             &txn,
-            PostJournalRequest {
-                router_id: Some(router_id),
-                entry_date: entry_date.clone(),
-                description: format!("Tagihan PPPoE {inv_num} — {} ({period_key})", s.name),
-                source_type: "ppp_invoice".to_string(),
-                source_id: Some(inv.id),
-                transaction_type_code: Some("INV-PPPOE".to_string()),
-                attachment_filename: None,
-                created_by: created_by.to_string(),
-                lines: vec![
-                    JournalLineInput {
-                        account_id: ar_acc.id,
-                        debit: amount,
-                        credit: 0,
-                        memo: format!("Piutang {inv_num}"),
-                    },
-                    JournalLineInput {
-                        account_id: rev_acc.id,
-                        debit: 0,
-                        credit: amount,
-                        memo: format!("Pendapatan PPPoE {period_key} ({})", s.name),
-                    },
-                ],
-            },
+            router_id,
+            &s,
+            pkg_label,
+            &period_key,
+            &due_date,
+            &entry_date,
+            &entry_date,
+            inv_count,
+            amount,
+            ar_acc.id,
+            rev_acc.id,
+            created_by,
+            None,
         )
         .await?;
-
-        let mut inv_am: customer_invoices::ActiveModel = inv.into_active_model();
-        inv_am.journal_entry_id = Set(Some(jrn.id));
-        inv_am.update(&txn).await?;
 
         generated_count += 1;
         total_billed += amount;
@@ -734,6 +782,100 @@ pub async fn generate_invoices_for_router(
         skipped_no_price,
         total_billed,
     })
+}
+
+pub async fn create_single_invoice_for_customer(
+    db: &DatabaseConnection,
+    router_id: i32,
+    ppp_secret_id: i32,
+    period_key_opt: Option<String>,
+    due_date_opt: Option<String>,
+    amount_opt: Option<i64>,
+    notes: Option<String>,
+    created_by: &str,
+) -> Result<customer_invoices::Model> {
+    ensure_default_coa(db).await?;
+    let settings = get_or_create_isolir_settings(db, router_id).await?;
+    let profile_prices = load_profile_price_map(db, router_id).await?;
+    let secret = ppp_secrets::Entity::find_by_id(ppp_secret_id)
+        .filter(ppp_secrets::Column::RouterId.eq(router_id))
+        .one(db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    let now_wib = today_wib();
+    let period_key = period_key_opt
+        .filter(|s| s.trim().len() == 7)
+        .unwrap_or_else(|| now_wib.format("%Y-%m").to_string());
+    let entry_date = now_wib.format("%Y-%m-%d").to_string();
+
+    let existing = customer_invoices::Entity::find()
+        .filter(customer_invoices::Column::RouterId.eq(router_id))
+        .filter(customer_invoices::Column::PppSecretId.eq(secret.id))
+        .filter(customer_invoices::Column::PeriodKey.eq(&period_key))
+        .filter(customer_invoices::Column::Status.ne("void"))
+        .one(db)
+        .await?;
+    if existing.is_some() {
+        return Err(Error::BadRequest(format!(
+            "Tagihan untuk {} pada periode {period_key} sudah ada.",
+            secret.name
+        )));
+    }
+
+    let (resolved_opt, _, _) = resolve_customer_monthly_tariff(
+        secret.monthly_price,
+        &secret.profile,
+        secret.original_profile.as_deref(),
+        secret.is_isolated,
+        &profile_prices,
+        None,
+    );
+    let amount = amount_opt.filter(|&a| a > 0).or(resolved_opt).unwrap_or(0);
+    if amount <= 0 {
+        return Err(Error::BadRequest(format!(
+            "Paket PPPoE ({}) dan tarif khusus {} belum memiliki harga.",
+            secret.profile, secret.name
+        )));
+    }
+
+    let pkg_label = if secret.is_isolated {
+        secret.original_profile.as_deref().unwrap_or(&secret.profile).to_string()
+    } else {
+        secret.profile.clone()
+    };
+    let due_date = due_date_opt
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| default_due_date_for_period(&period_key, &settings, secret.billing_cycle_day));
+
+    let txn = db.begin().await?;
+    let ar_acc = get_account_by_code(&txn, CODE_AR_PPPOE).await?;
+    let rev_acc = get_account_by_code(&txn, CODE_REV_PPPOE).await?;
+    let inv_count = customer_invoices::Entity::find()
+        .filter(customer_invoices::Column::PeriodKey.eq(&period_key))
+        .count(&txn)
+        .await?
+        + 1;
+
+    let inv = insert_invoice_and_journal_in_txn(
+        &txn,
+        router_id,
+        &secret,
+        &pkg_label,
+        &period_key,
+        &due_date,
+        &entry_date,
+        &entry_date,
+        inv_count,
+        amount,
+        ar_acc.id,
+        rev_acc.id,
+        created_by,
+        notes,
+    )
+    .await?;
+    txn.commit().await?;
+    Ok(inv)
 }
 
 pub async fn refresh_overdue_invoices(db: &DatabaseConnection, router_id: i32) -> Result<usize> {
@@ -1686,12 +1828,12 @@ mod tests {
     #[test]
     fn resolves_package_price_and_customer_override_correctly() {
         let mut prices = HashMap::new();
-        prices.insert("5Mb".to_string(), 100_000);
-        prices.insert("10Mb".to_string(), 150_000);
+        prices.insert("5mb".to_string(), 100_000);
+        prices.insert("10mb".to_string(), 150_000);
 
-        // Uses package price when customer has no custom price
+        // Uses package price when customer has no custom price (case-insensitive & trimmed)
         assert_eq!(
-            resolve_customer_monthly_tariff(None, "5Mb", None, false, &prices, None),
+            resolve_customer_monthly_tariff(None, "5Mb ", None, false, &prices, None),
             (Some(100_000), Some(100_000), None)
         );
         // Uses original package price when customer is isolated
