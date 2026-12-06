@@ -13,6 +13,9 @@ pub struct Model {
     #[serde(skip_serializing)]
     pub password_hash: String,
     pub role: String,
+    pub full_name: String,
+    pub phone: String,
+    pub active: bool,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
 }

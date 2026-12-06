@@ -1,4 +1,6 @@
 pub mod accounting_periods;
+pub mod app_menus;
+pub mod app_roles;
 pub mod app_settings;
 pub mod customer_invoices;
 pub mod customer_payments;
@@ -15,6 +17,7 @@ pub mod ppp_isolir_settings;
 pub mod ppp_profiles;
 pub mod ppp_secrets;
 pub mod quick_prints;
+pub mod role_menu_permissions;
 pub mod routers;
 pub mod sales_records;
 pub mod transaction_types;

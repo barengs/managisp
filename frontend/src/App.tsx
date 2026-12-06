@@ -15,6 +15,7 @@ import { FinancePage } from './pages/FinancePage';
 import { FinanceMasterPage } from './pages/FinanceMasterPage';
 import { PublicStatusPage } from './pages/PublicStatusPage';
 import { QuickPrintPage } from './pages/QuickPrintPage';
+import { RbacPage } from './pages/RbacPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SessionsPage } from './pages/SessionsPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -48,6 +49,7 @@ export function App() {
           <Route path="finance/master" element={<FinanceMasterPage />} />
           <Route path="olts" element={<OltPage />} />
           <Route path="vlans" element={<VlanPage />} />
+          <Route path="rbac" element={<RbacPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="r/:routerId/dashboard" element={<DashboardPage />} />
           <Route path="r/:routerId/users" element={<HotspotUsersPage />} />

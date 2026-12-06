@@ -4,6 +4,7 @@ pub mod hotspot;
 pub mod network_system;
 pub mod olt;
 pub mod quick_print;
+pub mod rbac;
 pub mod reports;
 pub mod routers;
 pub mod settings;

@@ -5,7 +5,11 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryF
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
-use crate::{models::users, seed};
+use crate::{
+    models::users,
+    seed,
+    services::rbac_service::get_effective_menu_permissions,
+};
 
 #[derive(Deserialize)]
 pub struct LoginReq {
@@ -51,6 +55,13 @@ async fn login(State(ctx): State<AppContext>, Json(body): Json<LoginReq>) -> Res
     if !hash::verify_password(&body.password, &user.password_hash) {
         return invalid_login();
     }
+    if !user.active {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({ "error": "Akun pengguna sedang dinonaktifkan. Hubungi Administrator." })),
+        )
+            .into_response());
+    }
 
     let jwt_cfg = ctx
         .config
@@ -70,11 +81,19 @@ async fn login(State(ctx): State<AppContext>, Json(body): Json<LoginReq>) -> Res
     })
 }
 
-async fn me(auth: auth_ext::JWTWithUser<users::Model>) -> Result<Response> {
+async fn me(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let permissions = get_effective_menu_permissions(&ctx.db, &auth.user.role).await?;
     format::json(serde_json::json!({
         "pid": auth.user.pid,
         "username": auth.user.username,
+        "full_name": auth.user.full_name,
+        "phone": auth.user.phone,
         "role": auth.user.role,
+        "active": auth.user.active,
+        "permissions": permissions,
     }))
 }
 

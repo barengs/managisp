@@ -1,0 +1,655 @@
+use axum::http::StatusCode;
+use chrono::Utc;
+use loco_rs::{controller::extractor::auth as auth_ext, hash, prelude::*};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
+    QueryOrder, Set, TransactionTrait,
+};
+use serde::Deserialize;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+use crate::{
+    models::{app_menus, app_roles, role_menu_permissions, users},
+    services::rbac_service::{ensure_default_rbac, user_has_rbac_management},
+};
+
+fn bad_request(msg: impl Into<String>) -> Result<Response> {
+    Ok((
+        StatusCode::BAD_REQUEST,
+        axum::Json(serde_json::json!({ "error": msg.into() })),
+    )
+        .into_response())
+}
+
+fn forbidden(msg: impl Into<String>) -> Result<Response> {
+    Ok((
+        StatusCode::FORBIDDEN,
+        axum::Json(serde_json::json!({ "error": msg.into() })),
+    )
+        .into_response())
+}
+
+async fn check_rbac_admin(db: &DatabaseConnection, user: &users::Model) -> Result<Option<Response>> {
+    if user_has_rbac_management(db, user).await? {
+        Ok(None)
+    } else {
+        Ok(Some(forbidden(
+            "Anda tidak memiliki izin akses untuk manajemen User, Menu, atau Role Matrix.",
+        )?))
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CreateUserPayload {
+    pub username: String,
+    pub password: String,
+    pub role: String,
+    pub full_name: Option<String>,
+    pub phone: Option<String>,
+    pub active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateUserPayload {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub role: Option<String>,
+    pub full_name: Option<String>,
+    pub phone: Option<String>,
+    pub active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct MenuPayload {
+    pub code: Option<String>,
+    pub name: String,
+    pub group_name: String,
+    pub path_pattern: String,
+    pub icon_name: Option<String>,
+    pub sort_order: Option<i32>,
+    pub is_active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct RolePayload {
+    pub slug: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct MatrixCellPayload {
+    pub role_id: i32,
+    pub menu_id: i32,
+    pub can_view: bool,
+    pub can_create: bool,
+    pub can_edit: bool,
+    pub can_delete: bool,
+}
+
+#[derive(Deserialize)]
+pub struct SaveMatrixPayload {
+    pub items: Vec<MatrixCellPayload>,
+}
+
+// ---- USER MANAGEMENT ----
+async fn list_users(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    ensure_default_rbac(&ctx.db).await?;
+    let rows = users::Entity::find()
+        .order_by_asc(users::Column::Id)
+        .all(&ctx.db)
+        .await?;
+    format::json(rows)
+}
+
+async fn create_user(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<CreateUserPayload>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    ensure_default_rbac(&ctx.db).await?;
+
+    let username = body.username.trim().to_string();
+    if username.len() < 3 {
+        return bad_request("Username minimal 3 karakter");
+    }
+    if body.password.len() < 4 {
+        return bad_request("Password minimal 4 karakter");
+    }
+    if users::Entity::find()
+        .filter(users::Column::Username.eq(&username))
+        .one(&ctx.db)
+        .await?
+        .is_some()
+    {
+        return bad_request("Username sudah digunakan");
+    }
+
+    let role_slug = body.role.trim().to_lowercase();
+    if app_roles::Entity::find()
+        .filter(app_roles::Column::Slug.eq(&role_slug))
+        .one(&ctx.db)
+        .await?
+        .is_none()
+    {
+        return bad_request("Role yang dipilih tidak ditemukan");
+    }
+
+    let now = Utc::now().fixed_offset();
+    let pw_hash = hash::hash_password(&body.password)?;
+    let created = users::ActiveModel {
+        pid: Set(Uuid::new_v4().to_string()),
+        username: Set(username),
+        password_hash: Set(pw_hash),
+        role: Set(role_slug),
+        full_name: Set(body.full_name.unwrap_or_default().trim().to_string()),
+        phone: Set(body.phone.unwrap_or_default().trim().to_string()),
+        active: Set(body.active.unwrap_or(true)),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&ctx.db)
+    .await?;
+
+    format::json(created)
+}
+
+async fn update_user(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<UpdateUserPayload>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let existing = users::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    if existing.id == auth.user.id && body.active == Some(false) {
+        return bad_request("Anda tidak dapat menonaktifkan akun yang sedang login");
+    }
+
+    let existing_id = existing.id;
+    let mut am: users::ActiveModel = existing.into_active_model();
+
+    if let Some(uname) = body.username {
+        let trimmed = uname.trim().to_string();
+        if trimmed.len() < 3 {
+            return bad_request("Username minimal 3 karakter");
+        }
+        let dup = users::Entity::find()
+            .filter(users::Column::Username.eq(&trimmed))
+            .one(&ctx.db)
+            .await?;
+        if let Some(d) = dup {
+            if d.id != existing_id {
+                return bad_request("Username sudah dipakai pengguna lain");
+            }
+        }
+        am.username = Set(trimmed);
+    }
+    if let Some(r) = body.role {
+        let slug = r.trim().to_lowercase();
+        if app_roles::Entity::find()
+            .filter(app_roles::Column::Slug.eq(&slug))
+            .one(&ctx.db)
+            .await?
+            .is_none()
+        {
+            return bad_request("Role tidak ditemukan");
+        }
+        if existing_id == auth.user.id && slug != "admin" {
+            return bad_request("Anda tidak dapat menurunkan role akun Anda sendiri");
+        }
+        am.role = Set(slug);
+    }
+    if let Some(pw) = body.password.as_deref() {
+        if !pw.is_empty() {
+            if pw.len() < 4 {
+                return bad_request("Password baru minimal 4 karakter");
+            }
+            am.password_hash = Set(hash::hash_password(pw)?);
+        }
+    }
+    if let Some(fnm) = body.full_name {
+        am.full_name = Set(fnm.trim().to_string());
+    }
+    if let Some(ph) = body.phone {
+        am.phone = Set(ph.trim().to_string());
+    }
+    if let Some(act) = body.active {
+        am.active = Set(act);
+    }
+    am.updated_at = Set(Utc::now().fixed_offset());
+
+    let updated = am.update(&ctx.db).await?;
+    format::json(updated)
+}
+
+async fn delete_user(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    if id == auth.user.id {
+        return bad_request("Tidak dapat menghapus akun yang sedang login");
+    }
+    let target = users::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if target.role == "admin" {
+        let admin_count = users::Entity::find()
+            .filter(users::Column::Role.eq("admin"))
+            .count(&ctx.db)
+            .await?;
+        if admin_count <= 1 {
+            return bad_request("Minimal harus tersisa 1 akun Administrator");
+        }
+    }
+    users::Entity::delete_by_id(id).exec(&ctx.db).await?;
+    format::json(serde_json::json!({ "deleted": true }))
+}
+
+// ---- MENU MANAGEMENT ----
+async fn list_menus(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    ensure_default_rbac(&ctx.db).await?;
+    let rows = app_menus::Entity::find()
+        .order_by_asc(app_menus::Column::SortOrder)
+        .order_by_asc(app_menus::Column::Id)
+        .all(&ctx.db)
+        .await?;
+    format::json(rows)
+}
+
+async fn create_menu(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<MenuPayload>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let code = body
+        .code
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase()
+        .replace([' ', '-'], "_");
+    let name = body.name.trim().to_string();
+    let path = body.path_pattern.trim().to_string();
+    if code.is_empty() || name.is_empty() || path.is_empty() {
+        return bad_request("Kode menu, nama menu, dan path wajib diisi");
+    }
+    if app_menus::Entity::find()
+        .filter(app_menus::Column::Code.eq(&code))
+        .one(&ctx.db)
+        .await?
+        .is_some()
+    {
+        return bad_request("Kode menu sudah terdaftar");
+    }
+    let now = Utc::now().fixed_offset();
+    let created = app_menus::ActiveModel {
+        code: Set(code),
+        name: Set(name),
+        group_name: Set(body.group_name.trim().to_string()),
+        path_pattern: Set(path),
+        icon_name: Set(body.icon_name.unwrap_or_else(|| "Layers".into())),
+        sort_order: Set(body.sort_order.unwrap_or(50)),
+        is_active: Set(body.is_active.unwrap_or(true)),
+        is_system: Set(false),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&ctx.db)
+    .await?;
+
+    // Grant admin full access to the newly added menu
+    if let Some(admin_role) = app_roles::Entity::find()
+        .filter(app_roles::Column::Slug.eq("admin"))
+        .one(&ctx.db)
+        .await?
+    {
+        let _ = role_menu_permissions::ActiveModel {
+            role_id: Set(admin_role.id),
+            menu_id: Set(created.id),
+            can_view: Set(true),
+            can_create: Set(true),
+            can_edit: Set(true),
+            can_delete: Set(true),
+            ..Default::default()
+        }
+        .insert(&ctx.db)
+        .await;
+    }
+
+    format::json(created)
+}
+
+async fn update_menu(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<MenuPayload>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let existing = app_menus::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    let is_sys = existing.is_system;
+    let is_rbac_menu = existing.code == "rbac";
+    let mut am: app_menus::ActiveModel = existing.into_active_model();
+    am.name = Set(body.name.trim().to_string());
+    am.group_name = Set(body.group_name.trim().to_string());
+    if !is_sys {
+        am.path_pattern = Set(body.path_pattern.trim().to_string());
+    }
+    if let Some(ic) = body.icon_name {
+        am.icon_name = Set(ic);
+    }
+    if let Some(so) = body.sort_order {
+        am.sort_order = Set(so);
+    }
+    if let Some(act) = body.is_active {
+        if is_rbac_menu && !act {
+            return bad_request("Menu User, Menu & Role Matrix tidak boleh dinonaktifkan");
+        }
+        am.is_active = Set(act);
+    }
+    am.updated_at = Set(Utc::now().fixed_offset());
+
+    let updated = am.update(&ctx.db).await?;
+    format::json(updated)
+}
+
+async fn delete_menu(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let existing = app_menus::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if existing.is_system {
+        return bad_request("Menu bawaan sistem tidak dapat dihapus (nonaktifkan saja bila tidak ingin ditampilkan)");
+    }
+    role_menu_permissions::Entity::delete_many()
+        .filter(role_menu_permissions::Column::MenuId.eq(id))
+        .exec(&ctx.db)
+        .await?;
+    app_menus::Entity::delete_by_id(id).exec(&ctx.db).await?;
+    format::json(serde_json::json!({ "deleted": true }))
+}
+
+// ---- ROLE MANAGEMENT ----
+async fn list_roles(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    ensure_default_rbac(&ctx.db).await?;
+    let roles = app_roles::Entity::find()
+        .order_by_asc(app_roles::Column::Id)
+        .all(&ctx.db)
+        .await?;
+    let all_users = users::Entity::find().all(&ctx.db).await?;
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for u in all_users {
+        *counts.entry(u.role).or_default() += 1;
+    }
+
+    let out: Vec<serde_json::Value> = roles
+        .into_iter()
+        .map(|r| {
+            let user_count = counts.get(&r.slug).copied().unwrap_or(0);
+            serde_json::json!({
+                "id": r.id,
+                "slug": r.slug,
+                "name": r.name,
+                "description": r.description,
+                "is_system": r.is_system,
+                "user_count": user_count,
+                "created_at": r.created_at,
+                "updated_at": r.updated_at,
+            })
+        })
+        .collect();
+    format::json(out)
+}
+
+async fn create_role(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<RolePayload>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let slug = body
+        .slug
+        .unwrap_or_else(|| body.name.clone())
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string();
+    let name = body.name.trim().to_string();
+    if slug.is_empty() || name.is_empty() {
+        return bad_request("Slug dan nama role wajib diisi");
+    }
+    if app_roles::Entity::find()
+        .filter(app_roles::Column::Slug.eq(&slug))
+        .one(&ctx.db)
+        .await?
+        .is_some()
+    {
+        return bad_request("Slug role sudah terdaftar");
+    }
+
+    let now = Utc::now().fixed_offset();
+    let created = app_roles::ActiveModel {
+        slug: Set(slug),
+        name: Set(name),
+        description: Set(body.description.unwrap_or_default()),
+        is_system: Set(false),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&ctx.db)
+    .await?;
+
+    format::json(created)
+}
+
+async fn update_role(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<RolePayload>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let existing = app_roles::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    let mut am: app_roles::ActiveModel = existing.into_active_model();
+    am.name = Set(body.name.trim().to_string());
+    if let Some(desc) = body.description {
+        am.description = Set(desc);
+    }
+    am.updated_at = Set(Utc::now().fixed_offset());
+    let updated = am.update(&ctx.db).await?;
+    format::json(updated)
+}
+
+async fn delete_role(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let existing = app_roles::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if existing.is_system {
+        return bad_request("Role sistem bawaan (admin) tidak dapat dihapus");
+    }
+    let used = users::Entity::find()
+        .filter(users::Column::Role.eq(&existing.slug))
+        .count(&ctx.db)
+        .await?;
+    if used > 0 {
+        return bad_request("Masih ada user dengan role ini; ubah role user terlebih dahulu");
+    }
+    role_menu_permissions::Entity::delete_many()
+        .filter(role_menu_permissions::Column::RoleId.eq(id))
+        .exec(&ctx.db)
+        .await?;
+    app_roles::Entity::delete_by_id(id).exec(&ctx.db).await?;
+    format::json(serde_json::json!({ "deleted": true }))
+}
+
+// ---- ROLE MATRIX ----
+async fn get_role_matrix(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    ensure_default_rbac(&ctx.db).await?;
+    let roles = app_roles::Entity::find()
+        .order_by_asc(app_roles::Column::Id)
+        .all(&ctx.db)
+        .await?;
+    let menus = app_menus::Entity::find()
+        .order_by_asc(app_menus::Column::SortOrder)
+        .order_by_asc(app_menus::Column::Id)
+        .all(&ctx.db)
+        .await?;
+    let permissions = role_menu_permissions::Entity::find().all(&ctx.db).await?;
+
+    format::json(serde_json::json!({
+        "roles": roles,
+        "menus": menus,
+        "permissions": permissions,
+    }))
+}
+
+async fn save_role_matrix(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<SaveMatrixPayload>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let admin_role_id = app_roles::Entity::find()
+        .filter(app_roles::Column::Slug.eq("admin"))
+        .one(&ctx.db)
+        .await?
+        .map(|r| r.id);
+    let protected_menu_ids: Vec<i32> = app_menus::Entity::find()
+        .filter(app_menus::Column::Code.is_in(["rbac", "settings"]))
+        .all(&ctx.db)
+        .await?
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+
+    let txn = ctx.db.begin().await?;
+    let existing = role_menu_permissions::Entity::find().all(&txn).await?;
+    let mut by_key: HashMap<(i32, i32), role_menu_permissions::Model> = existing
+        .into_iter()
+        .map(|p| ((p.role_id, p.menu_id), p))
+        .collect();
+
+    for item in body.items {
+        let is_locked_admin_cell = admin_role_id == Some(item.role_id)
+            && protected_menu_ids.contains(&item.menu_id);
+        let cv = if is_locked_admin_cell { true } else { item.can_view };
+        let cc = if is_locked_admin_cell { true } else { item.can_create };
+        let ce = if is_locked_admin_cell { true } else { item.can_edit };
+        let cd = if is_locked_admin_cell { true } else { item.can_delete };
+
+        if let Some(ex) = by_key.remove(&(item.role_id, item.menu_id)) {
+            let mut am: role_menu_permissions::ActiveModel = ex.into_active_model();
+            am.can_view = Set(cv);
+            am.can_create = Set(cc);
+            am.can_edit = Set(ce);
+            am.can_delete = Set(cd);
+            am.update(&txn).await?;
+        } else {
+            role_menu_permissions::ActiveModel {
+                role_id: Set(item.role_id),
+                menu_id: Set(item.menu_id),
+                can_view: Set(cv),
+                can_create: Set(cc),
+                can_edit: Set(ce),
+                can_delete: Set(cd),
+                ..Default::default()
+            }
+            .insert(&txn)
+            .await?;
+        }
+    }
+
+    txn.commit().await?;
+    format::json(serde_json::json!({ "saved": true }))
+}
+
+pub fn routes() -> Routes {
+    Routes::new()
+        .prefix("api/rbac")
+        .add("/users", get(list_users).post(create_user))
+        .add("/users/{id}", put(update_user).delete(delete_user))
+        .add("/menus", get(list_menus).post(create_menu))
+        .add("/menus/{id}", put(update_menu).delete(delete_menu))
+        .add("/roles", get(list_roles).post(create_role))
+        .add("/roles/{id}", put(update_role).delete(delete_role))
+        .add("/matrix", get(get_role_matrix).put(save_role_matrix))
+}

@@ -96,6 +96,9 @@ pub async fn ensure_initial_data(db: &DatabaseConnection) -> Result<()> {
             username: Set(default_user),
             password_hash: Set(password_hash),
             role: Set("admin".to_string()),
+            full_name: Set("Administrator".to_string()),
+            phone: Set(String::new()),
+            active: Set(true),
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()
@@ -149,6 +152,7 @@ pub async fn ensure_initial_data(db: &DatabaseConnection) -> Result<()> {
     }
 
     crate::services::finance_service::ensure_default_transaction_types(db).await?;
+    crate::services::rbac_service::ensure_default_rbac(db).await?;
 
     Ok(())
 }

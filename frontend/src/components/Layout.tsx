@@ -20,13 +20,36 @@ import {
   ShieldAlert,
   Tags,
   Ticket,
+  UserCog,
   Users,
   Wallet,
   Wifi,
 } from 'lucide-react';
-import { api, clearToken } from '../lib/api';
+import { clearToken, EffectiveMenuPermission } from '../lib/api';
 import { useAppDispatch, useAppSelector } from '../store';
+import { fetchMyAuth } from '../store/authSlice';
 import { fetchRouters } from '../store/routersSlice';
+
+const ICON_MAP: Record<string, React.ReactNode> = {
+  Layers: <Layers className="w-4 h-4" />,
+  Cable: <Cable className="w-4 h-4" />,
+  Network: <Network className="w-4 h-4" />,
+  Wallet: <Wallet className="w-4 h-4" />,
+  UserCog: <UserCog className="w-4 h-4" />,
+  Settings: <Settings className="w-4 h-4" />,
+  Tags: <Tags className="w-4 h-4" />,
+  BookOpen: <BookOpen className="w-4 h-4" />,
+  GitCompareArrows: <GitCompareArrows className="w-4 h-4" />,
+  Activity: <Activity className="w-4 h-4" />,
+  Users: <Users className="w-4 h-4" />,
+  PieChart: <PieChart className="w-4 h-4" />,
+  Printer: <Printer className="w-4 h-4" />,
+  Ticket: <Ticket className="w-4 h-4" />,
+  Wifi: <Wifi className="w-4 h-4" />,
+  Shield: <Shield className="w-4 h-4" />,
+  ShieldAlert: <ShieldAlert className="w-4 h-4" />,
+  BarChart3: <BarChart3 className="w-4 h-4" />,
+};
 
 export const Layout: React.FC = () => {
   const { routerId } = useParams();
@@ -34,10 +57,12 @@ export const Layout: React.FC = () => {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
   const routers = useAppSelector((s) => s.routers.items);
+  const authProfile = useAppSelector((s) => s.auth.profile);
   const [idleLeft, setIdleLeft] = useState<number | null>(null);
 
   useEffect(() => {
     dispatch(fetchRouters());
+    dispatch(fetchMyAuth());
   }, [dispatch, location.pathname]);
 
   const currentRouter = routers.find((r) => String(r.id) === routerId);
@@ -121,42 +146,88 @@ export const Layout: React.FC = () => {
         </div>
 
         <nav className="flex-1 py-3 space-y-0.5 overflow-y-auto">
-          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-1 pb-1.5">
-            Manajemen
-          </div>
-          {navLink('/sessions', 'Router Sessions', <Layers className="w-4 h-4" />)}
-          {navLink('/olts', 'OLT Multi-Vendor', <Cable className="w-4 h-4" />)}
-          {navLink('/vlans', 'Monitoring VLAN', <Network className="w-4 h-4" />)}
-          {navLink('/finance', 'Transaksi Keuangan', <Wallet className="w-4 h-4" />)}
-          {navLink('/settings', 'Admin & Templates', <Settings className="w-4 h-4" />)}
+          {(() => {
+            const visibleMenus: EffectiveMenuPermission[] = (authProfile?.permissions || []).filter(
+              (m) => m.can_view,
+            );
+            const renderMenuItem = (m: EffectiveMenuPermission) => {
+              const targetPath = m.path_pattern.replace(':routerId', routerId || '');
+              return (
+                <React.Fragment key={m.code}>
+                  {navLink(targetPath, m.name, ICON_MAP[m.icon_name] || <Layers className="w-4 h-4" />)}
+                </React.Fragment>
+              );
+            };
 
-          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
-            Master Data Keuangan
-          </div>
-          {navLink('/finance/master?tab=types', 'Jenis Transaksi', <Tags className="w-4 h-4" />)}
-          {navLink('/finance/master?tab=coa', 'Master COA (Akun)', <BookOpen className="w-4 h-4" />)}
-          {navLink('/finance/master?tab=mapping', 'Mapping Transaksi & COA', <GitCompareArrows className="w-4 h-4" />)}
+            if (!authProfile) {
+              return (
+                <>
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-1 pb-1.5">
+                    Manajemen
+                  </div>
+                  {navLink('/sessions', 'Router Sessions', <Layers className="w-4 h-4" />)}
+                  {navLink('/olts', 'OLT Multi-Vendor', <Cable className="w-4 h-4" />)}
+                  {navLink('/vlans', 'Monitoring VLAN', <Network className="w-4 h-4" />)}
+                  {navLink('/finance', 'Transaksi Keuangan', <Wallet className="w-4 h-4" />)}
+                  {navLink('/rbac', 'User, Menu & Role Matrix', <UserCog className="w-4 h-4" />)}
+                  {navLink('/settings', 'Admin & Templates', <Settings className="w-4 h-4" />)}
+                </>
+              );
+            }
 
-          {routerId && (
-            <>
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
-                Router: {currentRouter?.session_name || `#${routerId}`}
-              </div>
-              {navLink(`/r/${routerId}/dashboard`, 'Dashboard', <Activity className="w-4 h-4" />)}
-              {navLink(`/r/${routerId}/users`, 'Hotspot Users', <Users className="w-4 h-4" />)}
-              {navLink(`/r/${routerId}/profiles`, 'User Profiles', <PieChart className="w-4 h-4" />)}
-              {navLink(`/r/${routerId}/quick-print`, 'Quick Print', <Printer className="w-4 h-4" />)}
-              {navLink(`/r/${routerId}/vouchers`, 'Voucher Batches', <Ticket className="w-4 h-4" />)}
-              {navLink(`/r/${routerId}/active`, 'Active / Hosts / IP', <Wifi className="w-4 h-4" />)}
-              {navLink(`/r/${routerId}/ppp`, 'PPP (Secret & Active)', <Shield className="w-4 h-4" />)}
-              {navLink(`/r/${routerId}/olts`, 'OLT & Monitoring ONU', <Cable className="w-4 h-4" />)}
-              {navLink(`/r/${routerId}/vlans`, 'Monitoring VLAN', <Network className="w-4 h-4" />)}
-              {navLink(`/r/${routerId}/auto-isolir`, 'Auto Isolir PPPoE', <ShieldAlert className="w-4 h-4" />)}
-              {navLink(`/r/${routerId}/finance`, 'Keuangan & Tunggakan', <Wallet className="w-4 h-4" />)}
-              {navLink(`/r/${routerId}/network`, 'DHCP, Traffic & Sys', <Network className="w-4 h-4" />)}
-              {navLink(`/r/${routerId}/reports`, 'Sales Report', <BarChart3 className="w-4 h-4" />)}
-            </>
-          )}
+            const mgmtMenus = visibleMenus.filter((m) => m.group_name === 'Manajemen');
+            const masterMenus = visibleMenus.filter((m) => m.group_name === 'Master Data Keuangan');
+            const routerMenus = visibleMenus.filter((m) => m.group_name === 'Router');
+            const customGroups = Array.from(
+              new Set(
+                visibleMenus
+                  .filter(
+                    (m) =>
+                      m.group_name !== 'Manajemen' &&
+                      m.group_name !== 'Master Data Keuangan' &&
+                      m.group_name !== 'Router',
+                  )
+                  .map((m) => m.group_name),
+              ),
+            );
+
+            return (
+              <>
+                {mgmtMenus.length > 0 && (
+                  <>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-1 pb-1.5">
+                      Manajemen
+                    </div>
+                    {mgmtMenus.map(renderMenuItem)}
+                  </>
+                )}
+                {masterMenus.length > 0 && (
+                  <>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
+                      Master Data Keuangan
+                    </div>
+                    {masterMenus.map(renderMenuItem)}
+                  </>
+                )}
+                {customGroups.map((grp) => (
+                  <React.Fragment key={grp}>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
+                      {grp}
+                    </div>
+                    {visibleMenus.filter((m) => m.group_name === grp).map(renderMenuItem)}
+                  </React.Fragment>
+                ))}
+                {routerId && routerMenus.length > 0 && (
+                  <>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
+                      Router: {currentRouter?.session_name || `#${routerId}`}
+                    </div>
+                    {routerMenus.map(renderMenuItem)}
+                  </>
+                )}
+              </>
+            );
+          })()}
         </nav>
 
         <div className="p-3 border-t border-slate-800 text-xs text-slate-500 flex items-center justify-between">
@@ -192,6 +263,14 @@ export const Layout: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-4 text-sm">
+            {authProfile && (
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-slate-300 font-medium">{authProfile.full_name || authProfile.username}</span>
+                <span className="px-2 py-0.5 rounded-xs bg-sky-950 border border-sky-800 text-sky-300 uppercase font-semibold text-[10px]">
+                  {authProfile.role}
+                </span>
+              </div>
+            )}
             {idleLeft !== null && (
               <span className="flex items-center gap-1.5 text-slate-400" title="Auto Logout Idle Timer">
                 <Clock className="w-4 h-4" />
@@ -209,7 +288,31 @@ export const Layout: React.FC = () => {
         </header>
 
         <main className="flex-1 p-6 overflow-y-auto">
-          <Outlet />
+          {(() => {
+            if (authProfile && authProfile.role !== 'admin') {
+              const allPerms = authProfile.permissions || [];
+              const normalizedPath = routerId
+                ? location.pathname.replace(`/r/${routerId}`, '/r/:routerId')
+                : location.pathname;
+              const fullNormalized = `${normalizedPath}${location.search}`;
+              const matchedExact = allPerms.filter((m) => m.path_pattern === fullNormalized);
+              const matched =
+                matchedExact.length > 0
+                  ? matchedExact
+                  : allPerms.filter((m) => m.path_pattern.split('?')[0] === normalizedPath);
+              if (matched.length > 0 && !matched.some((m) => m.can_view)) {
+                return (
+                  <div className="max-w-lg mx-auto mt-16 p-6 rounded-xs bg-rose-950/50 border border-rose-800 text-rose-200 space-y-2 text-center">
+                    <h2 className="text-lg font-bold">Akses Ditolak (403)</h2>
+                    <p className="text-xs text-rose-300">
+                      Role <strong>{authProfile.role}</strong> tidak memiliki izin untuk membuka halaman ini berdasarkan konfigurasi Role Matrix.
+                    </p>
+                  </div>
+                );
+              }
+            }
+            return <Outlet />;
+          })()}
         </main>
       </div>
     </div>

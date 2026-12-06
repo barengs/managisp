@@ -667,3 +667,76 @@ export interface LiveVlanSnapshot {
   all_interfaces: LiveMikrotikInterface[];
   neighbors: LiveMikrotikNeighbor[];
 }
+
+export interface EffectiveMenuPermission {
+  menu_id: number;
+  code: string;
+  name: string;
+  group_name: string;
+  path_pattern: string;
+  icon_name: string;
+  sort_order: number;
+  can_view: boolean;
+  can_create: boolean;
+  can_edit: boolean;
+  can_delete: boolean;
+}
+
+export interface AuthProfile {
+  pid: string;
+  username: string;
+  full_name: string;
+  phone: string;
+  role: string;
+  active: boolean;
+  permissions: EffectiveMenuPermission[];
+}
+
+export interface UserAccountItem {
+  id: number;
+  pid: string;
+  username: string;
+  role: string;
+  full_name: string;
+  phone: string;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AppRoleItem {
+  id: number;
+  slug: string;
+  name: string;
+  description: string;
+  is_system: boolean;
+  user_count?: number;
+}
+
+export interface AppMenuItem {
+  id: number;
+  code: string;
+  name: string;
+  group_name: string;
+  path_pattern: string;
+  icon_name: string;
+  sort_order: number;
+  is_active: boolean;
+  is_system: boolean;
+}
+
+export interface RoleMenuPermissionCell {
+  id?: number;
+  role_id: number;
+  menu_id: number;
+  can_view: boolean;
+  can_create: boolean;
+  can_edit: boolean;
+  can_delete: boolean;
+}
+
+export interface RoleMatrixResponse {
+  roles: AppRoleItem[];
+  menus: AppMenuItem[];
+  permissions: RoleMenuPermissionCell[];
+}

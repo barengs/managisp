@@ -2,11 +2,13 @@ import { configureStore } from '@reduxjs/toolkit';
 import { TypedUseSelectorHook, useDispatch, useSelector } from 'react-redux';
 import routersReducer from './routersSlice';
 import financeReducer from './financeSlice';
+import authReducer from './authSlice';
 
 export const store = configureStore({
   reducer: {
     routers: routersReducer,
     finance: financeReducer,
+    auth: authReducer,
   },
 });
 
