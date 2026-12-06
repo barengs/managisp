@@ -58,7 +58,7 @@ export const DashboardPage: React.FC = () => {
           <h1 className="text-2xl font-bold flex items-center gap-2">
             Dashboard {router?.hotspot_name || ''}
             <span
-              className={`text-xs px-2 py-0.5 rounded-full border ${
+              className={`text-xs px-2 py-0.5 rounded-xs border ${
                 connected
                   ? 'bg-emerald-950/70 border-emerald-700 text-emerald-300'
                   : 'bg-amber-950/70 border-amber-700 text-amber-300'
@@ -73,8 +73,8 @@ export const DashboardPage: React.FC = () => {
 
       {/* Row 1: Router System Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center gap-3">
-          <div className="p-3 rounded-lg bg-sky-500/10 text-sky-400">
+        <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex items-center gap-3">
+          <div className="p-3 rounded-xs bg-sky-500/10 text-sky-400">
             <Calendar className="w-5 h-5" />
           </div>
           <div className="text-sm">
@@ -86,8 +86,8 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center gap-3">
-          <div className="p-3 rounded-lg bg-indigo-500/10 text-indigo-400">
+        <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex items-center gap-3">
+          <div className="p-3 rounded-xs bg-indigo-500/10 text-indigo-400">
             <Server className="w-5 h-5" />
           </div>
           <div className="text-sm">
@@ -99,8 +99,8 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center gap-3">
-          <div className="p-3 rounded-lg bg-emerald-500/10 text-emerald-400">
+        <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex items-center gap-3">
+          <div className="p-3 rounded-xs bg-emerald-500/10 text-emerald-400">
             <Cpu className="w-5 h-5" />
           </div>
           <div className="text-sm">
@@ -119,7 +119,7 @@ export const DashboardPage: React.FC = () => {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <Link
               to={`/r/${rid}/active`}
-              className="bg-sky-600/20 border border-sky-500/30 hover:border-sky-400 rounded-xl p-4 transition"
+              className="bg-sky-600/20 border border-sky-500/30 hover:border-sky-400 rounded-xs p-4 transition"
             >
               <div className="text-2xl font-bold">{stats.active_count}</div>
               <div className="text-xs text-sky-300 flex items-center gap-1 mt-1">
@@ -128,7 +128,7 @@ export const DashboardPage: React.FC = () => {
             </Link>
             <Link
               to={`/r/${rid}/users`}
-              className="bg-emerald-600/20 border border-emerald-500/30 hover:border-emerald-400 rounded-xl p-4 transition"
+              className="bg-emerald-600/20 border border-emerald-500/30 hover:border-emerald-400 rounded-xs p-4 transition"
             >
               <div className="text-2xl font-bold">{stats.total_users}</div>
               <div className="text-xs text-emerald-300 flex items-center gap-1 mt-1">
@@ -137,7 +137,7 @@ export const DashboardPage: React.FC = () => {
             </Link>
             <Link
               to={`/r/${rid}/users?action=add`}
-              className="bg-amber-600/20 border border-amber-500/30 hover:border-amber-400 rounded-xl p-4 transition"
+              className="bg-amber-600/20 border border-amber-500/30 hover:border-amber-400 rounded-xs p-4 transition"
             >
               <div className="text-2xl font-bold">+</div>
               <div className="text-xs text-amber-300 flex items-center gap-1 mt-1">
@@ -146,7 +146,7 @@ export const DashboardPage: React.FC = () => {
             </Link>
             <Link
               to={`/r/${rid}/users?action=generate`}
-              className="bg-rose-600/20 border border-rose-500/30 hover:border-rose-400 rounded-xl p-4 transition"
+              className="bg-rose-600/20 border border-rose-500/30 hover:border-rose-400 rounded-xs p-4 transition"
             >
               <div className="text-2xl font-bold">500x</div>
               <div className="text-xs text-rose-300 flex items-center gap-1 mt-1">
@@ -156,7 +156,7 @@ export const DashboardPage: React.FC = () => {
           </div>
 
           {/* Live Traffic Chart via WebSocket */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs p-5">
             <div className="flex items-center justify-between mb-4">
               <h2 className="font-semibold flex items-center gap-2">
                 <Activity className="w-4 h-4 text-sky-400" />
@@ -166,7 +166,7 @@ export const DashboardPage: React.FC = () => {
                 <select
                   value={iface}
                   onChange={(e) => switchInterface(e.target.value)}
-                  className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs"
+                  className="bg-slate-950 border border-slate-700 rounded-xs px-2.5 py-1 text-xs"
                 >
                   {interfaces.map((name) => (
                     <option key={name} value={name}>
@@ -202,8 +202,8 @@ export const DashboardPage: React.FC = () => {
         {/* Right Column: Live Income + Hotspot Logs */}
         <div className="space-y-6">
           {router?.live_report !== false && (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center gap-3">
-              <div className="p-3 rounded-lg bg-emerald-500/10 text-emerald-400">
+            <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex items-center gap-3">
+              <div className="p-3 rounded-xs bg-emerald-500/10 text-emerald-400">
                 <DollarSign className="w-5 h-5" />
               </div>
               <div className="text-sm">
@@ -218,7 +218,7 @@ export const DashboardPage: React.FC = () => {
             </div>
           )}
 
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs p-4">
             <div className="flex items-center justify-between mb-3">
               <h3 className="font-semibold text-sm">Hotspot Log (20 Terbaru)</h3>
               <Link to={`/r/${rid}/active`} className="text-xs text-sky-400 hover:underline">
@@ -227,7 +227,7 @@ export const DashboardPage: React.FC = () => {
             </div>
             <div className="max-h-72 overflow-y-auto space-y-2 text-xs">
               {logs.map((l, idx) => (
-                <div key={idx} className="p-2 rounded bg-slate-950 border border-slate-800/80">
+                <div key={idx} className="p-2 rounded-xs bg-slate-950 border border-slate-800/80">
                   <div className="flex justify-between text-slate-400">
                     <span className="font-medium text-sky-300">{l.user_ip}</span>
                     <span>{l.time}</span>

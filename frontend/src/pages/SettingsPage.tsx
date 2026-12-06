@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { RotateCcw, Save, ShieldCheck } from 'lucide-react';
+import { KeyRound, RotateCcw, Save, ShieldCheck } from 'lucide-react';
 import { api, VoucherTemplate } from '../lib/api';
 import { VoucherCard } from '../components/VoucherRenderer';
+import { Modal } from '../components/Modal';
 
 export const SettingsPage: React.FC = () => {
   const [adminForm, setAdminForm] = useState({ current_password: '', new_username: 'mikhmon', new_password: '' });
@@ -10,6 +11,7 @@ export const SettingsPage: React.FC = () => {
   const [htmlBody, setHtmlBody] = useState('');
   const [cssBody, setCssBody] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
+  const [showAdminModal, setShowAdminModal] = useState(false);
 
   const load = async () => {
     const [me, tpls] = await Promise.all([
@@ -41,56 +43,92 @@ export const SettingsPage: React.FC = () => {
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-bold">Admin & Safe Template Editor</h1>
-      {msg && <div className="p-3 rounded-lg bg-slate-900 border border-sky-800 text-sky-200 text-sm">{msg}</div>}
+      {msg && <div className="p-3 rounded-xs bg-slate-900 border border-sky-800 text-sky-200 text-sm">{msg}</div>}
 
       {/* Admin Credentials */}
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          try {
-            await api('/api/auth/credentials', { method: 'POST', body: JSON.stringify(adminForm) });
-            setMsg('Kredensial admin diperbarui (Argon2id).');
-            setAdminForm((f) => ({ ...f, current_password: '', new_password: '' }));
-          } catch (err: unknown) {
-            setMsg(err instanceof Error ? err.message : 'Gagal update admin');
-          }
-        }}
-        className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4 text-sm"
-      >
-        <h2 className="font-semibold flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-emerald-400" /> Akun Administrator (Argon2id)
-        </h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <input
-            required
-            placeholder="Username Baru"
-            value={adminForm.new_username}
-            onChange={(e) => setAdminForm({ ...adminForm, new_username: e.target.value })}
-            className="px-3 py-2 rounded bg-slate-950 border border-slate-700"
-          />
-          <input
-            required
-            type="password"
-            placeholder="Password Saat Ini"
-            value={adminForm.current_password}
-            onChange={(e) => setAdminForm({ ...adminForm, current_password: e.target.value })}
-            className="px-3 py-2 rounded bg-slate-950 border border-slate-700"
-          />
-          <input
-            type="password"
-            placeholder="Password Baru (opsional)"
-            value={adminForm.new_password}
-            onChange={(e) => setAdminForm({ ...adminForm, new_password: e.target.value })}
-            className="px-3 py-2 rounded bg-slate-950 border border-slate-700"
-          />
+      <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 flex flex-wrap items-center justify-between gap-3 text-sm">
+        <div>
+          <h2 className="font-semibold flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" /> Akun Administrator (Argon2id)
+          </h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Username aktif: <strong className="text-slate-200">{adminForm.new_username}</strong>
+          </p>
         </div>
-        <button type="submit" className="px-4 py-2 rounded bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
-          Simpan Kredensial
+        <button
+          type="button"
+          onClick={() => setShowAdminModal(true)}
+          className="flex items-center gap-1.5 px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer"
+        >
+          <KeyRound className="w-4 h-4" /> Ubah Kredensial Admin
         </button>
-      </form>
+      </div>
+
+      <Modal
+        open={showAdminModal}
+        onClose={() => setShowAdminModal(false)}
+        title="Ubah Kredensial Administrator"
+        subtitle="Password disimpan dengan hash Argon2id yang aman."
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              await api('/api/auth/credentials', { method: 'POST', body: JSON.stringify(adminForm) });
+              setMsg('Kredensial admin diperbarui (Argon2id).');
+              setAdminForm((f) => ({ ...f, current_password: '', new_password: '' }));
+              setShowAdminModal(false);
+            } catch (err: unknown) {
+              setMsg(err instanceof Error ? err.message : 'Gagal update admin');
+            }
+          }}
+          className="space-y-3 text-sm"
+        >
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Username Baru *</label>
+            <input
+              required
+              placeholder="Username Baru"
+              value={adminForm.new_username}
+              onChange={(e) => setAdminForm({ ...adminForm, new_username: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Password Saat Ini *</label>
+            <input
+              required
+              type="password"
+              placeholder="Password Saat Ini"
+              value={adminForm.current_password}
+              onChange={(e) => setAdminForm({ ...adminForm, current_password: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Password Baru (opsional)</label>
+            <input
+              type="password"
+              placeholder="Password Baru (opsional)"
+              value={adminForm.new_password}
+              onChange={(e) => setAdminForm({ ...adminForm, new_password: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button type="button" onClick={() => setShowAdminModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
+              Batal
+            </button>
+            <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
+              Simpan Kredensial
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Safe Declarative Voucher Template Editor */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+      <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-semibold">Voucher Template Editor (Deklaratif & Bebas RCE)</h2>
@@ -103,7 +141,7 @@ export const SettingsPage: React.FC = () => {
             <select
               value={selectedSlug}
               onChange={(e) => handleSelectTpl(e.target.value)}
-              className="px-3 py-1.5 rounded bg-slate-950 border border-slate-700"
+              className="px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
             >
               {templates.map((t) => <option key={t.slug} value={t.slug}>{t.name}</option>)}
             </select>
@@ -116,7 +154,7 @@ export const SettingsPage: React.FC = () => {
                 setTemplates((prev) => prev.map((t) => (t.slug === updated.slug ? updated : t)));
                 setMsg(`Template "${updated.name}" tersimpan.`);
               }}
-              className="flex items-center gap-1 px-3 py-1.5 rounded bg-sky-600 font-semibold cursor-pointer"
+              className="flex items-center gap-1 px-3 py-1.5 rounded-xs bg-sky-600 font-semibold cursor-pointer"
             >
               <Save className="w-4 h-4" /> Simpan
             </button>
@@ -128,7 +166,7 @@ export const SettingsPage: React.FC = () => {
                 setTemplates((prev) => prev.map((t) => (t.slug === reset.slug ? reset : t)));
                 setMsg(`Template "${reset.name}" dikembalikan ke default.`);
               }}
-              className="flex items-center gap-1 px-3 py-1.5 rounded bg-slate-800 cursor-pointer"
+              className="flex items-center gap-1 px-3 py-1.5 rounded-xs bg-slate-800 cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" /> Reset Default
             </button>
@@ -143,7 +181,7 @@ export const SettingsPage: React.FC = () => {
                 rows={12}
                 value={htmlBody}
                 onChange={(e) => setHtmlBody(e.target.value)}
-                className="w-full p-3 rounded bg-slate-950 border border-slate-700 font-mono text-xs"
+                className="w-full p-3 rounded-xs bg-slate-950 border border-slate-700 font-mono text-xs"
               />
             </div>
             <div>
@@ -152,12 +190,12 @@ export const SettingsPage: React.FC = () => {
                 rows={7}
                 value={cssBody}
                 onChange={(e) => setCssBody(e.target.value)}
-                className="w-full p-3 rounded bg-slate-950 border border-slate-700 font-mono text-xs"
+                className="w-full p-3 rounded-xs bg-slate-950 border border-slate-700 font-mono text-xs"
               />
             </div>
           </div>
 
-          <div className="bg-white rounded-xl p-6 flex flex-col items-center justify-center">
+          <div className="bg-white rounded-xs p-6 flex flex-col items-center justify-center">
             <div className="text-xs text-slate-500 mb-3">Live Preview (Sample Voucher)</div>
             <VoucherCard
               htmlBody={htmlBody}

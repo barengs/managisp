@@ -144,7 +144,7 @@ export const MapPicker: React.FC<MapPickerProps> = ({ lat, lang, onChange }) => 
             type="button"
             onClick={handleUseMyLocation}
             title="Gunakan lokasi GPS saat ini"
-            className="flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
+            className="flex items-center gap-1 px-2 py-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
           >
             <Crosshair className="w-3.5 h-3.5" /> GPS
           </button>
@@ -153,7 +153,7 @@ export const MapPicker: React.FC<MapPickerProps> = ({ lat, lang, onChange }) => 
               type="button"
               onClick={() => onChange('', '')}
               title="Kosongkan koordinat"
-              className="flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              className="flex items-center gap-1 px-2 py-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" /> Reset
             </button>
@@ -162,7 +162,7 @@ export const MapPicker: React.FC<MapPickerProps> = ({ lat, lang, onChange }) => 
       </div>
       <div
         ref={containerRef}
-        className="w-full h-64 lg:flex-1 lg:min-h-[290px] rounded-lg overflow-hidden border border-slate-700 bg-slate-950 z-0"
+        className="w-full h-64 lg:flex-1 lg:min-h-[290px] rounded-xs overflow-hidden border border-slate-700 bg-slate-950 z-0"
       />
       <div className="text-[11px] text-slate-400 flex items-center justify-between">
         <span>

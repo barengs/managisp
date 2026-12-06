@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { Edit3, Plus, Printer, Trash2 } from 'lucide-react';
 import { api, formatCurrency, HotspotProfile, QuickPrintPreset, RouterItem, VoucherTemplate } from '../lib/api';
 import { VoucherCard, VoucherRenderData } from '../components/VoucherRenderer';
+import { Modal } from '../components/Modal';
 
 const emptyPreset = {
   package_name: '',
@@ -114,49 +115,55 @@ export const QuickPrintPage: React.FC = () => {
             setForm(emptyPreset);
             setShowForm(true);
           }}
-          className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-semibold cursor-pointer"
+          className="flex items-center gap-1.5 px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-sm font-semibold cursor-pointer"
         >
           <Plus className="w-4 h-4" /> Tambah Paket Quick Print
         </button>
       </div>
 
-      {showForm && (
-        <form onSubmit={handleSave} className="bg-slate-900 border border-slate-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-3 gap-4 text-sm no-print">
+      <Modal
+        open={showForm}
+        onClose={() => setShowForm(false)}
+        title={editingId ? 'Edit Paket Quick Print' : 'Tambah Paket Quick Print'}
+        subtitle="Preset cetak 1-klik untuk kasir/penjaga voucher."
+        maxWidthClass="max-w-3xl"
+      >
+        <form onSubmit={handleSave} className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
           <div>
             <label className="text-slate-400 block mb-1">Nama Paket</label>
-            <input required value={form.package_name} onChange={(e) => setForm({ ...form, package_name: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700" />
+            <input required value={form.package_name} onChange={(e) => setForm({ ...form, package_name: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Server</label>
-            <select value={form.server_name} onChange={(e) => setForm({ ...form, server_name: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700">
+            <select value={form.server_name} onChange={(e) => setForm({ ...form, server_name: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700">
               <option value="all">all</option>
               {servers.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Profile</label>
-            <select value={form.profile_name} onChange={(e) => setForm({ ...form, profile_name: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700">
+            <select value={form.profile_name} onChange={(e) => setForm({ ...form, profile_name: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700">
               {profiles.map((p) => <option key={p.id} value={p.name}>{p.name}</option>)}
             </select>
           </div>
           <div>
             <label className="text-slate-400 block mb-1">User Mode</label>
-            <select value={form.user_mode} onChange={(e) => setForm({ ...form, user_mode: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700">
+            <select value={form.user_mode} onChange={(e) => setForm({ ...form, user_mode: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700">
               <option value="vc">Voucher Code</option>
               <option value="up">User & Password</option>
             </select>
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Panjang (3–8)</label>
-            <input type="number" min={3} max={8} value={form.user_length} onChange={(e) => setForm({ ...form, user_length: Number(e.target.value) })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700" />
+            <input type="number" min={3} max={8} value={form.user_length} onChange={(e) => setForm({ ...form, user_length: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Prefix</label>
-            <input maxLength={6} value={form.prefix} onChange={(e) => setForm({ ...form, prefix: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700" />
+            <input maxLength={6} value={form.prefix} onChange={(e) => setForm({ ...form, prefix: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Charset</label>
-            <select value={form.char_set} onChange={(e) => setForm({ ...form, char_set: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700">
+            <select value={form.char_set} onChange={(e) => setForm({ ...form, char_set: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700">
               <option value="mix">mix (5ab2c)</option>
               <option value="mix1">mix1 (5AB2C)</option>
               <option value="mix2">mix2 (5aB2c)</option>
@@ -167,22 +174,22 @@ export const QuickPrintPage: React.FC = () => {
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Time Limit</label>
-            <input value={form.time_limit} onChange={(e) => setForm({ ...form, time_limit: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700" />
+            <input value={form.time_limit} onChange={(e) => setForm({ ...form, time_limit: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Comment</label>
-            <input value={form.comment} onChange={(e) => setForm({ ...form, comment: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700" />
+            <input value={form.comment} onChange={(e) => setForm({ ...form, comment: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
           </div>
-          <div className="md:col-span-3 flex justify-end gap-2">
-            <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 rounded bg-slate-800 cursor-pointer">Batal</button>
-            <button type="submit" className="px-4 py-2 rounded bg-sky-600 font-semibold cursor-pointer">Simpan Paket</button>
+          <div className="md:col-span-3 flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer">Batal</button>
+            <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">Simpan Paket</button>
           </div>
         </form>
-      )}
+      </Modal>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 no-print">
         {presets.map((p) => (
-          <div key={p.id} className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
+          <div key={p.id} className="bg-slate-900 border border-slate-800 rounded-xs p-5 flex flex-col justify-between gap-4">
             <div onClick={() => handleQuickExecute(p)} className="cursor-pointer group">
               <div className="flex items-center justify-between">
                 <h3 className="font-bold text-lg group-hover:text-sky-400 transition">{p.package_name}</h3>
@@ -234,13 +241,13 @@ export const QuickPrintPage: React.FC = () => {
       </div>
 
       {printedVoucher && thermalTpl && (
-        <div className="bg-white text-black p-6 rounded-xl border border-slate-300 inline-block">
+        <div className="bg-white text-black p-6 rounded-xs border border-slate-300 inline-block">
           <VoucherCard htmlBody={thermalTpl.html_body} cssBody={thermalTpl.css_body} data={printedVoucher} />
           <div className="mt-4 flex gap-2 no-print">
-            <button onClick={() => window.print()} className="px-4 py-1.5 rounded bg-sky-600 text-white text-sm cursor-pointer">
+            <button onClick={() => window.print()} className="px-4 py-1.5 rounded-xs bg-sky-600 text-white text-sm cursor-pointer">
               Print Sekarang
             </button>
-            <button onClick={() => setPrintedVoucher(null)} className="px-4 py-1.5 rounded bg-slate-200 text-slate-800 text-sm cursor-pointer">
+            <button onClick={() => setPrintedVoucher(null)} className="px-4 py-1.5 rounded-xs bg-slate-200 text-slate-800 text-sm cursor-pointer">
               Tutup
             </button>
           </div>

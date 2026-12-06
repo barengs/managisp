@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { Edit3, Lock, Plus, RefreshCw, ShieldAlert, Trash2, Unlock, UserX, X } from 'lucide-react';
 import { api, PppProfile, PppSecret, RouterItem, SyncReport } from '../lib/api';
 import { MapPicker } from '../components/MapPicker';
+import { Modal } from '../components/Modal';
 
 type PppTab = 'secrets' | 'profiles' | 'active';
 type ActivePppRow = Record<string, string>;
@@ -106,7 +107,7 @@ export const PppPage: React.FC = () => {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800 text-sm">
+          <div className="flex gap-1 bg-slate-900 p-1 rounded-xs border border-slate-800 text-sm">
             {(['secrets', 'profiles', 'active'] as PppTab[]).map((t) => (
               <button
                 key={t}
@@ -115,7 +116,7 @@ export const PppPage: React.FC = () => {
                   closeModal();
                   setEditingProfileId(null);
                 }}
-                className={`px-3 py-1.5 rounded-md capitalize cursor-pointer ${
+                className={`px-3 py-1.5 rounded-xs capitalize cursor-pointer ${
                   tab === t ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
                 }`}
               >
@@ -125,14 +126,14 @@ export const PppPage: React.FC = () => {
           </div>
           <Link
             to={`/r/${rid}/auto-isolir`}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-sm font-medium"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-amber-300 text-sm font-medium"
           >
             <ShieldAlert className="w-4 h-4" /> Auto Isolir
           </Link>
           <button
             onClick={handleSync}
             disabled={syncing}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sm font-medium cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sm font-medium cursor-pointer"
           >
             <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} /> Sync
           </button>
@@ -149,7 +150,7 @@ export const PppPage: React.FC = () => {
                 setProfForm({ name: '', local_address: '', remote_address: '', rate_limit: '' });
                 setShowAdd((v) => !v);
               }}
-              className="flex items-center gap-1 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-semibold cursor-pointer"
+              className="flex items-center gap-1 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-sm font-semibold cursor-pointer"
             >
               <Plus className="w-4 h-4" /> Tambah
             </button>
@@ -158,7 +159,7 @@ export const PppPage: React.FC = () => {
       </div>
 
       {statusMsg && (
-        <div className="p-3 rounded-lg bg-slate-900 border border-sky-800 text-sky-200 text-sm">
+        <div className="p-3 rounded-xs bg-slate-900 border border-sky-800 text-sky-200 text-sm">
           {statusMsg}
         </div>
       )}
@@ -212,7 +213,7 @@ export const PppPage: React.FC = () => {
                 setStatusMsg(err instanceof Error ? err.message : 'Gagal menyimpan secret PPP');
               }
             }}
-            className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-4xl shadow-2xl overflow-hidden text-sm"
+            className="bg-slate-900 border border-slate-700 rounded-xs w-full max-w-4xl shadow-2xl overflow-hidden text-sm"
           >
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
               <div>
@@ -226,7 +227,7 @@ export const PppPage: React.FC = () => {
               <button
                 type="button"
                 onClick={closeModal}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                className="p-1.5 rounded-xs text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -241,7 +242,7 @@ export const PppPage: React.FC = () => {
                     placeholder="Name (username PPP)"
                     value={secretForm.name}
                     onChange={(e) => setSecretForm({ ...secretForm, name: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
                 <div>
@@ -251,7 +252,7 @@ export const PppPage: React.FC = () => {
                     placeholder="Password"
                     value={secretForm.password}
                     onChange={(e) => setSecretForm({ ...secretForm, password: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
                 <div>
@@ -259,7 +260,7 @@ export const PppPage: React.FC = () => {
                   <select
                     value={secretForm.service}
                     onChange={(e) => setSecretForm({ ...secretForm, service: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   >
                     <option value="pppoe">pppoe</option>
                     <option value="any">any</option>
@@ -274,7 +275,7 @@ export const PppPage: React.FC = () => {
                     placeholder="Profile"
                     value={secretForm.profile}
                     onChange={(e) => setSecretForm({ ...secretForm, profile: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                   <datalist id="ppp-profiles-list">
                     <option value="default" />
@@ -289,7 +290,7 @@ export const PppPage: React.FC = () => {
                     placeholder="Opsional"
                     value={secretForm.remote_address}
                     onChange={(e) => setSecretForm({ ...secretForm, remote_address: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
                 <div>
@@ -298,7 +299,7 @@ export const PppPage: React.FC = () => {
                     placeholder="Opsional"
                     value={secretForm.comment}
                     onChange={(e) => setSecretForm({ ...secretForm, comment: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
 
@@ -312,7 +313,7 @@ export const PppPage: React.FC = () => {
                     placeholder="Nama lengkap pelanggan"
                     value={secretForm.nama_pengguna}
                     onChange={(e) => setSecretForm({ ...secretForm, nama_pengguna: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
                 <div>
@@ -321,7 +322,7 @@ export const PppPage: React.FC = () => {
                     placeholder="08xxxxxxxxxx"
                     value={secretForm.no_hp}
                     onChange={(e) => setSecretForm({ ...secretForm, no_hp: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
                 <div className="sm:col-span-2">
@@ -330,7 +331,7 @@ export const PppPage: React.FC = () => {
                     placeholder="Alamat pemasangan"
                     value={secretForm.alamat}
                     onChange={(e) => setSecretForm({ ...secretForm, alamat: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
                 <div>
@@ -341,7 +342,7 @@ export const PppPage: React.FC = () => {
                     placeholder="Pilih di peta / ketik"
                     value={secretForm.lat}
                     onChange={(e) => setSecretForm({ ...secretForm, lat: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-xs"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono text-xs"
                   />
                 </div>
                 <div>
@@ -352,12 +353,12 @@ export const PppPage: React.FC = () => {
                     placeholder="Pilih di peta / ketik"
                     value={secretForm.lang}
                     onChange={(e) => setSecretForm({ ...secretForm, lang: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-xs"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono text-xs"
                   />
                 </div>
               </div>
 
-              <div className="lg:col-span-5 bg-slate-950/60 border border-slate-800 rounded-xl p-3 flex flex-col">
+              <div className="lg:col-span-5 bg-slate-950/60 border border-slate-800 rounded-xs p-3 flex flex-col">
                 <MapPicker
                   lat={secretForm.lat}
                   lang={secretForm.lang}
@@ -370,11 +371,11 @@ export const PppPage: React.FC = () => {
               <button
                 type="button"
                 onClick={closeModal}
-                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                className="px-4 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
               >
                 Batal
               </button>
-              <button type="submit" className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
+              <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
                 {editingSecretId ? 'Update Secret' : 'Simpan Secret'}
               </button>
             </div>
@@ -382,7 +383,16 @@ export const PppPage: React.FC = () => {
         </div>
       )}
 
-      {showAdd && tab === 'profiles' && (
+      <Modal
+        open={showAdd && tab === 'profiles'}
+        onClose={() => {
+          setShowAdd(false);
+          setEditingProfileId(null);
+        }}
+        title={editingProfileId ? 'Edit Profile PPP' : 'Tambah Profile PPP Baru'}
+        subtitle="Konfigurasi local/remote IP address dan rate limit profile PPP."
+        maxWidthClass="max-w-xl"
+      >
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -401,52 +411,64 @@ export const PppPage: React.FC = () => {
             setEditingProfileId(null);
             await load();
           }}
-          className="bg-slate-900 border border-slate-800 rounded-xl p-4 grid grid-cols-2 md:grid-cols-4 gap-3 text-sm"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm"
         >
-          <input
-            required
-            placeholder="Nama Profile"
-            value={profForm.name}
-            onChange={(e) => setProfForm({ ...profForm, name: e.target.value })}
-            className="px-3 py-2 rounded bg-slate-950 border border-slate-700"
-          />
-          <input
-            placeholder="Local Address"
-            value={profForm.local_address}
-            onChange={(e) => setProfForm({ ...profForm, local_address: e.target.value })}
-            className="px-3 py-2 rounded bg-slate-950 border border-slate-700"
-          />
-          <input
-            placeholder="Remote Address / Pool"
-            value={profForm.remote_address}
-            onChange={(e) => setProfForm({ ...profForm, remote_address: e.target.value })}
-            className="px-3 py-2 rounded bg-slate-950 border border-slate-700"
-          />
-          <input
-            placeholder="Rate Limit (mis. 5M/10M)"
-            value={profForm.rate_limit}
-            onChange={(e) => setProfForm({ ...profForm, rate_limit: e.target.value })}
-            className="px-3 py-2 rounded bg-slate-950 border border-slate-700"
-          />
-          <div className="col-span-full flex justify-end gap-2">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Nama Profile *</label>
+            <input
+              required
+              placeholder="Nama Profile"
+              value={profForm.name}
+              onChange={(e) => setProfForm({ ...profForm, name: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Local Address</label>
+            <input
+              placeholder="Local Address"
+              value={profForm.local_address}
+              onChange={(e) => setProfForm({ ...profForm, local_address: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Remote Address / Pool</label>
+            <input
+              placeholder="Remote Address / Pool"
+              value={profForm.remote_address}
+              onChange={(e) => setProfForm({ ...profForm, remote_address: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Rate Limit</label>
+            <input
+              placeholder="mis. 5M/10M"
+              value={profForm.rate_limit}
+              onChange={(e) => setProfForm({ ...profForm, rate_limit: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          <div className="col-span-full flex justify-end gap-2 pt-2 border-t border-slate-800">
             <button
               type="button"
               onClick={() => {
                 setShowAdd(false);
                 setEditingProfileId(null);
               }}
-              className="px-4 py-2 rounded bg-slate-800 cursor-pointer"
+              className="px-4 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
             >
               Batal
             </button>
-            <button type="submit" className="px-4 py-2 rounded bg-sky-600 font-semibold cursor-pointer">
+            <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
               {editingProfileId ? 'Update Profile' : 'Simpan Profile'}
             </button>
           </div>
         </form>
-      )}
+      </Modal>
 
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+      <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
         {tab === 'secrets' && (
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
@@ -524,12 +546,12 @@ export const PppPage: React.FC = () => {
                     <div className="flex items-center gap-1.5">
                       <span>{r.name}</span>
                       {r.is_isolated && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/70">
+                        <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/70">
                           TERISOLIR
                         </span>
                       )}
                       {r.sync_status === 'pending_push' && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-950 text-amber-300 border border-amber-800/60">
+                        <span className="px-1.5 py-0.5 rounded-xs text-[10px] bg-amber-950 text-amber-300 border border-amber-800/60">
                           pending
                         </span>
                       )}
@@ -611,7 +633,7 @@ export const PppPage: React.FC = () => {
                     <div className="flex items-center gap-1.5">
                       <span>{r.name}</span>
                       {r.sync_status === 'pending_push' && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-950 text-amber-300 border border-amber-800/60">
+                        <span className="px-1.5 py-0.5 rounded-xs text-[10px] bg-amber-950 text-amber-300 border border-amber-800/60">
                           pending
                         </span>
                       )}

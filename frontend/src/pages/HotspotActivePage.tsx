@@ -31,12 +31,12 @@ export const HotspotActivePage: React.FC = () => {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold">Hotspot Monitoring</h1>
-        <div className="flex gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800 text-sm">
+        <div className="flex gap-1 bg-slate-900 p-1 rounded-xs border border-slate-800 text-sm">
           {(['active', 'hosts', 'bindings', 'cookies', 'logs'] as Tab[]).map((t) => (
             <button
               key={t}
               onClick={() => setTab(t)}
-              className={`px-3 py-1.5 rounded-md capitalize cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xs capitalize cursor-pointer ${
                 tab === t ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -46,7 +46,7 @@ export const HotspotActivePage: React.FC = () => {
         </div>
       </div>
 
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+      <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
         {tab === 'active' && (
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">

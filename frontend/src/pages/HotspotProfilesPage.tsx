@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Edit3, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { api, formatCurrency, HotspotProfile, RouterItem, SyncReport, SyncStatusInfo } from '../lib/api';
+import { Modal } from '../components/Modal';
 
 const emptyProfile = {
   name: '',
@@ -118,7 +119,7 @@ export const HotspotProfilesPage: React.FC = () => {
           <button
             onClick={handleSync}
             disabled={syncing}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sm font-medium cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sm font-medium cursor-pointer"
           >
             <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} /> Sync dari MikroTik
           </button>
@@ -128,7 +129,7 @@ export const HotspotProfilesPage: React.FC = () => {
               setForm(emptyProfile);
               setShowForm(true);
             }}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-semibold cursor-pointer"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-sm font-semibold cursor-pointer"
           >
             <Plus className="w-4 h-4" /> Tambah Profile
           </button>
@@ -136,16 +137,22 @@ export const HotspotProfilesPage: React.FC = () => {
       </div>
 
       {statusMsg && (
-        <div className="p-3 rounded-lg bg-slate-900 border border-sky-800 text-sky-200 text-sm">
+        <div className="p-3 rounded-xs bg-slate-900 border border-sky-800 text-sky-200 text-sm">
           {statusMsg}
         </div>
       )}
 
-      {showForm && (
-        <form onSubmit={handleSave} className="bg-slate-900 border border-slate-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+      <Modal
+        open={showForm}
+        onClose={() => setShowForm(false)}
+        title={editingId ? 'Edit Hotspot Profile' : 'Tambah Hotspot Profile'}
+        subtitle="Pengaturan limit bandwidth, masa aktif, harga voucher, dan script monitor MikroTik."
+        maxWidthClass="max-w-3xl"
+      >
+        <form onSubmit={handleSave} className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
           <div>
             <label className="text-slate-400 block mb-1">Nama Profile</label>
-            <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value.replace(/\s+/g, '-') })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700" />
+            <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value.replace(/\s+/g, '-') })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Address Pool</label>
@@ -154,7 +161,7 @@ export const HotspotProfilesPage: React.FC = () => {
               value={form.address_pool}
               onChange={(e) => setForm({ ...form, address_pool: e.target.value })}
               placeholder="none"
-              className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700"
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
             />
             <datalist id="hotspot-pools-list">
               <option value="none" />
@@ -163,15 +170,15 @@ export const HotspotProfilesPage: React.FC = () => {
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Shared Users</label>
-            <input required value={form.shared_users} onChange={(e) => setForm({ ...form, shared_users: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700" />
+            <input required value={form.shared_users} onChange={(e) => setForm({ ...form, shared_users: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Rate Limit [up/down]</label>
-            <input value={form.rate_limit} onChange={(e) => setForm({ ...form, rate_limit: e.target.value })} placeholder="512k/2M" className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700" />
+            <input value={form.rate_limit} onChange={(e) => setForm({ ...form, rate_limit: e.target.value })} placeholder="512k/2M" className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Expired Mode</label>
-            <select value={form.expmode} onChange={(e) => setForm({ ...form, expmode: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700">
+            <select value={form.expmode} onChange={(e) => setForm({ ...form, expmode: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700">
               <option value="0">None</option>
               <option value="rem">Remove</option>
               <option value="ntf">Notice</option>
@@ -182,20 +189,20 @@ export const HotspotProfilesPage: React.FC = () => {
           {form.expmode !== '0' && (
             <div>
               <label className="text-slate-400 block mb-1">Validity (mis. 1d, 6h, 30d)</label>
-              <input required value={form.validity} onChange={(e) => setForm({ ...form, validity: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700" />
+              <input required value={form.validity} onChange={(e) => setForm({ ...form, validity: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
             </div>
           )}
           <div>
             <label className="text-slate-400 block mb-1">Harga Modal ({router?.currency})</label>
-            <input type="number" value={form.price} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700" />
+            <input type="number" value={form.price} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Harga Jual Voucher ({router?.currency})</label>
-            <input type="number" value={form.selling_price} onChange={(e) => setForm({ ...form, selling_price: Number(e.target.value) })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700" />
+            <input type="number" value={form.selling_price} onChange={(e) => setForm({ ...form, selling_price: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
           </div>
           <div>
             <label className="text-slate-400 block mb-1">Lock User (MAC)</label>
-            <select value={form.lock_user} onChange={(e) => setForm({ ...form, lock_user: e.target.value })} className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700">
+            <select value={form.lock_user} onChange={(e) => setForm({ ...form, lock_user: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700">
               <option value="Disable">Disable</option>
               <option value="Enable">Enable</option>
             </select>
@@ -207,21 +214,21 @@ export const HotspotProfilesPage: React.FC = () => {
               value={form.parent_queue}
               onChange={(e) => setForm({ ...form, parent_queue: e.target.value })}
               placeholder="none"
-              className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700"
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
             />
             <datalist id="hotspot-queues-list">
               <option value="none" />
               {queues.map((q) => <option key={q} value={q} />)}
             </datalist>
           </div>
-          <div className="md:col-span-3 flex justify-end gap-2">
-            <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 rounded bg-slate-800 cursor-pointer">Batal</button>
-            <button type="submit" className="px-4 py-2 rounded bg-sky-600 font-semibold cursor-pointer">Simpan Profile</button>
+          <div className="md:col-span-3 flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer">Batal</button>
+            <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">Simpan Profile</button>
           </div>
         </form>
-      )}
+      </Modal>
 
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+      <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
         <table className="w-full text-sm text-left">
           <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
             <tr>
@@ -278,7 +285,7 @@ export const HotspotProfilesPage: React.FC = () => {
                   <span className={`w-2.5 h-2.5 rounded-full ${p.monitor_active ? 'bg-emerald-400' : 'bg-amber-400'}`} />
                   <span>{p.name}</span>
                   {p.sync_status === 'pending_push' && (
-                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-950 text-amber-300 border border-amber-800/60">
+                    <span className="px-1.5 py-0.5 rounded-xs text-[10px] bg-amber-950 text-amber-300 border border-amber-800/60">
                       pending sync
                     </span>
                   )}

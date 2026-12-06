@@ -30,9 +30,9 @@ export const LoginPage: React.FC = () => {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-slate-950 px-4">
-      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-8">
+      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-xs shadow-2xl p-8">
         <div className="flex flex-col items-center mb-8">
-          <div className="w-14 h-14 rounded-2xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400 mb-3">
+          <div className="w-14 h-14 rounded-xs bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400 mb-3">
             <Router className="w-7 h-7" />
           </div>
           <h1 className="text-2xl font-bold text-white">ManagISP</h1>
@@ -49,7 +49,7 @@ export const LoginPage: React.FC = () => {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 required
-                className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-sm text-white focus:outline-none focus:border-sky-500"
+                className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xs text-sm text-white focus:outline-none focus:border-sky-500"
               />
             </div>
           </div>
@@ -63,13 +63,13 @@ export const LoginPage: React.FC = () => {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
-                className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-sm text-white focus:outline-none focus:border-sky-500"
+                className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xs text-sm text-white focus:outline-none focus:border-sky-500"
               />
             </div>
           </div>
 
           {error && (
-            <div className="p-3 rounded-lg bg-rose-950/60 border border-rose-800 text-rose-200 text-sm">
+            <div className="p-3 rounded-xs bg-rose-950/60 border border-rose-800 text-rose-200 text-sm">
               {error}
             </div>
           )}
@@ -77,7 +77,7 @@ export const LoginPage: React.FC = () => {
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-60 font-semibold text-sm text-white transition-colors cursor-pointer"
+            className="w-full py-2.5 rounded-xs bg-sky-600 hover:bg-sky-500 disabled:opacity-60 font-semibold text-sm text-white transition-colors cursor-pointer"
           >
             {loading ? 'Signing in...' : 'Login'}
           </button>

@@ -5,6 +5,7 @@ import {
   Play,
   RefreshCw,
   Search,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
@@ -18,6 +19,7 @@ import {
   PppProfile,
   PppSecret,
 } from '../lib/api';
+import { Modal } from '../components/Modal';
 
 function toDateInputValue(iso: string | null | undefined): string {
   if (!iso) return '';
@@ -49,7 +51,7 @@ function computeMonthlyEffectiveCutoff(dueDay: number, graceDays: number): strin
 function billingStatusBadge(status: PppBillingStatus, isIsolated: boolean) {
   if (isIsolated || status === 'isolated') {
     return (
-      <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/70">
+      <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/70">
         TERISOLIR
       </span>
     );
@@ -57,31 +59,31 @@ function billingStatusBadge(status: PppBillingStatus, isIsolated: boolean) {
   switch (status) {
     case 'active':
       return (
-        <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-950 text-emerald-300 border border-emerald-800/60">
+        <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-medium bg-emerald-950 text-emerald-300 border border-emerald-800/60">
           Aktif
         </span>
       );
     case 'grace_period':
       return (
-        <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-950 text-amber-300 border border-amber-800/60">
+        <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-medium bg-amber-950 text-amber-300 border border-amber-800/60">
           Masa Tenggang
         </span>
       );
     case 'overdue_isolate':
       return (
-        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/60">
+        <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/60">
           Siap Isolir
         </span>
       );
     case 'exempt':
       return (
-        <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-950 text-sky-300 border border-sky-800/60">
+        <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-medium bg-sky-950 text-sky-300 border border-sky-800/60">
           Bebas Isolir
         </span>
       );
     default:
       return (
-        <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-slate-400">
+        <span className="px-1.5 py-0.5 rounded-xs text-[10px] bg-slate-800 text-slate-400">
           Belum Diatur
         </span>
       );
@@ -127,6 +129,7 @@ export const AutoIsolirPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'all' | PppBillingStatus>('all');
   const [running, setRunning] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [showConfigModal, setShowConfigModal] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
@@ -215,6 +218,7 @@ export const AutoIsolirPage: React.FC = () => {
       setCutoffDate(toDateInputValue(saved.cutoff_at));
       setCutoffTime(toTimeInputValue(saved.cutoff_at));
       setStatusMsg('Pengaturan Auto Isolir PPPoE berhasil disimpan dan berlaku untuk seluruh pengguna router ini.');
+      setShowConfigModal(false);
       await load();
     } catch (err: unknown) {
       setErrMsg(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan auto isolir');
@@ -272,47 +276,47 @@ export const AutoIsolirPage: React.FC = () => {
         </div>
         <button
           onClick={() => load().catch((e) => setErrMsg(e instanceof Error ? e.message : 'Gagal memuat ulang'))}
-          className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-sm font-medium cursor-pointer"
+          className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-sm font-medium cursor-pointer"
         >
           <RefreshCw className="w-4 h-4" /> Refresh
         </button>
       </div>
 
       {errMsg && (
-        <div className="p-3 rounded-lg bg-rose-950/70 border border-rose-800 text-rose-200 text-sm">
+        <div className="p-3 rounded-xs bg-rose-950/70 border border-rose-800 text-rose-200 text-sm">
           {errMsg}
         </div>
       )}
 
       {statusMsg && (
-        <div className="p-3 rounded-lg bg-slate-900 border border-sky-800 text-sky-200 text-sm">
+        <div className="p-3 rounded-xs bg-slate-900 border border-sky-800 text-sky-200 text-sm">
           {statusMsg}
         </div>
       )}
 
       {/* Ringkasan Status Pelanggan */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3">
+        <div className="bg-slate-900 border border-slate-800 rounded-xs p-3">
           <div className="text-slate-400">Total PPPoE</div>
           <div className="text-xl font-bold text-white mt-0.5">{stats.total}</div>
         </div>
-        <div className="bg-slate-900 border border-emerald-900/60 rounded-xl p-3">
+        <div className="bg-slate-900 border border-emerald-900/60 rounded-xs p-3">
           <div className="text-emerald-400">Aktif / Lunas</div>
           <div className="text-xl font-bold text-emerald-300 mt-0.5">{stats.active}</div>
         </div>
-        <div className="bg-slate-900 border border-amber-900/60 rounded-xl p-3">
+        <div className="bg-slate-900 border border-amber-900/60 rounded-xs p-3">
           <div className="text-amber-400">Masa Tenggang</div>
           <div className="text-xl font-bold text-amber-300 mt-0.5">{stats.grace}</div>
         </div>
-        <div className="bg-slate-900 border border-orange-900/60 rounded-xl p-3">
+        <div className="bg-slate-900 border border-orange-900/60 rounded-xs p-3">
           <div className="text-orange-400">Siap Isolir</div>
           <div className="text-xl font-bold text-orange-300 mt-0.5">{stats.overdue}</div>
         </div>
-        <div className="bg-slate-900 border border-rose-900/60 rounded-xl p-3">
+        <div className="bg-slate-900 border border-rose-900/60 rounded-xs p-3">
           <div className="text-rose-400">Terisolir</div>
           <div className="text-xl font-bold text-rose-300 mt-0.5">{stats.isolated}</div>
         </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3">
+        <div className="bg-slate-900 border border-slate-800 rounded-xs p-3">
           <div className="text-slate-400">Belum Diatur / VIP</div>
           <div className="text-xl font-bold text-slate-200 mt-0.5">
             {stats.unconfigured} <span className="text-xs font-normal text-sky-400">/ {stats.exempt} VIP</span>
@@ -320,19 +324,136 @@ export const AutoIsolirPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Form Pengaturan Global Auto Isolir */}
-      <form
-        onSubmit={handleSaveSettings}
-        className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4"
-      >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-            <div>
-              <h2 className="text-base font-semibold">Aturan Global Auto Isolir &amp; Periode Pembayaran</h2>
-              <p className="text-xs text-slate-400">
-                Pengaturan ini diterapkan secara serentak oleh scheduler latar belakang tanpa perlu mengatur satu per satu.
-              </p>
+      {/* Ringkasan Konfigurasi Auto Isolir + Tombol Buka Modal */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div>
+            <h2 className="text-base font-semibold">Konfigurasi Auto Isolir &amp; Tanggal Batas Pembatasan</h2>
+            <p className="text-xs text-slate-400">
+              Berlaku terpusat untuk seluruh pelanggan PPPoE pada router ini.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`px-2.5 py-1 rounded-xs text-xs font-semibold border ${
+                settings.enabled
+                  ? 'bg-emerald-950 text-emerald-300 border-emerald-800'
+                  : 'bg-slate-950 text-slate-400 border-slate-700'
+              }`}
+            >
+              {settings.enabled ? 'Auto Isolir Aktif' : 'Auto Isolir Nonaktif'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowConfigModal(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-xs font-semibold cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5" /> Atur Tanggal Batas &amp; Konfigurasi
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xs p-3">
+            <div className="text-slate-400">Tanggal Batas Pembatasan</div>
+            <div className="font-semibold text-amber-300 mt-0.5">
+              {settings.billing_cycle_type === 'fixed_date'
+                ? cutoffDate
+                  ? `${cutoffDate} ${cutoffTime || '00:00'} WIB`
+                  : 'Belum ditentukan'
+                : settings.billing_cycle_type === 'fixed_day'
+                ? computeMonthlyEffectiveCutoff(settings.default_due_day, settings.grace_days)
+                : `Per ${settings.billing_period_days} hari (+${settings.grace_days} hr grace)`}
             </div>
-            <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-sm cursor-pointer">
+          </div>
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xs p-3">
+            <div className="text-slate-400">Tindakan Isolir</div>
+            <div className="font-semibold text-slate-200 mt-0.5">
+              {settings.isolir_action === 'disable_secret'
+                ? 'Nonaktifkan Secret PPP'
+                : `Ganti Profile → ${settings.isolir_profile}`}
+              {settings.auto_kick_active ? ' (+ Kick Aktif)' : ''}
+            </div>
+          </div>
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xs p-3">
+            <div className="text-slate-400">Interval Pengecekan</div>
+            <div className="font-semibold text-slate-200 mt-0.5">
+              Setiap {settings.check_interval_min} menit
+            </div>
+          </div>
+        </div>
+
+        {settings.last_run_at && (
+          <div className="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xs px-3 py-2">
+            Pengecekan terakhir: {new Date(settings.last_run_at).toLocaleString('id-ID')} —{' '}
+            <span className="text-slate-200">{settings.last_run_summary}</span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={running}
+            onClick={async () => {
+              setRunning(true);
+              setErrMsg(null);
+              try {
+                const res = await api<IsolirRunReport>(`/api/routers/${rid}/ppp/isolir/run?dry_run=true`, {
+                  method: 'POST',
+                });
+                setStatusMsg(
+                  res.affected_names.length > 0
+                    ? `${res.message}. Kandidat jatuh tempo: ${res.affected_names.join(', ')}`
+                    : res.message,
+                );
+              } catch (err: unknown) {
+                setErrMsg(err instanceof Error ? err.message : 'Simulasi gagal');
+              } finally {
+                setRunning(false);
+              }
+            }}
+            className="px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-xs font-medium cursor-pointer"
+          >
+            Simulasi Cek (Dry Run)
+          </button>
+          <button
+            type="button"
+            disabled={running}
+            onClick={async () => {
+              if (!confirm('Jalankan pengecekan dan eksekusi auto-isolir sekarang?')) return;
+              setRunning(true);
+              setErrMsg(null);
+              try {
+                const res = await api<IsolirRunReport>(`/api/routers/${rid}/ppp/isolir/run`, {
+                  method: 'POST',
+                });
+                setStatusMsg(res.message);
+                await load();
+              } catch (err: unknown) {
+                setErrMsg(err instanceof Error ? err.message : 'Eksekusi gagal');
+              } finally {
+                setRunning(false);
+              }
+            }}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-amber-600 hover:bg-amber-500 text-xs font-semibold cursor-pointer"
+          >
+            <Play className="w-3.5 h-3.5" /> Jalankan Isolir Sekarang
+          </button>
+        </div>
+      </div>
+
+      {/* Modal Konfigurasi Global Auto Isolir */}
+      <Modal
+        open={showConfigModal}
+        onClose={() => setShowConfigModal(false)}
+        title="Pengaturan Global Auto Isolir & Tanggal Batas"
+        subtitle="Atur tanggal batas pembatasan, masa tenggang, dan tindakan otomatis pada MikroTik."
+        maxWidthClass="max-w-3xl"
+      >
+        <form onSubmit={handleSaveSettings} className="space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <span className="text-xs text-slate-400">Status Scheduler Auto Isolir</span>
+            <label className="flex items-center gap-2 px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700 text-sm cursor-pointer">
               <input
                 type="checkbox"
                 checked={settings.enabled}
@@ -355,7 +476,7 @@ export const AutoIsolirPage: React.FC = () => {
                     billing_cycle_type: e.target.value as 'fixed_date' | 'fixed_day' | 'per_user',
                   })
                 }
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
               >
                 <option value="fixed_date">Tanggal Batas Spesifik (Pilih Tanggal)</option>
                 <option value="fixed_day">Tanggal Tetap Bulanan (Berulang Tiap Bulan)</option>
@@ -374,7 +495,7 @@ export const AutoIsolirPage: React.FC = () => {
                     required
                     value={cutoffDate}
                     onChange={(e) => setCutoffDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
                 <div>
@@ -383,7 +504,7 @@ export const AutoIsolirPage: React.FC = () => {
                     type="time"
                     value={cutoffTime}
                     onChange={(e) => setCutoffTime(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
               </>
@@ -397,7 +518,7 @@ export const AutoIsolirPage: React.FC = () => {
                     max={31}
                     value={settings.default_due_day}
                     onChange={(e) => setSettings({ ...settings, default_due_day: Number(e.target.value) })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
                 <div>
@@ -408,7 +529,7 @@ export const AutoIsolirPage: React.FC = () => {
                     max={60}
                     value={settings.grace_days}
                     onChange={(e) => setSettings({ ...settings, grace_days: Number(e.target.value) })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
               </>
@@ -424,7 +545,7 @@ export const AutoIsolirPage: React.FC = () => {
                     onChange={(e) =>
                       setSettings({ ...settings, billing_period_days: Number(e.target.value) })
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
                 <div>
@@ -435,7 +556,7 @@ export const AutoIsolirPage: React.FC = () => {
                     max={60}
                     value={settings.grace_days}
                     onChange={(e) => setSettings({ ...settings, grace_days: Number(e.target.value) })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
               </>
@@ -451,7 +572,7 @@ export const AutoIsolirPage: React.FC = () => {
                     isolir_action: e.target.value as 'change_profile' | 'disable_secret',
                   })
                 }
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
               >
                 <option value="change_profile">Ubah ke Profile Isolir (Redirect / Limit)</option>
                 <option value="disable_secret">Nonaktifkan Secret PPP (Disable)</option>
@@ -466,7 +587,7 @@ export const AutoIsolirPage: React.FC = () => {
                   value={settings.isolir_profile}
                   onChange={(e) => setSettings({ ...settings, isolir_profile: e.target.value })}
                   placeholder="ISOLIR"
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 />
                 <datalist id="auto-isolir-profiles-list">
                   <option value="ISOLIR" />
@@ -484,7 +605,7 @@ export const AutoIsolirPage: React.FC = () => {
                 onChange={(e) =>
                   setSettings({ ...settings, check_interval_min: Number(e.target.value) })
                 }
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
               >
                 <option value={5}>Setiap 5 menit</option>
                 <option value={15}>Setiap 15 menit</option>
@@ -496,7 +617,7 @@ export const AutoIsolirPage: React.FC = () => {
             </div>
 
             {settings.billing_cycle_type !== 'per_user' && (
-              <div className="md:col-span-3 rounded-lg bg-amber-950/30 border border-amber-800/50 px-3 py-2.5 text-xs text-amber-200 space-y-2">
+              <div className="md:col-span-3 rounded-xs bg-amber-950/30 border border-amber-800/50 px-3 py-2.5 text-xs text-amber-200 space-y-2">
                 <div>
                   {settings.billing_cycle_type === 'fixed_date' ? (
                     cutoffDate ? (
@@ -550,77 +671,27 @@ export const AutoIsolirPage: React.FC = () => {
             </label>
           </div>
 
-          {settings.last_run_at && (
-            <div className="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-lg px-3 py-2">
-              Pengecekan terakhir: {new Date(settings.last_run_at).toLocaleString('id-ID')} —{' '}
-              <span className="text-slate-200">{settings.last_run_summary}</span>
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={running}
-                onClick={async () => {
-                  setRunning(true);
-                  setErrMsg(null);
-                  try {
-                    const res = await api<IsolirRunReport>(`/api/routers/${rid}/ppp/isolir/run?dry_run=true`, {
-                      method: 'POST',
-                    });
-                    setStatusMsg(
-                      res.affected_names.length > 0
-                        ? `${res.message}. Kandidat jatuh tempo: ${res.affected_names.join(', ')}`
-                        : res.message,
-                    );
-                  } catch (err: unknown) {
-                    setErrMsg(err instanceof Error ? err.message : 'Simulasi gagal');
-                  } finally {
-                    setRunning(false);
-                  }
-                }}
-                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium cursor-pointer"
-              >
-                Simulasi Cek (Dry Run)
-              </button>
-              <button
-                type="button"
-                disabled={running}
-                onClick={async () => {
-                  if (!confirm('Jalankan pengecekan dan eksekusi auto-isolir sekarang?')) return;
-                  setRunning(true);
-                  setErrMsg(null);
-                  try {
-                    const res = await api<IsolirRunReport>(`/api/routers/${rid}/ppp/isolir/run`, {
-                      method: 'POST',
-                    });
-                    setStatusMsg(res.message);
-                    await load();
-                  } catch (err: unknown) {
-                    setErrMsg(err instanceof Error ? err.message : 'Eksekusi gagal');
-                  } finally {
-                    setRunning(false);
-                  }
-                }}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-semibold cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5" /> Jalankan Isolir Sekarang
-              </button>
-            </div>
-
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShowConfigModal(false)}
+              className="px-4 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-sm cursor-pointer"
+            >
+              Batal
+            </button>
             <button
               type="submit"
               disabled={saving}
-              className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-sm font-semibold cursor-pointer"
+              className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-sm font-semibold cursor-pointer"
             >
               {saving ? 'Menyimpan...' : 'Simpan Pengaturan'}
             </button>
           </div>
         </form>
+      </Modal>
 
       {/* Terapkan Periode Pembayaran Secara Massal */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-3">
         <div>
           <h2 className="text-base font-semibold">Aktifkan Periode Pembayaran Massal</h2>
           <p className="text-xs text-slate-400">
@@ -631,7 +702,7 @@ export const AutoIsolirPage: React.FC = () => {
           <select
             value={bulkMonths}
             onChange={(e) => setBulkMonths(Number(e.target.value))}
-            className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+            className="px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
           >
             <option value={1}>1 Periode Berjalan</option>
             <option value={2}>2 Periode</option>
@@ -660,7 +731,7 @@ export const AutoIsolirPage: React.FC = () => {
                 setErrMsg(err instanceof Error ? err.message : 'Gagal menerapkan periode massal');
               }
             }}
-            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold cursor-pointer"
+            className="px-4 py-2 rounded-xs bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold cursor-pointer"
           >
             Terapkan ke Pelanggan
           </button>
@@ -668,7 +739,7 @@ export const AutoIsolirPage: React.FC = () => {
       </div>
 
       {/* Monitoring Status & Aksi Pelanggan PPPoE */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+      <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-hidden">
         <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold">Status Periode &amp; Isolir Pelanggan ({filteredSecrets.length})</h2>
@@ -683,13 +754,13 @@ export const AutoIsolirPage: React.FC = () => {
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
                 placeholder="Cari secret / nama..."
-                className="pl-9 pr-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs"
+                className="pl-9 pr-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700 text-xs"
               />
             </div>
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'all' | PppBillingStatus)}
-              className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs"
+              className="px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700 text-xs"
             >
               <option value="all">Semua Status</option>
               <option value="active">Aktif</option>
@@ -800,9 +871,9 @@ export const AutoIsolirPage: React.FC = () => {
       </div>
 
       {/* Riwayat Aktivitas Isolir & Pembayaran */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-3">
         <h2 className="text-base font-semibold">Riwayat Eksekusi Auto Isolir &amp; Pembayaran ({logs.length})</h2>
-        <div className="border border-slate-800 rounded-lg overflow-x-auto">
+        <div className="border border-slate-800 rounded-xs overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
               <tr>
@@ -822,7 +893,7 @@ export const AutoIsolirPage: React.FC = () => {
                   <td className="p-2.5 font-medium">{l.secret_name}</td>
                   <td className="p-2.5">
                     <span
-                      className={`px-1.5 py-0.5 rounded font-medium ${
+                      className={`px-1.5 py-0.5 rounded-xs font-medium ${
                         l.action === 'isolir'
                           ? 'bg-rose-950 text-rose-300'
                           : l.action === 'unisolir'

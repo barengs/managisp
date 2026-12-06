@@ -71,39 +71,39 @@ export const ReportsPage: React.FC = () => {
           <p className="text-xs text-slate-400">Data penjualan disinkronkan secara idempoten dari MikroTik ke database SQLite/PostgreSQL.</p>
         </div>
         <div className="flex flex-wrap gap-2 text-sm">
-          <button onClick={handleSync} className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
+          <button onClick={handleSync} className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
             <RefreshCw className="w-4 h-4" /> Sync dari Router
           </button>
-          <button onClick={handleExportCsv} className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 cursor-pointer">
+          <button onClick={handleExportCsv} className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer">
             <Download className="w-4 h-4" /> CSV
           </button>
-          <button onClick={() => window.print()} className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 cursor-pointer">
+          <button onClick={() => window.print()} className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer">
             <Printer className="w-4 h-4" /> Print
           </button>
         </div>
       </div>
 
-      {syncMsg && <div className="p-3 rounded-lg bg-slate-900 border border-sky-800 text-sky-200 text-sm no-print">{syncMsg}</div>}
+      {syncMsg && <div className="p-3 rounded-xs bg-slate-900 border border-sky-800 text-sky-200 text-sm no-print">{syncMsg}</div>}
 
       {/* Filter & Summary */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-900 border border-slate-800 rounded-xl p-4 text-sm no-print">
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-900 border border-slate-800 rounded-xs p-4 text-sm no-print">
         <input
           placeholder="Filter Hari (mis. dec/05/2026)"
           value={dayFilter}
           onChange={(e) => setDayFilter(e.target.value.toLowerCase())}
-          className="px-3 py-2 rounded bg-slate-950 border border-slate-700"
+          className="px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
         />
         <input
           placeholder="Filter Bulan (mis. dec2026)"
           value={monthFilter}
           onChange={(e) => setMonthFilter(e.target.value.toLowerCase())}
-          className="px-3 py-2 rounded bg-slate-950 border border-slate-700"
+          className="px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
         />
         <input
           placeholder="Filter Prefix Username"
           value={prefixFilter}
           onChange={(e) => setPrefixFilter(e.target.value)}
-          className="px-3 py-2 rounded bg-slate-950 border border-slate-700"
+          className="px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
         />
         <div className="flex items-center justify-end font-bold text-emerald-400 text-base">
           Total ({records.length}): {formatCurrency(totalAmount, router?.currency)}
@@ -112,7 +112,7 @@ export const ReportsPage: React.FC = () => {
 
       {/* Resume Area Chart */}
       {resumeDaily.length > 0 && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 no-print">
+        <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 no-print">
           <h2 className="font-semibold text-sm mb-3 flex items-center gap-2">
             <BarChart3 className="w-4 h-4 text-emerald-400" /> Resume Penjualan Harian
           </h2>
@@ -131,7 +131,7 @@ export const ReportsPage: React.FC = () => {
       )}
 
       {/* Sales Table */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+      <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
         <table className="w-full text-sm text-left">
           <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
             <tr>

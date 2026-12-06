@@ -36,6 +36,7 @@ import {
   ProfitAndLossReport,
   RouterItem,
 } from '../lib/api';
+import { Modal } from '../components/Modal';
 
 type FinanceTab = 'customers' | 'invoices' | 'journal' | 'reports';
 type ReportView = 'pnl' | 'balance' | 'ledger' | 'coa';
@@ -58,15 +59,15 @@ function currentPeriodKey(): string {
 function paymentStatusBadge(status: CustomerFinanceRow['payment_status']) {
   switch (status) {
     case 'lunas':
-      return <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-950 text-emerald-300 border border-emerald-800/60">Lunas</span>;
+      return <span className="px-2 py-0.5 rounded-xs text-[11px] font-medium bg-emerald-950 text-emerald-300 border border-emerald-800/60">Lunas</span>;
     case 'menunggak':
-      return <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/70">Menunggak</span>;
+      return <span className="px-2 py-0.5 rounded-xs text-[11px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/70">Menunggak</span>;
     case 'cicil':
-      return <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-950 text-amber-300 border border-amber-800/60">Cicil / Sebagian</span>;
+      return <span className="px-2 py-0.5 rounded-xs text-[11px] font-medium bg-amber-950 text-amber-300 border border-amber-800/60">Cicil / Sebagian</span>;
     case 'belum_lunas':
-      return <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-sky-950 text-sky-300 border border-sky-800/60">Belum Lunas</span>;
+      return <span className="px-2 py-0.5 rounded-xs text-[11px] font-medium bg-sky-950 text-sky-300 border border-sky-800/60">Belum Lunas</span>;
     default:
-      return <span className="px-2 py-0.5 rounded text-[11px] bg-slate-800 text-slate-400">Belum Ada Tagihan</span>;
+      return <span className="px-2 py-0.5 rounded-xs text-[11px] bg-slate-800 text-slate-400">Belum Ada Tagihan</span>;
   }
 }
 
@@ -130,6 +131,7 @@ export const FinancePage: React.FC = () => {
   });
 
   // COA new account form
+  const [showCoaModal, setShowCoaModal] = useState(false);
   const [coaForm, setCoaForm] = useState({ code: '', name: '', account_type: 'expense', is_cash_bank: false });
   const [closePeriodInput, setClosePeriodInput] = useState(currentPeriodKey());
 
@@ -285,7 +287,7 @@ export const FinancePage: React.FC = () => {
             <select
               value={selectedRid || ''}
               onChange={(e) => setSelectedRid(Number(e.target.value))}
-              className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs"
+              className="px-3 py-2 rounded-xs bg-slate-900 border border-slate-700 text-xs"
             >
               {routers.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -294,7 +296,7 @@ export const FinancePage: React.FC = () => {
               ))}
             </select>
           )}
-          <div className="flex gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800 text-xs">
+          <div className="flex gap-1 bg-slate-900 p-1 rounded-xs border border-slate-800 text-xs">
             {(
               [
                 ['customers', 'Pelanggan & Tunggakan'],
@@ -306,7 +308,7 @@ export const FinancePage: React.FC = () => {
               <button
                 key={k}
                 onClick={() => setTab(k)}
-                className={`px-3 py-1.5 rounded-md font-medium cursor-pointer ${
+                className={`px-3 py-1.5 rounded-xs font-medium cursor-pointer ${
                   tab === k ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
                 }`}
               >
@@ -316,7 +318,7 @@ export const FinancePage: React.FC = () => {
           </div>
           <button
             onClick={() => load().catch((e) => setErrMsg(e instanceof Error ? e.message : 'Gagal memuat'))}
-            className="flex items-center gap-1 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer"
+            className="flex items-center gap-1 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" /> Refresh
           </button>
@@ -324,41 +326,41 @@ export const FinancePage: React.FC = () => {
       </div>
 
       {errMsg && (
-        <div className="p-3 rounded-lg bg-rose-950/70 border border-rose-800 text-rose-200 text-sm no-print">
+        <div className="p-3 rounded-xs bg-rose-950/70 border border-rose-800 text-rose-200 text-sm no-print">
           {errMsg}
         </div>
       )}
       {msg && (
-        <div className="p-3 rounded-lg bg-slate-900 border border-sky-800 text-sky-200 text-sm no-print">
+        <div className="p-3 rounded-xs bg-slate-900 border border-sky-800 text-sky-200 text-sm no-print">
           {msg}
         </div>
       )}
 
       {/* KPI Ringkas */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs no-print">
-        <div className="bg-slate-900 border border-emerald-900/60 rounded-xl p-3.5">
+        <div className="bg-slate-900 border border-emerald-900/60 rounded-xs p-3.5">
           <div className="text-emerald-400">Total Saldo Kas &amp; Bank</div>
           <div className="text-lg font-bold text-white mt-0.5">
             {formatCurrency(cashSummary?.total_cash_balance || 0, currency)}
           </div>
         </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
+        <div className="bg-slate-900 border border-slate-800 rounded-xs p-3.5">
           <div className="text-slate-400">Laba Bersih Periode Ini</div>
           <div className={`text-lg font-bold mt-0.5 ${(pnlReport?.net_profit || 0) >= 0 ? 'text-sky-300' : 'text-rose-400'}`}>
             {formatCurrency(pnlReport?.net_profit || 0, currency)}
           </div>
         </div>
-        <div className="bg-slate-900 border border-rose-900/60 rounded-xl p-3.5">
+        <div className="bg-slate-900 border border-rose-900/60 rounded-xs p-3.5">
           <div className="text-rose-400">Total Tunggakan Piutang</div>
           <div className="text-lg font-bold text-rose-300 mt-0.5">
             {formatCurrency(customerKpis.totalArrears, currency)}
           </div>
         </div>
-        <div className="bg-slate-900 border border-amber-900/60 rounded-xl p-3.5">
+        <div className="bg-slate-900 border border-amber-900/60 rounded-xs p-3.5">
           <div className="text-amber-400">Pelanggan Menunggak</div>
           <div className="text-lg font-bold text-amber-300 mt-0.5">{customerKpis.overdueCusts} pelanggan</div>
         </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
+        <div className="bg-slate-900 border border-slate-800 rounded-xs p-3.5">
           <div className="text-slate-400">Status Isolir / Lunas</div>
           <div className="text-lg font-bold text-slate-200 mt-0.5">
             <span className="text-rose-400">{customerKpis.isolatedCusts}</span> /{' '}
@@ -370,7 +372,7 @@ export const FinancePage: React.FC = () => {
       {/* TAB 1: DAFTAR PELANGGAN, STATUS BAYAR, ISOLIR & TUNGGAKAN */}
       {tab === 'customers' && (
         <div className="space-y-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 flex-1">
               <div className="relative min-w-[220px] flex-1 max-w-sm">
                 <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
@@ -378,13 +380,13 @@ export const FinancePage: React.FC = () => {
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
                   placeholder="Cari nama, username PPP, HP, paket..."
-                  className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs"
+                  className="w-full pl-9 pr-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700 text-xs"
                 />
               </div>
               <select
                 value={custFilter}
                 onChange={(e) => setCustFilter(e.target.value as typeof custFilter)}
-                className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs"
+                className="px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700 text-xs"
               >
                 <option value="all">Semua Pelanggan ({customers.length})</option>
                 <option value="menunggak">Menunggak</option>
@@ -414,20 +416,20 @@ export const FinancePage: React.FC = () => {
                     setErrMsg(err instanceof Error ? err.message : 'Gagal rekap voucher');
                   }
                 }}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-medium cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-amber-300 font-medium cursor-pointer"
               >
                 <Ticket className="w-4 h-4" /> Rekap Voucher ke Pembukuan
               </button>
               <button
                 onClick={() => setShowGenModal(true)}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer"
               >
                 <Plus className="w-4 h-4" /> Generate Tagihan Bulanan
               </button>
             </div>
           </div>
 
-          <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-950 text-slate-400 border-b border-slate-800 text-xs">
                 <tr>
@@ -457,7 +459,7 @@ export const FinancePage: React.FC = () => {
                             attachment_filename: '',
                           });
                         }}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold cursor-pointer"
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-xs bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold cursor-pointer"
                       >
                         <CreditCard className="w-3.5 h-3.5" /> Bayar
                       </button>
@@ -471,7 +473,7 @@ export const FinancePage: React.FC = () => {
                           setMsg(c.is_isolated ? `Isolir ${c.secret_name} dibuka.` : `${c.secret_name} diisolir.`);
                           await load();
                         }}
-                        className={`p-1.5 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer ${
+                        className={`p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer ${
                           c.is_isolated ? 'text-cyan-400' : 'text-orange-400'
                         }`}
                       >
@@ -511,13 +513,13 @@ export const FinancePage: React.FC = () => {
                     </td>
                     <td className="p-3 text-xs">
                       {c.is_isolated ? (
-                        <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/70">
+                        <span className="px-2 py-0.5 rounded-xs text-[11px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/70">
                           TERISOLIR
                         </span>
                       ) : c.auto_isolir_exempt ? (
-                        <span className="px-2 py-0.5 rounded text-[11px] bg-sky-950 text-sky-300">VIP (Bebas Isolir)</span>
+                        <span className="px-2 py-0.5 rounded-xs text-[11px] bg-sky-950 text-sky-300">VIP (Bebas Isolir)</span>
                       ) : (
-                        <span className="px-2 py-0.5 rounded text-[11px] bg-emerald-950/60 text-emerald-300">Normal</span>
+                        <span className="px-2 py-0.5 rounded-xs text-[11px] bg-emerald-950/60 text-emerald-300">Normal</span>
                       )}
                     </td>
                     <td className="p-3 text-right text-xs">
@@ -552,12 +554,12 @@ export const FinancePage: React.FC = () => {
       {/* TAB 2: INVOICES & RIWAYAT PEMBAYARAN */}
       {tab === 'invoices' && (
         <div className="space-y-6">
-          <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-hidden">
             <div className="p-4 border-b border-slate-800 flex items-center justify-between">
               <h2 className="font-semibold text-base">Daftar Tagihan / Invoice ({invoices.length})</h2>
               <button
                 onClick={() => setShowGenModal(true)}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold cursor-pointer"
+                className="flex items-center gap-1 px-3 py-1.5 rounded-xs bg-sky-600 hover:bg-sky-500 text-xs font-semibold cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> Generate Tagihan
               </button>
@@ -587,7 +589,7 @@ export const FinancePage: React.FC = () => {
                       <td className="p-3 text-right text-emerald-300">{formatCurrency(inv.paid_amount, currency)}</td>
                       <td className="p-3">
                         <span
-                          className={`px-1.5 py-0.5 rounded font-medium ${
+                          className={`px-1.5 py-0.5 rounded-xs font-medium ${
                             inv.status === 'paid'
                               ? 'bg-emerald-950 text-emerald-300'
                               : inv.status === 'overdue'
@@ -635,7 +637,7 @@ export const FinancePage: React.FC = () => {
             </div>
           </div>
 
-          <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-hidden">
             <div className="p-4 border-b border-slate-800">
               <h2 className="font-semibold text-base">Riwayat Pembayaran Pelanggan ({payments.length})</h2>
             </div>
@@ -704,7 +706,7 @@ export const FinancePage: React.FC = () => {
           {cashSummary && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
               {cashSummary.wallets.map((w) => (
-                <div key={w.account_id} className="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
+                <div key={w.account_id} className="bg-slate-900 border border-slate-800 rounded-xs p-3.5">
                   <div className="text-slate-400">{w.code} — {w.name}</div>
                   <div className="text-base font-bold text-white mt-1">
                     {formatCurrency(w.balance, currency)}
@@ -715,28 +717,28 @@ export const FinancePage: React.FC = () => {
           )}
 
           {/* Filter & Action */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-slate-400">Periode:</span>
               <input
                 type="date"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
-                className="px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700"
+                className="px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
               />
               <span className="text-slate-500">s/d</span>
               <input
                 type="date"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
-                className="px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700"
+                className="px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
               />
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={handleExportJournalCsv}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" /> Ekspor CSV
               </button>
@@ -751,14 +753,20 @@ export const FinancePage: React.FC = () => {
                   }));
                   setShowJrnForm((v) => !v);
                 }}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer"
               >
                 <Plus className="w-4 h-4" /> Catat Pemasukan / Pengeluaran / Transfer
               </button>
             </div>
           </div>
 
-          {showJrnForm && (
+          <Modal
+            open={showJrnForm}
+            onClose={() => setShowJrnForm(false)}
+            title="Catat Transaksi Keuangan / Jurnal"
+            subtitle="Pembukuan double-entry otomatis (Debit = Kredit seimbang) dengan lampiran bukti nota."
+            maxWidthClass="max-w-3xl"
+          >
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -785,7 +793,7 @@ export const FinancePage: React.FC = () => {
                   setErrMsg(err instanceof Error ? err.message : 'Gagal membukukan transaksi');
                 }
               }}
-              className="bg-slate-900 border border-slate-700 rounded-xl p-5 grid grid-cols-1 md:grid-cols-3 gap-4 text-sm"
+              className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm"
             >
               <div>
                 <label className="block text-xs text-slate-400 mb-1">Jenis Transaksi</label>
@@ -805,7 +813,7 @@ export const FinancePage: React.FC = () => {
                       target_account_id: nextTarget ? String(nextTarget) : '',
                     });
                   }}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 >
                   <option value="manual_expense">Pengeluaran (Beban / Operasional)</option>
                   <option value="manual_income">Pemasukan (Pendapatan Lain / Pasang Baru)</option>
@@ -819,7 +827,7 @@ export const FinancePage: React.FC = () => {
                   required
                   value={jrnForm.entry_date}
                   onChange={(e) => setJrnForm({ ...jrnForm, entry_date: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 />
               </div>
               <div>
@@ -831,7 +839,7 @@ export const FinancePage: React.FC = () => {
                   placeholder="mis. 500000"
                   value={jrnForm.amount}
                   onChange={(e) => setJrnForm({ ...jrnForm, amount: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 />
               </div>
 
@@ -843,7 +851,7 @@ export const FinancePage: React.FC = () => {
                   required
                   value={jrnForm.cash_account_id}
                   onChange={(e) => setJrnForm({ ...jrnForm, cash_account_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 >
                   {cashAccounts.map((a) => (
                     <option key={a.id} value={a.id}>
@@ -865,7 +873,7 @@ export const FinancePage: React.FC = () => {
                   required
                   value={jrnForm.target_account_id}
                   onChange={(e) => setJrnForm({ ...jrnForm, target_account_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 >
                   {(jrnForm.mode === 'manual_income'
                     ? revenueAccounts
@@ -895,7 +903,7 @@ export const FinancePage: React.FC = () => {
                       setErrMsg(err instanceof Error ? err.message : 'Upload nota gagal');
                     }
                   }}
-                  className="w-full text-xs text-slate-300 file:mr-2 file:px-2.5 file:py-1.5 file:rounded file:border-0 file:bg-slate-800 file:text-slate-200"
+                  className="w-full text-xs text-slate-300 file:mr-2 file:px-2.5 file:py-1.5 file:rounded-xs file:border-0 file:bg-slate-800 file:text-slate-200"
                 />
               </div>
 
@@ -906,23 +914,23 @@ export const FinancePage: React.FC = () => {
                   placeholder="mis. Bayar bandwidth upstream bulan Desember"
                   value={jrnForm.description}
                   onChange={(e) => setJrnForm({ ...jrnForm, description: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 />
               </div>
 
-              <div className="md:col-span-3 flex justify-end gap-2">
-                <button type="button" onClick={() => setShowJrnForm(false)} className="px-4 py-2 rounded-lg bg-slate-800 cursor-pointer">
+              <div className="md:col-span-3 flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button type="button" onClick={() => setShowJrnForm(false)} className="px-4 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer">
                   Batal
                 </button>
-                <button type="submit" className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
+                <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
                   Posting ke Jurnal
                 </button>
               </div>
             </form>
-          )}
+          </Modal>
 
           {/* Tabel Jurnal Umum */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
                 <tr>
@@ -938,13 +946,13 @@ export const FinancePage: React.FC = () => {
                     <td className="p-3 align-top whitespace-nowrap">
                       <div className="font-mono font-semibold text-white">{j.entry_number}</div>
                       <div className="text-slate-400">{j.entry_date}</div>
-                      <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-300">
+                      <span className="inline-block mt-1 px-1.5 py-0.5 rounded-xs bg-slate-800 text-[10px] text-slate-300">
                         {j.source_type}
                       </span>
                     </td>
                     <td className="p-3 align-top">
                       <div className="font-medium text-slate-100 mb-1.5">{j.description}</div>
-                      <div className="space-y-0.5 bg-slate-950/60 border border-slate-800 rounded p-2">
+                      <div className="space-y-0.5 bg-slate-950/60 border border-slate-800 rounded-xs p-2">
                         {j.lines.map((l) => (
                           <div key={l.id} className="flex justify-between gap-4">
                             <span className={l.credit > 0 ? 'pl-4 text-slate-400' : 'text-slate-200'}>
@@ -966,7 +974,7 @@ export const FinancePage: React.FC = () => {
                     <td className="p-3 align-top space-y-1.5">
                       <div>
                         <span
-                          className={`px-1.5 py-0.5 rounded font-medium ${
+                          className={`px-1.5 py-0.5 rounded-xs font-medium ${
                             j.status === 'posted' ? 'bg-emerald-950 text-emerald-300' : 'bg-rose-950 text-rose-300'
                           }`}
                         >
@@ -1024,8 +1032,8 @@ export const FinancePage: React.FC = () => {
       {/* TAB 4: LAPORAN AKUNTANSI, TUTUP BUKU & COA */}
       {tab === 'reports' && (
         <div className="space-y-5">
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
-            <div className="flex gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
+            <div className="flex gap-1 bg-slate-950 p-1 rounded-xs border border-slate-800">
               {(
                 [
                   ['pnl', 'Laba Rugi'],
@@ -1037,7 +1045,7 @@ export const FinancePage: React.FC = () => {
                 <button
                   key={v}
                   onClick={() => setReportView(v)}
-                  className={`px-3 py-1.5 rounded cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-xs cursor-pointer ${
                     reportView === v ? 'bg-sky-600 text-white font-medium' : 'text-slate-400 hover:text-white'
                   }`}
                 >
@@ -1050,18 +1058,18 @@ export const FinancePage: React.FC = () => {
                 type="date"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
-                className="px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700"
+                className="px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
               />
               <span>s/d</span>
               <input
                 type="date"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
-                className="px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700"
+                className="px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
               />
               <button
                 onClick={() => window.print()}
-                className="flex items-center gap-1 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                className="flex items-center gap-1 px-3 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" /> Cetak Laporan
               </button>
@@ -1069,7 +1077,7 @@ export const FinancePage: React.FC = () => {
           </div>
 
           {reportView === 'pnl' && pnlReport && (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5 text-sm">
+            <div className="bg-slate-900 border border-slate-800 rounded-xs p-6 space-y-5 text-sm">
               <div className="border-b border-slate-800 pb-3">
                 <h2 className="text-lg font-bold">Laporan Laba Rugi (Profit &amp; Loss)</h2>
                 <p className="text-xs text-slate-400">Periode {pnlReport.start_date} s/d {pnlReport.end_date}</p>
@@ -1077,7 +1085,7 @@ export const FinancePage: React.FC = () => {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div>
                   <h3 className="font-semibold text-emerald-400 mb-2">Pendapatan (Revenue)</h3>
-                  <div className="divide-y divide-slate-800 border border-slate-800 rounded-lg">
+                  <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs">
                     {pnlReport.revenues.map((r) => (
                       <div key={r.account_id} className="flex justify-between p-2.5 text-xs">
                         <span>{r.code} — {r.name}</span>
@@ -1092,7 +1100,7 @@ export const FinancePage: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="font-semibold text-rose-400 mb-2">Beban &amp; Pengeluaran (Expense)</h3>
-                  <div className="divide-y divide-slate-800 border border-slate-800 rounded-lg">
+                  <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs">
                     {pnlReport.expenses.map((r) => (
                       <div key={r.account_id} className="flex justify-between p-2.5 text-xs">
                         <span>{r.code} — {r.name}</span>
@@ -1106,7 +1114,7 @@ export const FinancePage: React.FC = () => {
                   </div>
                 </div>
               </div>
-              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between">
+              <div className="p-4 rounded-xs bg-slate-950 border border-slate-800 flex items-center justify-between">
                 <span className="font-bold text-base">Laba / Rugi Bersih (Net Profit)</span>
                 <span className={`text-xl font-bold ${pnlReport.net_profit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                   {formatCurrency(pnlReport.net_profit, currency)}
@@ -1116,14 +1124,14 @@ export const FinancePage: React.FC = () => {
           )}
 
           {reportView === 'balance' && balanceReport && (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5 text-sm">
+            <div className="bg-slate-900 border border-slate-800 rounded-xs p-6 space-y-5 text-sm">
               <div className="border-b border-slate-800 pb-3 flex items-center justify-between">
                 <div>
                   <h2 className="text-lg font-bold">Neraca Posisi Keuangan (Balance Sheet)</h2>
                   <p className="text-xs text-slate-400">Per tanggal {balanceReport.as_of_date}</p>
                 </div>
                 <span
-                  className={`px-2.5 py-1 rounded text-xs font-semibold ${
+                  className={`px-2.5 py-1 rounded-xs text-xs font-semibold ${
                     balanceReport.is_balanced ? 'bg-emerald-950 text-emerald-300' : 'bg-rose-950 text-rose-300'
                   }`}
                 >
@@ -1133,7 +1141,7 @@ export const FinancePage: React.FC = () => {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div>
                   <h3 className="font-semibold text-sky-400 mb-2">Aset (Assets)</h3>
-                  <div className="divide-y divide-slate-800 border border-slate-800 rounded-lg">
+                  <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs">
                     {balanceReport.assets.map((r) => (
                       <div key={r.account_id} className="flex justify-between p-2.5 text-xs">
                         <span>{r.code} — {r.name}</span>
@@ -1149,7 +1157,7 @@ export const FinancePage: React.FC = () => {
                 <div className="space-y-4">
                   <div>
                     <h3 className="font-semibold text-amber-400 mb-2">Kewajiban (Liabilities)</h3>
-                    <div className="divide-y divide-slate-800 border border-slate-800 rounded-lg">
+                    <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs">
                       {balanceReport.liabilities.map((r) => (
                         <div key={r.account_id} className="flex justify-between p-2.5 text-xs">
                           <span>{r.code} — {r.name}</span>
@@ -1160,7 +1168,7 @@ export const FinancePage: React.FC = () => {
                   </div>
                   <div>
                     <h3 className="font-semibold text-emerald-400 mb-2">Ekuitas (Equity &amp; Laba Berjalan)</h3>
-                    <div className="divide-y divide-slate-800 border border-slate-800 rounded-lg">
+                    <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs">
                       {balanceReport.equities.map((r) => (
                         <div key={r.account_id} className="flex justify-between p-2.5 text-xs">
                           <span>{r.code} — {r.name}</span>
@@ -1183,14 +1191,14 @@ export const FinancePage: React.FC = () => {
           )}
 
           {reportView === 'ledger' && (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
               <div className="flex items-center gap-3 text-sm">
                 <BookOpen className="w-4 h-4 text-sky-400" />
                 <span className="font-semibold">Pilih Akun Buku Besar:</span>
                 <select
                   value={ledgerAccountId}
                   onChange={(e) => setLedgerAccountId(Number(e.target.value))}
-                  className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs"
+                  className="px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700 text-xs"
                 >
                   {accounts.map((a) => (
                     <option key={a.id} value={a.id}>
@@ -1199,7 +1207,7 @@ export const FinancePage: React.FC = () => {
                   ))}
                 </select>
               </div>
-              <div className="overflow-x-auto border border-slate-800 rounded-lg">
+              <div className="overflow-x-auto border border-slate-800 rounded-xs">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
                     <tr>
@@ -1239,31 +1247,71 @@ export const FinancePage: React.FC = () => {
 
           {reportView === 'coa' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
-                <h2 className="font-semibold text-base">Bagan Akun / Chart of Accounts ({accounts.length})</h2>
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    await api('/api/finance/accounts', { method: 'POST', body: JSON.stringify(coaForm) });
-                    setCoaForm({ code: '', name: '', account_type: 'expense', is_cash_bank: false });
-                    await load();
-                  }}
-                  className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"
-                >
-                  <input required placeholder="Kode (mis. 5106)" value={coaForm.code} onChange={(e) => setCoaForm({ ...coaForm, code: e.target.value })} className="px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700" />
-                  <input required placeholder="Nama Akun" value={coaForm.name} onChange={(e) => setCoaForm({ ...coaForm, name: e.target.value })} className="px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700" />
-                  <select value={coaForm.account_type} onChange={(e) => setCoaForm({ ...coaForm, account_type: e.target.value })} className="px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700">
-                    <option value="asset">Asset (Aset)</option>
-                    <option value="liability">Liability (Kewajiban)</option>
-                    <option value="equity">Equity (Modal)</option>
-                    <option value="revenue">Revenue (Pendapatan)</option>
-                    <option value="expense">Expense (Beban)</option>
-                  </select>
-                  <button type="submit" className="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
-                    + Tambah Akun
+              <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-semibold text-base">Bagan Akun / Chart of Accounts ({accounts.length})</h2>
+                  <button
+                    type="button"
+                    onClick={() => setShowCoaModal(true)}
+                    className="flex items-center gap-1 px-3 py-1.5 rounded-xs bg-sky-600 hover:bg-sky-500 text-xs font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Tambah Akun COA
                   </button>
-                </form>
-                <div className="border border-slate-800 rounded-lg overflow-hidden">
+                </div>
+                <Modal
+                  open={showCoaModal}
+                  onClose={() => setShowCoaModal(false)}
+                  title="Tambah Akun Bagan Akun (COA)"
+                  subtitle="Tambahkan akun aset, kewajiban, modal, pendapatan, atau beban baru."
+                  maxWidthClass="max-w-md"
+                >
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      await api('/api/finance/accounts', { method: 'POST', body: JSON.stringify(coaForm) });
+                      setCoaForm({ code: '', name: '', account_type: 'expense', is_cash_bank: false });
+                      setShowCoaModal(false);
+                      await load();
+                    }}
+                    className="space-y-3 text-sm"
+                  >
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Kode Akun *</label>
+                      <input required placeholder="mis. 5106" value={coaForm.code} onChange={(e) => setCoaForm({ ...coaForm, code: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Nama Akun *</label>
+                      <input required placeholder="Nama Akun" value={coaForm.name} onChange={(e) => setCoaForm({ ...coaForm, name: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Tipe Akun</label>
+                      <select value={coaForm.account_type} onChange={(e) => setCoaForm({ ...coaForm, account_type: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700">
+                        <option value="asset">Asset (Aset)</option>
+                        <option value="liability">Liability (Kewajiban)</option>
+                        <option value="equity">Equity (Modal)</option>
+                        <option value="revenue">Revenue (Pendapatan)</option>
+                        <option value="expense">Expense (Beban)</option>
+                      </select>
+                    </div>
+                    {coaForm.account_type === 'asset' && (
+                      <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={coaForm.is_cash_bank}
+                          onChange={(e) => setCoaForm({ ...coaForm, is_cash_bank: e.target.checked })}
+                        />
+                        <span>Termasuk Dompet Kas / Rekening Bank</span>
+                      </label>
+                    )}
+                    <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                      <button type="button" onClick={() => setShowCoaModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">Batal</button>
+                      <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
+                        Simpan Akun
+                      </button>
+                    </div>
+                  </form>
+                </Modal>
+                <div className="border border-slate-800 rounded-xs overflow-hidden">
                   <table className="w-full text-xs text-left">
                     <thead className="bg-slate-950 text-slate-400">
                       <tr>
@@ -1287,7 +1335,7 @@ export const FinancePage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+              <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
                 <div>
                   <h2 className="font-semibold text-base flex items-center gap-2">
                     <ArrowLeftRight className="w-4 h-4 text-amber-400" /> Tutup Buku Bulanan (Period Lock)
@@ -1301,19 +1349,19 @@ export const FinancePage: React.FC = () => {
                     type="month"
                     value={closePeriodInput}
                     onChange={(e) => setClosePeriodInput(e.target.value)}
-                    className="flex-1 px-3 py-1.5 rounded bg-slate-950 border border-slate-700"
+                    className="flex-1 px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
                   />
                   <button
                     onClick={async () => {
                       await api(`/api/finance/periods/${closePeriodInput}/toggle-close`, { method: 'POST' });
                       await load();
                     }}
-                    className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 font-semibold cursor-pointer"
+                    className="px-3 py-1.5 rounded-xs bg-amber-600 hover:bg-amber-500 font-semibold cursor-pointer"
                   >
                     Kunci / Buka Periode
                   </button>
                 </div>
-                <div className="divide-y divide-slate-800 border border-slate-800 rounded-lg text-xs">
+                <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs text-xs">
                   {periods.map((p) => (
                     <div key={p.id} className="flex items-center justify-between p-2.5">
                       <div>
@@ -1325,7 +1373,7 @@ export const FinancePage: React.FC = () => {
                           await api(`/api/finance/periods/${p.period_key}/toggle-close`, { method: 'POST' });
                           await load();
                         }}
-                        className={`flex items-center gap-1 px-2 py-0.5 rounded cursor-pointer ${
+                        className={`flex items-center gap-1 px-2 py-0.5 rounded-xs cursor-pointer ${
                           p.is_closed ? 'bg-rose-950 text-rose-300' : 'bg-emerald-950 text-emerald-300'
                         }`}
                       >
@@ -1380,7 +1428,7 @@ export const FinancePage: React.FC = () => {
                 setErrMsg(err instanceof Error ? err.message : 'Gagal mencatat pembayaran');
               }
             }}
-            className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-lg p-6 space-y-4 text-sm shadow-2xl"
+            className="bg-slate-900 border border-slate-700 rounded-xs w-full max-w-lg p-6 space-y-4 text-sm shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div>
@@ -1404,7 +1452,7 @@ export const FinancePage: React.FC = () => {
                   required
                   value={payForm.amount}
                   onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 />
               </div>
               <div>
@@ -1415,7 +1463,7 @@ export const FinancePage: React.FC = () => {
                   max={24}
                   value={payForm.months}
                   onChange={(e) => setPayForm({ ...payForm, months: Number(e.target.value) })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 />
               </div>
               <div>
@@ -1423,7 +1471,7 @@ export const FinancePage: React.FC = () => {
                 <select
                   value={payForm.payment_method}
                   onChange={(e) => setPayForm({ ...payForm, payment_method: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 >
                   <option value="cash">Tunai (Cash)</option>
                   <option value="transfer">Transfer Bank</option>
@@ -1435,7 +1483,7 @@ export const FinancePage: React.FC = () => {
                 <select
                   value={payForm.cash_account_id}
                   onChange={(e) => setPayForm({ ...payForm, cash_account_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 >
                   {cashAccounts.map((a) => (
                     <option key={a.id} value={a.id}>
@@ -1464,16 +1512,16 @@ export const FinancePage: React.FC = () => {
                   placeholder="mis. Bayar lewat kolektor"
                   value={payForm.notes}
                   onChange={(e) => setPayForm({ ...payForm, notes: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 />
               </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setPayTarget(null)} className="px-4 py-2 rounded-lg bg-slate-800 cursor-pointer">
+              <button type="button" onClick={() => setPayTarget(null)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
                 Batal
               </button>
-              <button type="submit" className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold cursor-pointer">
+              <button type="submit" className="px-4 py-2 rounded-xs bg-emerald-600 hover:bg-emerald-500 font-semibold cursor-pointer">
                 Simpan Pembayaran
               </button>
             </div>
@@ -1515,7 +1563,7 @@ export const FinancePage: React.FC = () => {
                 setErrMsg(err instanceof Error ? err.message : 'Gagal generate tagihan');
               }
             }}
-            className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-6 space-y-4 text-sm shadow-2xl"
+            className="bg-slate-900 border border-slate-700 rounded-xs w-full max-w-md p-6 space-y-4 text-sm shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-lg font-bold">Generate Tagihan Bulanan (Invoice)</h2>
@@ -1530,7 +1578,7 @@ export const FinancePage: React.FC = () => {
                 required
                 value={genForm.period_key}
                 onChange={(e) => setGenForm({ ...genForm, period_key: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
               />
             </div>
             <div>
@@ -1543,14 +1591,14 @@ export const FinancePage: React.FC = () => {
                 placeholder="mis. 150000"
                 value={genForm.default_amount}
                 onChange={(e) => setGenForm({ ...genForm, default_amount: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
               />
             </div>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowGenModal(false)} className="px-4 py-2 rounded-lg bg-slate-800 cursor-pointer">
+              <button type="button" onClick={() => setShowGenModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
                 Batal
               </button>
-              <button type="submit" className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
+              <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
                 Generate Sekarang
               </button>
             </div>
@@ -1563,7 +1611,7 @@ export const FinancePage: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setReceiptPayment(null)}>
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white text-slate-900 rounded-xl w-full max-w-md p-6 space-y-4 text-sm"
+            className="bg-white text-slate-900 rounded-xs w-full max-w-md p-6 space-y-4 text-sm"
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div>
@@ -1585,8 +1633,8 @@ export const FinancePage: React.FC = () => {
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2 no-print">
-              <button onClick={() => setReceiptPayment(null)} className="px-3 py-1.5 rounded bg-slate-200 text-xs cursor-pointer">Tutup</button>
-              <button onClick={() => window.print()} className="px-3 py-1.5 rounded bg-sky-600 text-white text-xs font-semibold cursor-pointer">
+              <button onClick={() => setReceiptPayment(null)} className="px-3 py-1.5 rounded-xs bg-slate-200 text-xs cursor-pointer">Tutup</button>
+              <button onClick={() => window.print()} className="px-3 py-1.5 rounded-xs bg-sky-600 text-white text-xs font-semibold cursor-pointer">
                 Cetak Kwitansi
               </button>
             </div>

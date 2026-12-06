@@ -21,12 +21,12 @@ export const VoucherBatchesPage: React.FC = () => {
           <h1 className="text-2xl font-bold">Riwayat Batch Voucher</h1>
           <p className="text-xs text-slate-400">Menggantikan voucher/temp.php dengan histori batch persisten di database lokal.</p>
         </div>
-        <Link to={`/r/${rid}/users?action=generate`} className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-sm font-semibold">
+        <Link to={`/r/${rid}/users?action=generate`} className="flex items-center gap-1.5 px-4 py-2 rounded-xs bg-rose-600 hover:bg-rose-500 text-sm font-semibold">
           <Ticket className="w-4 h-4" /> Generate Baru
         </Link>
       </div>
 
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+      <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
         <table className="w-full text-sm text-left">
           <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
             <tr>

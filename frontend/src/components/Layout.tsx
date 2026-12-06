@@ -79,9 +79,9 @@ export const Layout: React.FC = () => {
     return (
       <Link
         to={to}
-        className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+        className={`flex items-center gap-2.5 w-full px-4 py-2.5 rounded-none text-sm font-medium transition-colors ${
           active
-            ? 'bg-sky-600 text-white shadow-sm'
+            ? 'bg-sky-600 text-white'
             : 'text-slate-300 hover:bg-slate-800 hover:text-white'
         }`}
       >
@@ -106,13 +106,13 @@ export const Layout: React.FC = () => {
             <RouterIcon className="w-5 h-5" />
             <span>ManagISP</span>
           </Link>
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-800">
+          <span className="text-[10px] px-1.5 py-0.5 rounded-xs bg-sky-950 text-sky-300 border border-sky-800">
             Rust + React
           </span>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-3 pt-1 pb-1">
+        <nav className="flex-1 py-3 space-y-0.5 overflow-y-auto">
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-1 pb-1.5">
             Manajemen
           </div>
           {navLink('/sessions', 'Router Sessions', <Layers className="w-4 h-4" />)}
@@ -121,7 +121,7 @@ export const Layout: React.FC = () => {
 
           {routerId && (
             <>
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-3 pt-4 pb-1">
+              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
                 Router: {currentRouter?.session_name || `#${routerId}`}
               </div>
               {navLink(`/r/${routerId}/dashboard`, 'Dashboard', <Activity className="w-4 h-4" />)}
@@ -159,7 +159,7 @@ export const Layout: React.FC = () => {
                 onChange={(e) => {
                   if (e.target.value) navigate(`/r/${e.target.value}/dashboard`);
                 }}
-                className="bg-slate-800 border border-slate-700 rounded-md px-3 py-1.5 text-sm text-slate-200"
+                className="bg-slate-800 border border-slate-700 rounded-xs px-3 py-1.5 text-sm text-slate-200"
               >
                 <option value="">-- Pilih Router --</option>
                 {routers.map((r) => (
@@ -180,7 +180,7 @@ export const Layout: React.FC = () => {
             )}
             <button
               onClick={handleLogout}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-rose-900/60 text-slate-200 hover:text-rose-200 transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xs bg-slate-800 hover:bg-rose-900/60 text-slate-200 hover:text-rose-200 transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
               Logout

@@ -38,12 +38,12 @@ export const NetworkToolsPage: React.FC = () => {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold">DHCP, Traffic & System</h1>
-        <div className="flex gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800 text-sm">
+        <div className="flex gap-1 bg-slate-900 p-1 rounded-xs border border-slate-800 text-sm">
           {(['dhcp', 'traffic', 'scheduler', 'power'] as NetTab[]).map((t) => (
             <button
               key={t}
               onClick={() => setTab(t)}
-              className={`px-3 py-1.5 rounded-md uppercase text-xs font-semibold cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xs uppercase text-xs font-semibold cursor-pointer ${
                 tab === t ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -54,7 +54,7 @@ export const NetworkToolsPage: React.FC = () => {
       </div>
 
       {tab === 'dhcp' && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+        <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
               <tr>
@@ -83,7 +83,7 @@ export const NetworkToolsPage: React.FC = () => {
       )}
 
       {tab === 'traffic' && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-semibold flex items-center gap-2">
               <Activity className="w-4 h-4 text-sky-400" /> Traffic Monitor WebSocket ({iface || '—'})
@@ -91,7 +91,7 @@ export const NetworkToolsPage: React.FC = () => {
             <select
               value={iface}
               onChange={(e) => switchInterface(e.target.value)}
-              className="px-3 py-1.5 rounded bg-slate-950 border border-slate-700 text-sm"
+              className="px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700 text-sm"
             >
               <option value="">Pilih Interface...</option>
               {interfaces.map((name) => <option key={name} value={name}>{name}</option>)}
@@ -113,7 +113,7 @@ export const NetworkToolsPage: React.FC = () => {
       )}
 
       {tab === 'scheduler' && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+        <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
               <tr>
@@ -167,7 +167,7 @@ export const NetworkToolsPage: React.FC = () => {
 
       {tab === 'power' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-3">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs p-6 space-y-3">
             <h3 className="font-bold text-lg flex items-center gap-2 text-amber-400">
               <RefreshCw className="w-5 h-5" /> Reboot MikroTik
             </h3>
@@ -178,12 +178,12 @@ export const NetworkToolsPage: React.FC = () => {
                 await api(`/api/routers/${rid}/system/reboot`, { method: 'POST' });
                 alert('Perintah reboot terkirim.');
               }}
-              className="px-4 py-2 rounded bg-amber-600 hover:bg-amber-500 text-sm font-semibold cursor-pointer"
+              className="px-4 py-2 rounded-xs bg-amber-600 hover:bg-amber-500 text-sm font-semibold cursor-pointer"
             >
               Reboot Router
             </button>
           </div>
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-3">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs p-6 space-y-3">
             <h3 className="font-bold text-lg flex items-center gap-2 text-rose-400">
               <Power className="w-5 h-5" /> Shutdown MikroTik
             </h3>
@@ -194,7 +194,7 @@ export const NetworkToolsPage: React.FC = () => {
                 await api(`/api/routers/${rid}/system/shutdown`, { method: 'POST' });
                 alert('Perintah shutdown terkirim.');
               }}
-              className="px-4 py-2 rounded bg-rose-600 hover:bg-rose-500 text-sm font-semibold cursor-pointer"
+              className="px-4 py-2 rounded-xs bg-rose-600 hover:bg-rose-500 text-sm font-semibold cursor-pointer"
             >
               Shutdown Router
             </button>
