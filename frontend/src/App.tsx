@@ -18,6 +18,7 @@ import { QuickPrintPage } from './pages/QuickPrintPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SessionsPage } from './pages/SessionsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { VlanPage } from './pages/VlanPage';
 import { VoucherBatchesPage } from './pages/VoucherBatchesPage';
 
 const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -46,6 +47,7 @@ export function App() {
           <Route path="finance" element={<FinancePage />} />
           <Route path="finance/master" element={<FinanceMasterPage />} />
           <Route path="olts" element={<OltPage />} />
+          <Route path="vlans" element={<VlanPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="r/:routerId/dashboard" element={<DashboardPage />} />
           <Route path="r/:routerId/users" element={<HotspotUsersPage />} />
@@ -55,6 +57,7 @@ export function App() {
           <Route path="r/:routerId/active" element={<HotspotActivePage />} />
           <Route path="r/:routerId/ppp" element={<PppPage />} />
           <Route path="r/:routerId/olts" element={<OltPage />} />
+          <Route path="r/:routerId/vlans" element={<VlanPage />} />
           <Route path="r/:routerId/auto-isolir" element={<AutoIsolirPage />} />
           <Route path="r/:routerId/finance" element={<FinancePage />} />
           <Route path="r/:routerId/network" element={<NetworkToolsPage />} />

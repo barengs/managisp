@@ -575,3 +575,64 @@ export interface OltConnectionTestResult {
   pon_ports_detected: string[];
   message: string;
 }
+
+export type VlanRole = 'customer' | 'infrastructure' | 'management';
+
+export interface NetworkVlanItem {
+  id: number;
+  router_id: number | null;
+  router_name: string | null;
+  vlan_id: number;
+  name: string;
+  role: VlanRole;
+  parent_interface: string;
+  switch_device: string;
+  tagged_ports: string;
+  untagged_ports: string;
+  ip_subnet: string;
+  monitor_target_ip: string;
+  ppp_secret_id: number | null;
+  secret_name: string | null;
+  customer_name: string;
+  bandwidth_label: string;
+  status: 'up' | 'down' | 'disabled' | 'unknown';
+  last_latency_ms: number | null;
+  last_checked_at: string | null;
+  notes: string;
+  updated_at: string;
+}
+
+export interface LiveMikrotikVlan {
+  mikrotik_id: string;
+  name: string;
+  vlan_id: number;
+  parent_interface: string;
+  mtu: string;
+  running: boolean;
+  disabled: boolean;
+  rx_byte: number;
+  tx_byte: number;
+  link_downs: number;
+  ip_addresses: string[];
+  comment: string;
+}
+
+export interface LiveBridgeVlan {
+  mikrotik_id: string;
+  bridge: string;
+  vlan_ids: string;
+  current_tagged: string;
+  current_untagged: string;
+  tagged: string;
+  untagged: string;
+  dynamic: boolean;
+  disabled: boolean;
+  comment: string;
+}
+
+export interface LiveVlanSnapshot {
+  router_id: number;
+  router_name: string;
+  interfaces: LiveMikrotikVlan[];
+  bridge_vlans: LiveBridgeVlan[];
+}

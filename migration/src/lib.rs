@@ -12,6 +12,7 @@ mod m20261206_000009_add_monthly_price_to_ppp_profiles;
 mod m20261206_000010_add_discount_and_free_customer_flags;
 mod m20261206_000011_add_customer_credit_balance;
 mod m20261206_000012_create_olt_tables;
+mod m20261206_000013_create_network_vlans_table;
 
 pub struct Migrator;
 
@@ -31,6 +32,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261206_000010_add_discount_and_free_customer_flags::Migration),
             Box::new(m20261206_000011_add_customer_credit_balance::Migration),
             Box::new(m20261206_000012_create_olt_tables::Migration),
+            Box::new(m20261206_000013_create_network_vlans_table::Migration),
         ]
     }
 }
