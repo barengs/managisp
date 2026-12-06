@@ -75,11 +75,44 @@ pub struct LiveBridgeVlan {
 }
 
 #[derive(Debug, Serialize)]
+pub struct LiveMikrotikInterface {
+    pub name: String,
+    pub iface_type: String,
+    pub mac_address: String,
+    pub mtu: String,
+    pub running: bool,
+    pub disabled: bool,
+    pub rx_byte: i64,
+    pub tx_byte: i64,
+    pub link_downs: i64,
+    pub ip_addresses: Vec<String>,
+    pub comment: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LiveMikrotikNeighbor {
+    pub identity: String,
+    pub interface_name: String,
+    pub address: String,
+    pub mac_address: String,
+    pub platform: String,
+    pub board: String,
+    pub version: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct LiveVlanSnapshot {
     pub router_id: i32,
     pub router_name: String,
+    pub router_online: bool,
+    pub identity: String,
+    pub board_name: String,
+    pub version: String,
+    pub uptime: String,
     pub interfaces: Vec<LiveMikrotikVlan>,
     pub bridge_vlans: Vec<LiveBridgeVlan>,
+    pub all_interfaces: Vec<LiveMikrotikInterface>,
+    pub neighbors: Vec<LiveMikrotikNeighbor>,
 }
 
 pub fn parse_mikrotik_ping_latency_ms(rows: &[HashMap<String, String>]) -> Option<i32> {
@@ -360,18 +393,46 @@ async fn fetch_live_router_vlans(
     router_id: i32,
 ) -> Result<LiveVlanSnapshot> {
     let (router, mut cli) = connect_router(&ctx.db, router_id).await?;
+    let ident_rows = cli.comm("/system/identity/print", &[]).await.unwrap_or_default();
+    let res_rows = cli.comm("/system/resource/print", &[]).await.unwrap_or_default();
     let vlan_rows = cli
         .comm("/interface/vlan/print", &[])
         .await
-        .map_err(|e| Error::BadRequest(e.to_string()))?;
-    let all_ifaces = cli.comm("/interface/print", &[]).await.unwrap_or_default();
+        .unwrap_or_default();
+    let all_ifaces_raw = cli.comm("/interface/print", &[]).await.unwrap_or_default();
     let ip_addrs = cli.comm("/ip/address/print", &[]).await.unwrap_or_default();
     let bridge_vlan_rows = cli
         .comm("/interface/bridge/vlan/print", &[])
         .await
         .unwrap_or_default();
+    let switch_vlan_rows = cli
+        .comm("/interface/ethernet/switch/vlan/print", &[])
+        .await
+        .unwrap_or_default();
+    let neighbor_rows = cli.comm("/ip/neighbor/print", &[]).await.unwrap_or_default();
 
-    let iface_stats: HashMap<String, &HashMap<String, String>> = all_ifaces
+    let identity = ident_rows
+        .first()
+        .and_then(|r| r.get("name"))
+        .cloned()
+        .unwrap_or_else(|| router.hotspot_name.clone());
+    let board_name = res_rows
+        .first()
+        .and_then(|r| r.get("board-name"))
+        .cloned()
+        .unwrap_or_default();
+    let version = res_rows
+        .first()
+        .and_then(|r| r.get("version"))
+        .cloned()
+        .unwrap_or_default();
+    let uptime = res_rows
+        .first()
+        .and_then(|r| r.get("uptime"))
+        .cloned()
+        .unwrap_or_default();
+
+    let iface_stats: HashMap<String, &HashMap<String, String>> = all_ifaces_raw
         .iter()
         .filter_map(|r| r.get("name").map(|n| (n.clone(), r)))
         .collect();
@@ -412,13 +473,13 @@ async fn fetch_live_router_vlans(
                 rx_byte,
                 tx_byte,
                 link_downs,
-                ip_addresses: iface_ips.remove(&name).unwrap_or_default(),
+                ip_addresses: iface_ips.get(&name).cloned().unwrap_or_default(),
                 comment: r.get("comment").cloned().unwrap_or_default(),
             }
         })
         .collect();
 
-    let bridge_vlans: Vec<LiveBridgeVlan> = bridge_vlan_rows
+    let mut bridge_vlans: Vec<LiveBridgeVlan> = bridge_vlan_rows
         .into_iter()
         .map(|b| LiveBridgeVlan {
             mikrotik_id: b.get(".id").cloned().unwrap_or_default(),
@@ -434,11 +495,69 @@ async fn fetch_live_router_vlans(
         })
         .collect();
 
+    for sw in switch_vlan_rows {
+        let sw_name = sw.get("switch").cloned().unwrap_or_else(|| "switch1".into());
+        let vlan_id = sw.get("vlan-id").cloned().unwrap_or_default();
+        let ports = sw.get("ports").cloned().unwrap_or_default();
+        bridge_vlans.push(LiveBridgeVlan {
+            mikrotik_id: sw.get(".id").cloned().unwrap_or_else(|| format!("sw-{vlan_id}")),
+            bridge: format!("Switch Chip: {sw_name}"),
+            vlan_ids: vlan_id,
+            current_tagged: ports.clone(),
+            current_untagged: String::new(),
+            tagged: ports,
+            untagged: String::new(),
+            dynamic: false,
+            disabled: sw.get("disabled").is_some_and(|v| v == "true"),
+            comment: sw.get("comment").cloned().unwrap_or_default(),
+        });
+    }
+
+    let all_interfaces: Vec<LiveMikrotikInterface> = all_ifaces_raw
+        .into_iter()
+        .map(|r| {
+            let name = r.get("name").cloned().unwrap_or_default();
+            LiveMikrotikInterface {
+                name: name.clone(),
+                iface_type: r.get("type").cloned().unwrap_or_default(),
+                mac_address: r.get("mac-address").cloned().unwrap_or_default(),
+                mtu: r.get("actual-mtu").or_else(|| r.get("mtu")).cloned().unwrap_or_default(),
+                running: r.get("running").is_some_and(|v| v == "true"),
+                disabled: r.get("disabled").is_some_and(|v| v == "true"),
+                rx_byte: r.get("rx-byte").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
+                tx_byte: r.get("tx-byte").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
+                link_downs: r.get("link-downs").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
+                ip_addresses: iface_ips.remove(&name).unwrap_or_default(),
+                comment: r.get("comment").cloned().unwrap_or_default(),
+            }
+        })
+        .collect();
+
+    let neighbors: Vec<LiveMikrotikNeighbor> = neighbor_rows
+        .into_iter()
+        .map(|n| LiveMikrotikNeighbor {
+            identity: n.get("identity").cloned().unwrap_or_else(|| "Unknown".into()),
+            interface_name: n.get("interface").or_else(|| n.get("interface-name")).cloned().unwrap_or_default(),
+            address: n.get("address").or_else(|| n.get("address4")).cloned().unwrap_or_default(),
+            mac_address: n.get("mac-address").cloned().unwrap_or_default(),
+            platform: n.get("platform").cloned().unwrap_or_default(),
+            board: n.get("board").cloned().unwrap_or_default(),
+            version: n.get("version").cloned().unwrap_or_default(),
+        })
+        .collect();
+
     Ok(LiveVlanSnapshot {
         router_id,
         router_name: router.hotspot_name,
+        router_online: true,
+        identity,
+        board_name,
+        version,
+        uptime,
         interfaces,
         bridge_vlans,
+        all_interfaces,
+        neighbors,
     })
 }
 

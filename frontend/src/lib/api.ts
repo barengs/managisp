@@ -630,9 +630,40 @@ export interface LiveBridgeVlan {
   comment: string;
 }
 
+export interface LiveMikrotikInterface {
+  name: string;
+  iface_type: string;
+  mac_address: string;
+  mtu: string;
+  running: boolean;
+  disabled: boolean;
+  rx_byte: number;
+  tx_byte: number;
+  link_downs: number;
+  ip_addresses: string[];
+  comment: string;
+}
+
+export interface LiveMikrotikNeighbor {
+  identity: string;
+  interface_name: string;
+  address: string;
+  mac_address: string;
+  platform: string;
+  board: string;
+  version: string;
+}
+
 export interface LiveVlanSnapshot {
   router_id: number;
   router_name: string;
+  router_online: boolean;
+  identity: string;
+  board_name: string;
+  version: string;
+  uptime: string;
   interfaces: LiveMikrotikVlan[];
   bridge_vlans: LiveBridgeVlan[];
+  all_interfaces: LiveMikrotikInterface[];
+  neighbors: LiveMikrotikNeighbor[];
 }

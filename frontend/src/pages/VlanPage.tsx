@@ -17,6 +17,8 @@ import {
 import {
   api,
   LiveBridgeVlan,
+  LiveMikrotikInterface,
+  LiveMikrotikNeighbor,
   LiveMikrotikVlan,
   LiveVlanSnapshot,
   NetworkVlanItem,
@@ -190,11 +192,48 @@ export const VlanPage: React.FC = () => {
     );
   }, [liveSnap, search]);
 
+  const filteredAllIfaces = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = liveSnap?.all_interfaces || [];
+    if (!q) return list;
+    return list.filter(
+      (i) =>
+        i.name.toLowerCase().includes(q) ||
+        i.iface_type.toLowerCase().includes(q) ||
+        i.mac_address.toLowerCase().includes(q) ||
+        i.ip_addresses.some((ip) => ip.toLowerCase().includes(q)) ||
+        i.comment.toLowerCase().includes(q),
+    );
+  }, [liveSnap, search]);
+
+  const filteredNeighbors = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = liveSnap?.neighbors || [];
+    if (!q) return list;
+    return list.filter(
+      (n) =>
+        n.identity.toLowerCase().includes(q) ||
+        n.interface_name.toLowerCase().includes(q) ||
+        n.address.toLowerCase().includes(q) ||
+        n.mac_address.toLowerCase().includes(q) ||
+        n.board.toLowerCase().includes(q),
+    );
+  }, [liveSnap, search]);
+
   const kpis = useMemo(() => {
     const custCount = vlans.filter((v) => v.role === 'customer').length;
     const infraCount = vlans.filter((v) => v.role !== 'customer').length;
     const liveActive = (liveSnap?.interfaces || []).filter((i) => !i.disabled && i.running).length;
-    return { custCount, infraCount, liveActive, liveTotal: liveSnap?.interfaces.length || 0 };
+    const ifaceRunning = (liveSnap?.all_interfaces || []).filter((i) => !i.disabled && i.running).length;
+    return {
+      custCount,
+      infraCount,
+      liveActive,
+      liveTotal: liveSnap?.interfaces.length || 0,
+      ifaceRunning,
+      ifaceTotal: liveSnap?.all_interfaces?.length || 0,
+      neighborsCount: liveSnap?.neighbors?.length || 0,
+    };
   }, [vlans, liveSnap]);
 
   const liveColumns: DataColumn<LiveMikrotikVlan>[] = [
@@ -289,7 +328,7 @@ export const VlanPage: React.FC = () => {
     },
     {
       key: 'bridge',
-      header: 'Bridge',
+      header: 'Bridge / Switch Chip',
       render: (b) => <span className="font-medium text-white">{b.bridge}</span>,
     },
     {
@@ -313,6 +352,140 @@ export const VlanPage: React.FC = () => {
         <div className="flex gap-1">
           {b.dynamic && <Badge tone="info">Dynamic</Badge>}
           {b.disabled ? <Badge tone="warning">Disabled</Badge> : <Badge tone="success">Active</Badge>}
+        </div>
+      ),
+    },
+  ];
+
+  const ifaceColumns: DataColumn<LiveMikrotikInterface>[] = [
+    {
+      key: 'aksi',
+      header: 'Aksi',
+      render: (i) => (
+        <button
+          type="button"
+          onClick={() => {
+            setEditId(null);
+            setForm({
+              ...emptyVlanForm,
+              router_id: selectedRid ? String(selectedRid) : '',
+              role: 'infrastructure',
+              parent_interface: i.name,
+              switch_device: liveSnap?.identity || '',
+              ip_subnet: i.ip_addresses[0] || '',
+            });
+            setShowModal(true);
+          }}
+          className="px-2 py-1 rounded-xs bg-sky-600/20 border border-sky-500/40 text-sky-300 hover:border-sky-400 text-[11px] cursor-pointer"
+        >
+          + Catat VLAN
+        </button>
+      ),
+    },
+    {
+      key: 'name',
+      header: 'Interface MikroTik',
+      render: (i) => (
+        <div>
+          <div className="font-mono font-semibold text-white">{i.name}</div>
+          <div className="text-[11px] text-slate-400">
+            Tipe: <span className="text-sky-300">{i.iface_type || 'ether'}</span> • MTU {i.mtu || '1500'}
+            {i.mac_address ? ` • ${i.mac_address}` : ''}
+          </div>
+          {i.comment && <div className="text-[10px] text-slate-500">{i.comment}</div>}
+        </div>
+      ),
+    },
+    {
+      key: 'ip',
+      header: 'IP / Gateway',
+      render: (i) =>
+        i.ip_addresses.length > 0 ? (
+          <div className="font-mono text-[11px] text-emerald-300 space-y-0.5">
+            {i.ip_addresses.map((ip) => (
+              <div key={ip}>{ip}</div>
+            ))}
+          </div>
+        ) : (
+          <span className="text-slate-500">—</span>
+        ),
+    },
+    {
+      key: 'status',
+      header: 'Status Link',
+      render: (i) =>
+        i.disabled ? (
+          <Badge tone="warning">Disabled</Badge>
+        ) : i.running ? (
+          <Badge tone="success">Running / Aktif</Badge>
+        ) : (
+          <Badge tone="danger">No Link / Down</Badge>
+        ),
+    },
+    {
+      key: 'traffic',
+      header: 'Rx / Tx',
+      align: 'right',
+      render: (i) => (
+        <div className="text-[11px] font-mono">
+          <div className="text-sky-300">Rx: {formatBytes(i.rx_byte)}</div>
+          <div className="text-emerald-300">Tx: {formatBytes(i.tx_byte)}</div>
+        </div>
+      ),
+    },
+  ];
+
+  const neighborColumns: DataColumn<LiveMikrotikNeighbor>[] = [
+    {
+      key: 'aksi',
+      header: 'Aksi',
+      render: (n) => (
+        <button
+          type="button"
+          onClick={() => {
+            setEditId(null);
+            setForm({
+              ...emptyVlanForm,
+              router_id: selectedRid ? String(selectedRid) : '',
+              role: 'infrastructure',
+              name: n.identity,
+              switch_device: `${n.identity}${n.board ? ` (${n.board})` : ''}`,
+              parent_interface: n.interface_name,
+              monitor_target_ip: n.address,
+              ip_subnet: n.address,
+            });
+            setShowModal(true);
+          }}
+          className="px-2 py-1 rounded-xs bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:border-emerald-400 text-[11px] cursor-pointer"
+        >
+          + Simpan ke Registry
+        </button>
+      ),
+    },
+    {
+      key: 'identity',
+      header: 'Identity Router / Switch',
+      render: (n) => (
+        <div>
+          <div className="font-semibold text-white">{n.identity}</div>
+          <div className="text-[11px] text-slate-400">
+            {n.platform} {n.board ? `• ${n.board}` : ''} {n.version ? `• v${n.version}` : ''}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'iface',
+      header: 'Port / Interface Terhubung',
+      render: (n) => <span className="font-mono text-sky-300">{n.interface_name || '—'}</span>,
+    },
+    {
+      key: 'addr',
+      header: 'IP & MAC Address',
+      render: (n) => (
+        <div className="font-mono text-[11px]">
+          <div className="text-emerald-300">{n.address || '—'}</div>
+          <div className="text-slate-400">{n.mac_address || '—'}</div>
         </div>
       ),
     },
@@ -546,13 +719,25 @@ export const VlanPage: React.FC = () => {
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <StatCard
+          label={liveSnap?.router_online ? `MikroTik Online (${liveSnap.identity})` : 'MikroTik & Interface Aktif'}
+          value={`${kpis.ifaceRunning} / ${kpis.ifaceTotal} iface`}
+          tone={liveSnap?.router_online ? 'emerald' : 'default'}
+        />
+        <StatCard
           label="Interface VLAN Live"
           value={`${kpis.liveActive} / ${kpis.liveTotal}`}
-          tone="emerald"
+          tone="sky"
         />
-        <StatCard label="Bridge VLAN Entries" value={liveSnap?.bridge_vlans.length || 0} tone="sky" />
-        <StatCard label="VLAN Pelanggan ISP" value={kpis.custCount} tone="sky" />
-        <StatCard label="VLAN Router & Switch" value={kpis.infraCount} tone="amber" />
+        <StatCard
+          label="Switch/Router Terdeteksi (MNDP)"
+          value={kpis.neighborsCount}
+          tone="amber"
+        />
+        <StatCard
+          label="Registry VLAN (Cust / Switch)"
+          value={`${kpis.custCount} / ${kpis.infraCount}`}
+          tone="sky"
+        />
       </div>
 
       {/* Filter & Actions Bar */}
@@ -604,10 +789,57 @@ export const VlanPage: React.FC = () => {
       {tab === 'live' && (
         <div className="space-y-5">
           {liveError && <AlertBanner variant="error" message={liveError} />}
+          {liveSnap?.router_online && (
+            <div className="p-3 rounded-xs bg-emerald-950/40 border border-emerald-800/70 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-emerald-200">
+                <Badge tone="success">MikroTik Aktif</Badge>
+                <span className="font-semibold text-white">{liveSnap.identity}</span>
+                {liveSnap.board_name && <span className="text-slate-300">• {liveSnap.board_name}</span>}
+                {liveSnap.version && <span className="text-slate-300">• RouterOS {liveSnap.version}</span>}
+                {liveSnap.uptime && <span className="text-slate-400">• Uptime {liveSnap.uptime}</span>}
+              </div>
+              <span className="text-slate-300">
+                {kpis.ifaceRunning}/{kpis.ifaceTotal} interface aktif • {kpis.neighborsCount} perangkat neighbor terdeteksi
+              </span>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <h2 className="font-semibold text-sm flex items-center gap-2 text-slate-200">
+              <Activity className="w-4 h-4 text-emerald-400" />
+              Semua Interface Aktif di MikroTik ({liveSnap?.identity || liveSnap?.router_name || '—'})
+            </h2>
+            <DataTable
+              columns={ifaceColumns}
+              data={filteredAllIfaces}
+              rowKey={(i) => i.name}
+              defaultPageSize={10}
+              emptyMessage={
+                liveLoading
+                  ? 'Membaca daftar interface dari MikroTik...'
+                  : 'Tidak ada data interface terbaca.'
+              }
+            />
+          </div>
+
+          <div className="space-y-2">
+            <h2 className="font-semibold text-sm flex items-center gap-2 text-slate-200">
+              <Server className="w-4 h-4 text-amber-400" />
+              Router &amp; Switch Lapangan Terdeteksi Otomatis (/ip/neighbor) ({filteredNeighbors.length})
+            </h2>
+            <DataTable
+              columns={neighborColumns}
+              data={filteredNeighbors}
+              rowKey={(n) => `${n.interface_name}-${n.mac_address}-${n.identity}`}
+              defaultPageSize={10}
+              emptyMessage="Belum ada perangkat MikroTik/Switch neighbor terdeteksi di MNDP/LLDP router ini."
+            />
+          </div>
+
           <div className="space-y-2">
             <h2 className="font-semibold text-sm flex items-center gap-2 text-slate-200">
               <Network className="w-4 h-4 text-sky-400" />
-              Interface VLAN Aktif di Router ({liveSnap?.router_name || '—'})
+              Interface VLAN (/interface/vlan) ({filteredLiveIfaces.length})
             </h2>
             <DataTable
               columns={liveColumns}
@@ -617,7 +849,7 @@ export const VlanPage: React.FC = () => {
               emptyMessage={
                 liveLoading
                   ? 'Membaca /interface/vlan dari MikroTik...'
-                  : 'Tidak ada interface VLAN pada router ini.'
+                  : 'Router aktif, namun belum ada /interface/vlan yang dikonfigurasi di router ini.'
               }
             />
           </div>
@@ -625,14 +857,14 @@ export const VlanPage: React.FC = () => {
           <div className="space-y-2">
             <h2 className="font-semibold text-sm flex items-center gap-2 text-slate-200">
               <Server className="w-4 h-4 text-indigo-400" />
-              Bridge VLAN Table (Port Trunk / Tagged &amp; Access / Untagged Switch)
+              Bridge &amp; Switch Chip VLAN Table ({filteredBridgeVlans.length})
             </h2>
             <DataTable
               columns={bridgeColumns}
               data={filteredBridgeVlans}
               rowKey={(b) => b.mikrotik_id || `${b.bridge}-${b.vlan_ids}`}
               defaultPageSize={10}
-              emptyMessage="Tidak ada entri /interface/bridge/vlan pada router ini."
+              emptyMessage="Tidak ada entri /interface/bridge/vlan maupun /interface/ethernet/switch/vlan pada router ini."
             />
           </div>
         </div>
