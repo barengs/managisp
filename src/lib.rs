@@ -4,5 +4,6 @@ pub mod crypto;
 pub mod env_bridge;
 pub mod mikrotik;
 pub mod models;
+pub mod olt;
 pub mod seed;
 pub mod services;

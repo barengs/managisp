@@ -500,3 +500,78 @@ export function formatBps(bps: number): string {
   }
   return `${val.toFixed(2)} ${units[i]}`;
 }
+
+export interface OltCliPreset {
+  label: string;
+  command: string;
+}
+
+export interface OltVendorMeta {
+  id: string;
+  name: string;
+  supported_modes: string[];
+  default_snmp_port: number;
+  default_cli_port: number;
+  enterprise_oid: string;
+  sample_models: string;
+  cli_presets: OltCliPreset[];
+}
+
+export interface OltDevice {
+  id: number;
+  router_id: number | null;
+  name: string;
+  vendor: string;
+  pon_mode: string;
+  model: string;
+  host: string;
+  management_protocol: 'snmp_telnet' | 'telnet' | 'snmp';
+  snmp_port: number;
+  snmp_community: string;
+  cli_port: number;
+  cli_username: string;
+  notes: string;
+  last_polled_at: string | null;
+  last_status: string;
+  last_message: string | null;
+  pon_port_count: number;
+  onu_online_count: number;
+  onu_offline_count: number;
+}
+
+export interface OltOnuRow {
+  id: number;
+  olt_id: number;
+  router_id: number | null;
+  ppp_secret_id: number | null;
+  secret_name: string | null;
+  nama_pengguna: string | null;
+  no_hp: string | null;
+  pon_port: string;
+  onu_index: string;
+  identifier: string;
+  name: string;
+  status: 'online' | 'offline' | 'los' | 'dying_gasp' | 'unknown';
+  rx_power_dbm: number | null;
+  tx_power_dbm: number | null;
+  distance_m: number | null;
+  last_reason: string | null;
+  updated_at: string;
+}
+
+export interface OltConnectionTestResult {
+  ok: boolean;
+  vendor: string;
+  host: string;
+  snmp_ok: boolean;
+  snmp_latency_ms: number | null;
+  sys_name: string | null;
+  sys_descr: string | null;
+  sys_uptime: string | null;
+  cli_tcp_ok: boolean;
+  cli_login_ok: boolean;
+  cli_latency_ms: number | null;
+  cli_banner: string | null;
+  pon_ports_detected: string[];
+  message: string;
+}

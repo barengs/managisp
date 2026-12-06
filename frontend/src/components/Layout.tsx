@@ -4,6 +4,7 @@ import {
   Activity,
   BarChart3,
   BookOpen,
+  Cable,
   Clock,
   Cpu,
   FileText,
@@ -124,6 +125,7 @@ export const Layout: React.FC = () => {
             Manajemen
           </div>
           {navLink('/sessions', 'Router Sessions', <Layers className="w-4 h-4" />)}
+          {navLink('/olts', 'OLT Multi-Vendor', <Cable className="w-4 h-4" />)}
           {navLink('/finance', 'Transaksi Keuangan', <Wallet className="w-4 h-4" />)}
           {navLink('/settings', 'Admin & Templates', <Settings className="w-4 h-4" />)}
 
@@ -146,6 +148,7 @@ export const Layout: React.FC = () => {
               {navLink(`/r/${routerId}/vouchers`, 'Voucher Batches', <Ticket className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/active`, 'Active / Hosts / IP', <Wifi className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/ppp`, 'PPP (Secret & Active)', <Shield className="w-4 h-4" />)}
+              {navLink(`/r/${routerId}/olts`, 'OLT & Monitoring ONU', <Cable className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/auto-isolir`, 'Auto Isolir PPPoE', <ShieldAlert className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/finance`, 'Keuangan & Tunggakan', <Wallet className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/network`, 'DHCP, Traffic & Sys', <Network className="w-4 h-4" />)}

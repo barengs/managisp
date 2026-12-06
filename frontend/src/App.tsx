@@ -8,6 +8,7 @@ import { HotspotProfilesPage } from './pages/HotspotProfilesPage';
 import { HotspotUsersPage } from './pages/HotspotUsersPage';
 import { LoginPage } from './pages/LoginPage';
 import { NetworkToolsPage } from './pages/NetworkToolsPage';
+import { OltPage } from './pages/OltPage';
 import { PppPage } from './pages/PppPage';
 import { AutoIsolirPage } from './pages/AutoIsolirPage';
 import { FinancePage } from './pages/FinancePage';
@@ -44,6 +45,7 @@ export function App() {
           <Route path="sessions" element={<SessionsPage />} />
           <Route path="finance" element={<FinancePage />} />
           <Route path="finance/master" element={<FinanceMasterPage />} />
+          <Route path="olts" element={<OltPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="r/:routerId/dashboard" element={<DashboardPage />} />
           <Route path="r/:routerId/users" element={<HotspotUsersPage />} />
@@ -52,6 +54,7 @@ export function App() {
           <Route path="r/:routerId/vouchers" element={<VoucherBatchesPage />} />
           <Route path="r/:routerId/active" element={<HotspotActivePage />} />
           <Route path="r/:routerId/ppp" element={<PppPage />} />
+          <Route path="r/:routerId/olts" element={<OltPage />} />
           <Route path="r/:routerId/auto-isolir" element={<AutoIsolirPage />} />
           <Route path="r/:routerId/finance" element={<FinancePage />} />
           <Route path="r/:routerId/network" element={<NetworkToolsPage />} />

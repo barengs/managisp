@@ -7,6 +7,8 @@ pub mod hotspot_profiles;
 pub mod hotspot_vouchers;
 pub mod journal_entries;
 pub mod journal_lines;
+pub mod olt_devices;
+pub mod olt_onus;
 pub mod ppp_isolir_logs;
 pub mod ppp_isolir_settings;
 pub mod ppp_profiles;

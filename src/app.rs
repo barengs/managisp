@@ -55,6 +55,7 @@ impl Hooks for App {
             .add_route(controllers::network_system::routes())
             .add_route(controllers::reports::routes())
             .add_route(controllers::finance::routes())
+            .add_route(controllers::olt::routes())
             .add_route(controllers::ws::routes())
     }
 
