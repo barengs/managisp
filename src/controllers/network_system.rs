@@ -412,6 +412,7 @@ async fn list_ppp_secrets(
                 "original_profile": r.original_profile,
                 "auto_isolir_exempt": r.auto_isolir_exempt,
                 "is_free": r.is_free,
+                "credit_balance": r.credit_balance,
                 "billing_status": billing_status,
                 "sync_status": r.sync_status,
             })
@@ -480,6 +481,7 @@ async fn create_ppp_secret(
         original_profile: Set(None),
         auto_isolir_exempt: Set(body.auto_isolir_exempt.unwrap_or(false)),
         is_free: Set(body.is_free.unwrap_or(false)),
+        credit_balance: Set(0),
         sync_status: Set(sync_status.clone()),
         last_synced_at: Set(last_synced),
         updated_at: Set(now),

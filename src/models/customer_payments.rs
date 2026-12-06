@@ -13,6 +13,8 @@ pub struct Model {
     pub payment_number: String,
     pub gross_amount: i64,
     pub discount_amount: i64,
+    pub credit_added: i64,
+    pub credit_used: i64,
     pub amount: i64,
     pub payment_method: String,
     pub cash_account_id: i32,

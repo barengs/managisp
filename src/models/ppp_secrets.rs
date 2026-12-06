@@ -28,6 +28,7 @@ pub struct Model {
     pub original_profile: Option<String>,
     pub auto_isolir_exempt: bool,
     pub is_free: bool,
+    pub credit_balance: i64,
     pub sync_status: String,
     pub last_synced_at: Option<DateTimeWithTimeZone>,
     pub updated_at: DateTimeWithTimeZone,

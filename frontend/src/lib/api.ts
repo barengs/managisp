@@ -127,6 +127,7 @@ export interface PppSecret {
   original_profile: string | null;
   auto_isolir_exempt: boolean;
   is_free: boolean;
+  credit_balance?: number;
   billing_status: PppBillingStatus;
   sync_status: string;
 }
@@ -299,6 +300,7 @@ export interface CustomerFinanceRow {
   is_isolated: boolean;
   auto_isolir_exempt: boolean;
   is_free: boolean;
+  credit_balance: number;
   billing_status: PppBillingStatus;
   total_billed: number;
   total_paid: number;
@@ -335,6 +337,8 @@ export interface CustomerPayment {
   amount: number;
   gross_amount?: number;
   discount_amount?: number;
+  credit_added?: number;
+  credit_used?: number;
   payment_method: string;
   cash_account_id: number;
   paid_at: string;

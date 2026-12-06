@@ -636,6 +636,7 @@ mod tests {
             original_profile: None,
             auto_isolir_exempt: exempt,
             is_free: false,
+            credit_balance: 0,
             sync_status: "synced".into(),
             last_synced_at: None,
             updated_at: now,

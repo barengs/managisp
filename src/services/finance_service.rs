@@ -25,6 +25,7 @@ pub const CODE_CASH_COLLECTOR: &str = "1102";
 pub const CODE_BANK: &str = "1103";
 pub const CODE_QRIS: &str = "1104";
 pub const CODE_AR_PPPOE: &str = "1201";
+pub const CODE_CUSTOMER_DEPOSIT: &str = "2101";
 pub const CODE_REV_PPPOE: &str = "4101";
 pub const CODE_REV_HOTSPOT: &str = "4102";
 pub const CODE_REV_INSTALL: &str = "4103";
@@ -527,6 +528,8 @@ pub struct GenerateInvoicesReport {
     pub skipped_no_price: usize,
     pub skipped_free: usize,
     pub total_billed: i64,
+    pub auto_paid_from_credit_count: usize,
+    pub total_credit_applied: i64,
 }
 
 fn default_due_date_for_period(
@@ -681,6 +684,150 @@ async fn insert_invoice_and_journal_in_txn(
     Ok(updated)
 }
 
+async fn apply_credit_balance_to_new_invoice_in_txn(
+    txn: &DatabaseTransaction,
+    router_id: i32,
+    inv: customer_invoices::Model,
+    secret: ppp_secrets::Model,
+    deposit_acc_id: i32,
+    ar_acc_id: i32,
+    entry_date: &str,
+    period_key: &str,
+    pay_seq: &mut u64,
+    created_by: &str,
+) -> Result<(customer_invoices::Model, ppp_secrets::Model, i64)> {
+    let owed = (inv.amount - inv.paid_amount).max(0);
+    if secret.credit_balance <= 0 || owed <= 0 {
+        return Ok((inv, secret, 0));
+    }
+
+    let credit_used = secret.credit_balance.min(owed);
+    let now = Utc::now().fixed_offset();
+    let new_paid_amount = inv.paid_amount + credit_used;
+    let is_paid_full = new_paid_amount >= inv.amount;
+    let inv_num = inv.invoice_number.clone();
+    let inv_id = inv.id;
+
+    let mut inv_am: customer_invoices::ActiveModel = inv.into_active_model();
+    inv_am.paid_amount = Set(new_paid_amount);
+    inv_am.status = Set(if is_paid_full { "paid" } else { "partial" }.to_string());
+    inv_am.updated_at = Set(now);
+    let updated_inv = inv_am.update(txn).await?;
+
+    let mut s_am: ppp_secrets::ActiveModel = secret.into_active_model();
+    let next_balance = *s_am.credit_balance.as_ref() - credit_used;
+    s_am.credit_balance = Set(next_balance);
+    s_am.updated_at = Set(now);
+    let updated_secret = s_am.update(txn).await?;
+
+    *pay_seq += 1;
+    let pay_num = unique_doc_number("SLD", period_key, *pay_seq);
+
+    let pay = customer_payments::ActiveModel {
+        router_id: Set(router_id),
+        ppp_secret_id: Set(updated_secret.id),
+        secret_name: Set(updated_secret.name.clone()),
+        invoice_id: Set(Some(inv_id)),
+        payment_number: Set(pay_num.clone()),
+        gross_amount: Set(credit_used),
+        discount_amount: Set(0),
+        credit_added: Set(0),
+        credit_used: Set(credit_used),
+        amount: Set(0),
+        payment_method: Set("saldo".to_string()),
+        cash_account_id: Set(deposit_acc_id),
+        paid_at: Set(now),
+        received_by: Set(created_by.to_string()),
+        notes: Set(format!("Potong saldo otomatis untuk {inv_num} ({period_key})")),
+        attachment_filename: Set(None),
+        journal_entry_id: Set(None),
+        status: Set("posted".to_string()),
+        created_at: Set(now),
+        ..Default::default()
+    }
+    .insert(txn)
+    .await?;
+
+    let jrn = post_journal_in_txn(
+        txn,
+        PostJournalRequest {
+            router_id: Some(router_id),
+            entry_date: entry_date.to_string(),
+            description: format!(
+                "Potong saldo otomatis {pay_num} — {} untuk {inv_num}",
+                updated_secret.name
+            ),
+            source_type: "saldo_auto_deduct".to_string(),
+            source_id: Some(pay.id),
+            transaction_type_code: None,
+            attachment_filename: None,
+            created_by: created_by.to_string(),
+            lines: vec![
+                JournalLineInput {
+                    account_id: deposit_acc_id,
+                    debit: credit_used,
+                    credit: 0,
+                    memo: format!("Pakai saldo pelanggan {} ({inv_num})", updated_secret.name),
+                },
+                JournalLineInput {
+                    account_id: ar_acc_id,
+                    debit: 0,
+                    credit: credit_used,
+                    memo: format!("Pelunasan piutang dari saldo ({inv_num})"),
+                },
+            ],
+        },
+    )
+    .await?;
+
+    let mut pay_am: customer_payments::ActiveModel = pay.into_active_model();
+    pay_am.journal_entry_id = Set(Some(jrn.id));
+    pay_am.update(txn).await?;
+
+    Ok((updated_inv, updated_secret, credit_used))
+}
+
+async fn extend_paid_until_if_clear(
+    db: &DatabaseConnection,
+    router_id: i32,
+    secret: ppp_secrets::Model,
+    settings: &ppp_isolir_settings::Model,
+    months: i32,
+    reason: &str,
+) -> Result<(Option<DateTime<FixedOffset>>, bool)> {
+    let remaining_overdue = customer_invoices::Entity::find()
+        .filter(customer_invoices::Column::RouterId.eq(router_id))
+        .filter(customer_invoices::Column::PppSecretId.eq(secret.id))
+        .filter(customer_invoices::Column::Status.eq("overdue"))
+        .count(db)
+        .await?;
+
+    if remaining_overdue > 0 {
+        return Ok((secret.paid_until, false));
+    }
+
+    let now = Utc::now().fixed_offset();
+    let next_pu = compute_next_paid_until(
+        now,
+        secret.paid_until,
+        settings,
+        secret.billing_cycle_day,
+        months.max(1),
+    );
+    let was_isolated = secret.is_isolated;
+    let mut s_am: ppp_secrets::ActiveModel = secret.into_active_model();
+    s_am.paid_until = Set(Some(next_pu));
+    s_am.updated_at = Set(now);
+    let updated_secret = s_am.update(db).await?;
+
+    let mut unisolated = false;
+    if was_isolated {
+        unisolate_secret(db, router_id, updated_secret, settings, reason).await?;
+        unisolated = true;
+    }
+    Ok((Some(next_pu), unisolated))
+}
+
 pub async fn generate_invoices_for_router(
     db: &DatabaseConnection,
     router_id: i32,
@@ -715,17 +862,22 @@ pub async fn generate_invoices_for_router(
     let txn = db.begin().await?;
     let ar_acc = get_account_by_code(&txn, CODE_AR_PPPOE).await?;
     let rev_acc = get_account_by_code(&txn, CODE_REV_PPPOE).await?;
+    let deposit_acc = get_account_by_code(&txn, CODE_CUSTOMER_DEPOSIT).await?;
 
     let mut inv_count = customer_invoices::Entity::find()
         .filter(customer_invoices::Column::PeriodKey.eq(&period_key))
         .count(&txn)
         .await?;
+    let mut pay_seq = customer_payments::Entity::find().count(&txn).await?;
 
     let mut generated_count = 0usize;
     let mut skipped_existing = 0usize;
     let mut skipped_no_price = 0usize;
     let mut skipped_free = 0usize;
     let mut total_billed: i64 = 0;
+    let mut auto_paid_from_credit_count = 0usize;
+    let mut total_credit_applied: i64 = 0;
+    let mut settled_full_secrets: Vec<(ppp_secrets::Model, String)> = Vec::new();
 
     for s in secrets {
         if s.is_free {
@@ -756,15 +908,16 @@ pub async fn generate_invoices_for_router(
             s.original_profile.as_deref().unwrap_or(&s.profile)
         } else {
             &s.profile
-        };
+        }
+        .to_string();
 
         inv_count += 1;
         let due_date = default_due_date_for_period(&period_key, &settings, s.billing_cycle_day);
-        insert_invoice_and_journal_in_txn(
+        let inv = insert_invoice_and_journal_in_txn(
             &txn,
             router_id,
             &s,
-            pkg_label,
+            &pkg_label,
             &period_key,
             &due_date,
             &entry_date,
@@ -778,11 +931,46 @@ pub async fn generate_invoices_for_router(
         )
         .await?;
 
+        let (inv_after, secret_after, used) = apply_credit_balance_to_new_invoice_in_txn(
+            &txn,
+            router_id,
+            inv,
+            s,
+            deposit_acc.id,
+            ar_acc.id,
+            &entry_date,
+            &period_key,
+            &mut pay_seq,
+            created_by,
+        )
+        .await?;
+
+        if used > 0 {
+            auto_paid_from_credit_count += 1;
+            total_credit_applied += used;
+            if inv_after.status == "paid" {
+                settled_full_secrets.push((secret_after, inv_after.invoice_number));
+            }
+        }
+
         generated_count += 1;
         total_billed += amount;
     }
 
     txn.commit().await?;
+
+    for (sec, inv_num) in settled_full_secrets {
+        let _ = extend_paid_until_if_clear(
+            db,
+            router_id,
+            sec,
+            &settings,
+            1,
+            &format!("Lunas otomatis dari saldo ({inv_num})"),
+        )
+        .await;
+    }
+
     Ok(GenerateInvoicesReport {
         period_key,
         generated_count,
@@ -790,6 +978,8 @@ pub async fn generate_invoices_for_router(
         skipped_no_price,
         skipped_free,
         total_billed,
+        auto_paid_from_credit_count,
+        total_credit_applied,
     })
 }
 
@@ -867,11 +1057,13 @@ pub async fn create_single_invoice_for_customer(
     let txn = db.begin().await?;
     let ar_acc = get_account_by_code(&txn, CODE_AR_PPPOE).await?;
     let rev_acc = get_account_by_code(&txn, CODE_REV_PPPOE).await?;
+    let deposit_acc = get_account_by_code(&txn, CODE_CUSTOMER_DEPOSIT).await?;
     let inv_count = customer_invoices::Entity::find()
         .filter(customer_invoices::Column::PeriodKey.eq(&period_key))
         .count(&txn)
         .await?
         + 1;
+    let mut pay_seq = customer_payments::Entity::find().count(&txn).await?;
 
     let inv = insert_invoice_and_journal_in_txn(
         &txn,
@@ -890,8 +1082,35 @@ pub async fn create_single_invoice_for_customer(
         notes,
     )
     .await?;
+
+    let (inv_after, secret_after, credit_used) = apply_credit_balance_to_new_invoice_in_txn(
+        &txn,
+        router_id,
+        inv,
+        secret,
+        deposit_acc.id,
+        ar_acc.id,
+        &entry_date,
+        &period_key,
+        &mut pay_seq,
+        created_by,
+    )
+    .await?;
     txn.commit().await?;
-    Ok(inv)
+
+    if credit_used > 0 && inv_after.status == "paid" {
+        let _ = extend_paid_until_if_clear(
+            db,
+            router_id,
+            secret_after,
+            &settings,
+            1,
+            &format!("Lunas otomatis dari saldo ({})", inv_after.invoice_number),
+        )
+        .await;
+    }
+
+    Ok(inv_after)
 }
 
 pub async fn refresh_overdue_invoices(db: &DatabaseConnection, router_id: i32) -> Result<usize> {
@@ -930,6 +1149,7 @@ pub struct RecordPaymentInput {
     pub invoice_id: Option<i32>,
     pub amount: i64,
     pub discount_amount: i64,
+    pub use_credit_balance: bool,
     pub payment_method: String,
     pub cash_account_id: Option<i32>,
     pub months: Option<i32>,
@@ -944,6 +1164,9 @@ pub struct RecordPaymentResult {
     pub journal_entry_number: String,
     pub settled_invoice_amount: i64,
     pub advance_amount: i64,
+    pub credit_added: i64,
+    pub credit_used: i64,
+    pub new_credit_balance: i64,
     pub unisolated: bool,
     pub new_paid_until: Option<DateTime<FixedOffset>>,
 }
@@ -956,21 +1179,24 @@ pub async fn record_customer_payment(
     if input.amount < 0 || input.discount_amount < 0 {
         return Err(Error::BadRequest("Nominal pembayaran dan diskon tidak boleh negatif".into()));
     }
-    let gross_amount = input
-        .amount
-        .checked_add(input.discount_amount)
-        .ok_or_else(|| Error::BadRequest("Overflow nominal pembayaran".into()))?;
-    if gross_amount <= 0 {
-        return Err(Error::BadRequest("Total nilai pembayaran + diskon harus lebih dari 0".into()));
-    }
     ensure_default_coa(db).await?;
     let settings = get_or_create_isolir_settings(db, router_id).await?;
+    let profile_prices = load_profile_price_map(db, router_id).await?;
 
     let secret = ppp_secrets::Entity::find_by_id(input.ppp_secret_id)
         .filter(ppp_secrets::Column::RouterId.eq(router_id))
         .one(db)
         .await?
         .ok_or(Error::NotFound)?;
+
+    let (resolved_unit_price, _, _) = resolve_customer_monthly_tariff(
+        secret.monthly_price,
+        &secret.profile,
+        secret.original_profile.as_deref(),
+        secret.is_isolated,
+        &profile_prices,
+        None,
+    );
 
     let txn = db.begin().await?;
     let cash_acc = match input.cash_account_id {
@@ -989,6 +1215,7 @@ pub async fn record_customer_payment(
     };
     let ar_acc = get_account_by_code(&txn, CODE_AR_PPPOE).await?;
     let rev_acc = get_account_by_code(&txn, CODE_REV_PPPOE).await?;
+    let deposit_acc = get_account_by_code(&txn, CODE_CUSTOMER_DEPOSIT).await?;
     let disc_acc = if input.discount_amount > 0 {
         Some(get_account_by_code(&txn, CODE_REV_DISCOUNT).await?)
     } else {
@@ -1011,12 +1238,53 @@ pub async fn record_customer_payment(
         targets.sort_by_key(|i| if i.id == target_id { 0 } else { 1 });
     }
 
+    let total_owed_invoices: i64 = targets.iter().map(|i| (i.amount - i.paid_amount).max(0)).sum();
+    let is_topup_only = input.months == Some(0) && total_owed_invoices == 0;
+    let direct_expected_charge = if total_owed_invoices > 0 || is_topup_only {
+        0
+    } else {
+        let months_i64 = input.months.unwrap_or(1).max(1) as i64;
+        resolved_unit_price.unwrap_or(0).saturating_mul(months_i64)
+    };
+
+    if is_topup_only && input.discount_amount > 0 {
+        return Err(Error::BadRequest("Top up saldo tidak dapat menggunakan diskon".into()));
+    }
+    if total_owed_invoices > 0 && input.discount_amount > total_owed_invoices {
+        return Err(Error::BadRequest("Diskon tidak boleh melebihi total tagihan aktif".into()));
+    }
+    if total_owed_invoices == 0 && direct_expected_charge > 0 && input.discount_amount > direct_expected_charge {
+        return Err(Error::BadRequest("Diskon tidak boleh melebihi biaya paket".into()));
+    }
+
+    let credit_used_now = if input.use_credit_balance && secret.credit_balance > 0 {
+        let applicable_bill = if total_owed_invoices > 0 {
+            total_owed_invoices
+        } else {
+            direct_expected_charge
+        };
+        let remaining_after_disc = (applicable_bill - input.discount_amount).max(0);
+        secret.credit_balance.min(remaining_after_disc)
+    } else {
+        0
+    };
+
+    let total_effective = input
+        .amount
+        .checked_add(input.discount_amount)
+        .and_then(|v| v.checked_add(credit_used_now))
+        .ok_or_else(|| Error::BadRequest("Overflow nominal pembayaran".into()))?;
+    if total_effective <= 0 {
+        return Err(Error::BadRequest("Total nilai pembayaran harus lebih dari 0".into()));
+    }
+    let gross_amount = input.amount + input.discount_amount;
+
     let now_wib = today_wib();
     let entry_date = now_wib.format("%Y-%m-%d").to_string();
     let period_key = period_key_from_date(&entry_date)?;
     let now = Utc::now().fixed_offset();
 
-    let mut remaining = gross_amount;
+    let mut remaining = total_effective;
     let mut settled_against_ar: i64 = 0;
     let mut primary_invoice_id = input.invoice_id;
     let mut fully_paid_count = 0i32;
@@ -1049,7 +1317,20 @@ pub async fn record_customer_payment(
         am.update(&txn).await?;
     }
 
-    let advance_amount = remaining;
+    let (direct_revenue, credit_added) = if remaining <= 0 {
+        (0, 0)
+    } else if settled_against_ar > 0 || is_topup_only {
+        // Any excess above open invoices (or pure top-up) goes straight into customer Saldo
+        (0, remaining)
+    } else if direct_expected_charge > 0 {
+        // Paid without pre-existing invoice: recognize current period up to package charge, excess -> Saldo
+        let rev = remaining.min(direct_expected_charge);
+        let extra = (remaining - rev).max(0);
+        (rev, extra)
+    } else {
+        (remaining, 0)
+    };
+
     let mut j_lines = Vec::new();
     if input.amount > 0 {
         j_lines.push(JournalLineInput {
@@ -1069,6 +1350,14 @@ pub async fn record_customer_payment(
             });
         }
     }
+    if credit_used_now > 0 {
+        j_lines.push(JournalLineInput {
+            account_id: deposit_acc.id,
+            debit: credit_used_now,
+            credit: 0,
+            memo: format!("Pakai saldo pelanggan {}", secret.name),
+        });
+    }
     if settled_against_ar > 0 {
         j_lines.push(JournalLineInput {
             account_id: ar_acc.id,
@@ -1077,12 +1366,20 @@ pub async fn record_customer_payment(
             memo: format!("Pelunasan piutang {}", secret.name),
         });
     }
-    if advance_amount > 0 {
+    if direct_revenue > 0 {
         j_lines.push(JournalLineInput {
             account_id: rev_acc.id,
             debit: 0,
-            credit: advance_amount,
+            credit: direct_revenue,
             memo: format!("Pembayaran langganan PPPoE {}", secret.name),
+        });
+    }
+    if credit_added > 0 {
+        j_lines.push(JournalLineInput {
+            account_id: deposit_acc.id,
+            debit: 0,
+            credit: credit_added,
+            memo: format!("Kelebihan bayar masuk saldo {}", secret.name),
         });
     }
 
@@ -1097,6 +1394,8 @@ pub async fn record_customer_payment(
         payment_number: Set(pay_num.clone()),
         gross_amount: Set(gross_amount),
         discount_amount: Set(input.discount_amount),
+        credit_added: Set(credit_added),
+        credit_used: Set(credit_used_now),
         amount: Set(input.amount),
         payment_method: Set(input.payment_method),
         cash_account_id: Set(cash_acc.id),
@@ -1112,13 +1411,24 @@ pub async fn record_customer_payment(
     .insert(&txn)
     .await?;
 
-    let jrn_desc = if input.discount_amount > 0 {
-        format!(
-            "Pembayaran PPPoE {pay_num} — {} (Diskon Rp {})",
-            secret.name, input.discount_amount
-        )
-    } else {
+    let mut desc_extras = Vec::new();
+    if input.discount_amount > 0 {
+        desc_extras.push(format!("Diskon Rp {}", input.discount_amount));
+    }
+    if credit_added > 0 {
+        desc_extras.push(format!("Masuk Saldo Rp {credit_added}"));
+    }
+    if credit_used_now > 0 {
+        desc_extras.push(format!("Pakai Saldo Rp {credit_used_now}"));
+    }
+    let jrn_desc = if desc_extras.is_empty() {
         format!("Pembayaran PPPoE {pay_num} — {}", secret.name)
+    } else {
+        format!(
+            "Pembayaran PPPoE {pay_num} — {} ({})",
+            secret.name,
+            desc_extras.join(", ")
+        )
     };
 
     let jrn = post_journal_in_txn(
@@ -1141,53 +1451,42 @@ pub async fn record_customer_payment(
     pay_am.journal_entry_id = Set(Some(jrn.id));
     let saved_pay = pay_am.update(&txn).await?;
 
+    let new_credit_balance = (secret.credit_balance - credit_used_now + credit_added).max(0);
+    let updated_secret = if new_credit_balance != secret.credit_balance {
+        let mut s_am: ppp_secrets::ActiveModel = secret.into_active_model();
+        s_am.credit_balance = Set(new_credit_balance);
+        s_am.updated_at = Set(now);
+        s_am.update(&txn).await?
+    } else {
+        secret
+    };
+
     txn.commit().await?;
 
-    // Check remaining arrears after payment; extend paid_until & un-isolate if no overdue remains
-    let remaining_overdue = customer_invoices::Entity::find()
-        .filter(customer_invoices::Column::RouterId.eq(router_id))
-        .filter(customer_invoices::Column::PppSecretId.eq(secret.id))
-        .filter(customer_invoices::Column::Status.eq("overdue"))
-        .count(db)
-        .await?;
-
     let months = input.months.unwrap_or(fully_paid_count.max(1));
-    let mut new_paid_until = secret.paid_until;
+    let mut new_paid_until = updated_secret.paid_until;
     let mut unisolated = false;
 
-    if remaining_overdue == 0 {
-        let next_pu = compute_next_paid_until(
-            now,
-            secret.paid_until,
+    if settled_against_ar > 0 || direct_revenue > 0 {
+        (new_paid_until, unisolated) = extend_paid_until_if_clear(
+            db,
+            router_id,
+            updated_secret,
             &settings,
-            secret.billing_cycle_day,
             months,
-        );
-        new_paid_until = Some(next_pu);
-        let was_isolated = secret.is_isolated;
-        let mut s_am: ppp_secrets::ActiveModel = secret.into_active_model();
-        s_am.paid_until = Set(Some(next_pu));
-        s_am.updated_at = Set(now);
-        let updated_secret = s_am.update(db).await?;
-
-        if was_isolated {
-            unisolate_secret(
-                db,
-                router_id,
-                updated_secret,
-                &settings,
-                &format!("Lunas melalui pembayaran {pay_num}"),
-            )
-            .await?;
-            unisolated = true;
-        }
+            &format!("Lunas melalui pembayaran {pay_num}"),
+        )
+        .await?;
     }
 
     Ok(RecordPaymentResult {
         payment: saved_pay,
         journal_entry_number: jrn.entry_number,
         settled_invoice_amount: settled_against_ar,
-        advance_amount,
+        advance_amount: direct_revenue + credit_added,
+        credit_added,
+        credit_used: credit_used_now,
+        new_credit_balance,
         unisolated,
         new_paid_until,
     })
@@ -1337,6 +1636,7 @@ pub struct CustomerFinanceRow {
     pub is_isolated: bool,
     pub auto_isolir_exempt: bool,
     pub is_free: bool,
+    pub credit_balance: i64,
     pub billing_status: BillingStatus,
     pub total_billed: i64,
     pub total_paid: i64,
@@ -1450,6 +1750,7 @@ pub async fn get_customer_billing_overview(
                 is_isolated: s.is_isolated,
                 auto_isolir_exempt: s.auto_isolir_exempt,
                 is_free: s.is_free,
+                credit_balance: s.credit_balance,
                 billing_status: b_status,
                 total_billed,
                 total_paid,
@@ -1917,5 +2218,60 @@ mod tests {
             JournalLineInput { account_id: 5, debit: 0, credit: 100_000, memo: "Piutang".into() },
         ];
         assert_eq!(validate_balanced_lines(&lines).unwrap(), 100_000);
+    }
+
+    #[test]
+    fn balances_overpayment_to_deposit_and_next_month_auto_deduction() {
+        let now = Utc::now().fixed_offset();
+        let acc = |id, code: &str, ty: &str, nb: &str| finance_accounts::Model {
+            id,
+            parent_id: None,
+            level: 3,
+            code: code.into(),
+            name: code.into(),
+            account_type: ty.into(),
+            normal_balance: nb.into(),
+            is_header: false,
+            is_cash_bank: id == 1,
+            is_system: true,
+            active: true,
+            created_at: now,
+        };
+        let accounts = vec![
+            acc(1, "1101", "asset", "debit"),
+            acc(2, "1201", "asset", "debit"),
+            acc(3, "2101", "liability", "credit"),
+            acc(4, "4101", "revenue", "credit"),
+        ];
+        // Month 1: Invoice 100k, customer pays 150k cash (100k settles AR + 50k excess -> 2101 deposit)
+        // Month 2: Invoice 100k, auto-deducts 50k from 2101 deposit -> 50k AR remains
+        let m1_overpay = vec![
+            JournalLineInput { account_id: 1, debit: 150_000, credit: 0, memo: "Kas".into() },
+            JournalLineInput { account_id: 2, debit: 0, credit: 100_000, memo: "Piutang".into() },
+            JournalLineInput { account_id: 3, debit: 0, credit: 50_000, memo: "Deposit".into() },
+        ];
+        assert_eq!(validate_balanced_lines(&m1_overpay).unwrap(), 150_000);
+
+        let lines = vec![
+            (2, 100_000, 0),
+            (4, 0, 100_000),
+            (1, 150_000, 0),
+            (2, 0, 100_000),
+            (3, 0, 50_000),
+            (2, 100_000, 0),
+            (4, 0, 100_000),
+            (3, 50_000, 0),
+            (2, 0, 50_000),
+        ];
+        let rows = aggregate_account_balances(&accounts, &lines);
+        let cash = rows.iter().find(|r| r.code == "1101").unwrap().balance;
+        let ar = rows.iter().find(|r| r.code == "1201").unwrap().balance;
+        let deposit = rows.iter().find(|r| r.code == "2101").unwrap().balance;
+        let rev = rows.iter().find(|r| r.code == "4101").unwrap().balance;
+        assert_eq!(cash, 150_000);
+        assert_eq!(ar, 50_000);
+        assert_eq!(deposit, 0);
+        assert_eq!(rev, 200_000);
+        assert_eq!(cash + ar, deposit + rev);
     }
 }

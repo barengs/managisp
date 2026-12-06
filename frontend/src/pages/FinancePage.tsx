@@ -111,7 +111,7 @@ export const FinancePage: React.FC = () => {
 
   const [searchText, setSearchText] = useState('');
   const [custFilter, setCustFilter] = useState<
-    'all' | 'menunggak' | 'isolated' | 'lunas' | 'belum_lunas' | 'bebas_biaya'
+    'all' | 'menunggak' | 'isolated' | 'lunas' | 'belum_lunas' | 'bebas_biaya' | 'has_credit'
   >('all');
 
   const [msg, setMsg] = useState<string | null>(null);
@@ -120,9 +120,11 @@ export const FinancePage: React.FC = () => {
   // Payment modal
   const [payTarget, setPayTarget] = useState<CustomerFinanceRow | null>(null);
   const [payForm, setPayForm] = useState({
-    subtotal: '',
+    billAmount: '',
+    paidAmount: '',
     discountType: 'rp' as 'rp' | 'percent',
     discountValue: '',
+    useCreditBalance: false,
     payment_method: 'cash',
     cash_account_id: '',
     months: 1,
@@ -234,22 +236,41 @@ export const FinancePage: React.FC = () => {
   }, [customers]);
 
   const paySummary = useMemo(() => {
-    const subtotalNum = Math.max(0, Number(payForm.subtotal) || 0);
-    const rawDisc = Math.max(0, Number(payForm.discountValue) || 0);
+    const billNum = Math.max(0, Number(payForm.billAmount) || 0);
+    const isTopUp = payTarget ? payTarget.total_arrears === 0 && payForm.months === 0 : false;
+    const rawDisc = isTopUp ? 0 : Math.max(0, Number(payForm.discountValue) || 0);
     const computedDisc =
       payForm.discountType === 'percent'
-        ? Math.round((subtotalNum * Math.min(100, rawDisc)) / 100)
+        ? Math.round((billNum * Math.min(100, rawDisc)) / 100)
         : rawDisc;
-    const discountNum = Math.min(subtotalNum, computedDisc);
-    const netAmount = Math.max(0, subtotalNum - discountNum);
-    return { subtotalNum, discountNum, netAmount };
-  }, [payForm.subtotal, payForm.discountType, payForm.discountValue]);
+    const discountNum = Math.min(billNum, computedDisc);
+    const netAfterDisc = Math.max(0, billNum - discountNum);
+    const availableCredit = payTarget?.credit_balance || 0;
+    const creditUsedNow =
+      !isTopUp && payForm.useCreditBalance && availableCredit > 0
+        ? Math.min(availableCredit, netAfterDisc)
+        : 0;
+    const cashNeeded = Math.max(0, netAfterDisc - creditUsedNow);
+    const paidCashNum = Math.max(0, Number(payForm.paidAmount) || 0);
+    const creditAdded = isTopUp ? paidCashNum : Math.max(0, paidCashNum - cashNeeded);
+    return {
+      isTopUp,
+      billNum,
+      discountNum,
+      netAfterDisc,
+      creditUsedNow,
+      cashNeeded,
+      paidCashNum,
+      creditAdded,
+    };
+  }, [payTarget, payForm.billAmount, payForm.paidAmount, payForm.discountType, payForm.discountValue, payForm.useCreditBalance, payForm.months]);
 
   const filteredCustomers = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return customers.filter((c) => {
       if (custFilter === 'isolated' && !c.is_isolated) return false;
       if (custFilter === 'bebas_biaya' && !c.is_free) return false;
+      if (custFilter === 'has_credit' && (c.credit_balance || 0) <= 0) return false;
       if (custFilter === 'menunggak' && c.payment_status !== 'menunggak') return false;
       if (custFilter === 'lunas' && c.payment_status !== 'lunas') return false;
       if (custFilter === 'belum_lunas' && c.payment_status !== 'belum_lunas' && c.payment_status !== 'cicil') {
@@ -481,6 +502,7 @@ export const FinancePage: React.FC = () => {
                 <option value="belum_lunas">Belum Lunas / Cicil</option>
                 <option value="isolated">Sedang Terisolir</option>
                 <option value="lunas">Lunas</option>
+                <option value="has_credit">Punya Saldo Deposit</option>
                 <option value="bebas_biaya">Bebas Biaya / Gratis</option>
               </select>
             </div>
@@ -542,6 +564,7 @@ export const FinancePage: React.FC = () => {
                   <th className="p-3">Paket &amp; Tarif</th>
                   <th className="p-3">Status Pembayaran</th>
                   <th className="p-3">Status Isolir</th>
+                  <th className="p-3 text-right">Saldo</th>
                   <th className="p-3 text-right">Tunggakan</th>
                   <th className="p-3 text-right">Total Terbayar</th>
                 </tr>
@@ -551,13 +574,17 @@ export const FinancePage: React.FC = () => {
                   <tr key={c.secret_id} className="hover:bg-slate-800/30">
                     <td className="p-3 flex items-center gap-1.5">
                       <button
-                        title="Catat Pembayaran"
+                        title="Catat Pembayaran / Top Up Saldo"
                         onClick={() => {
+                          const defaultBill =
+                            c.total_arrears > 0 ? c.total_arrears : c.monthly_price || 0;
                           setPayTarget(c);
                           setPayForm({
-                            subtotal: String(c.total_arrears > 0 ? c.total_arrears : c.monthly_price || ''),
+                            billAmount: defaultBill > 0 ? String(defaultBill) : '',
+                            paidAmount: defaultBill > 0 ? String(defaultBill) : '',
                             discountType: 'rp',
                             discountValue: '',
+                            useCreditBalance: false,
                             payment_method: 'cash',
                             cash_account_id: cashAccounts[0] ? String(cashAccounts[0].id) : '',
                             months: 1,
@@ -680,6 +707,14 @@ export const FinancePage: React.FC = () => {
                       )}
                     </td>
                     <td className="p-3 text-right text-xs">
+                      <div className={`font-semibold ${(c.credit_balance || 0) > 0 ? 'text-cyan-300' : 'text-slate-500'}`}>
+                        {formatCurrency(c.credit_balance || 0, currency)}
+                      </div>
+                      {(c.credit_balance || 0) > 0 && (
+                        <div className="text-[10px] text-cyan-400/80">Potong otomatis</div>
+                      )}
+                    </td>
+                    <td className="p-3 text-right text-xs">
                       <div className={`font-semibold ${c.total_arrears > 0 ? 'text-rose-400' : 'text-slate-400'}`}>
                         {formatCurrency(c.total_arrears, currency)}
                       </div>
@@ -696,7 +731,7 @@ export const FinancePage: React.FC = () => {
                 ))}
                 {filteredCustomers.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="p-8 text-center text-slate-500 text-xs">
+                    <td colSpan={8} className="p-8 text-center text-slate-500 text-xs">
                       <Users className="w-7 h-7 mx-auto mb-2 opacity-40" />
                       Belum ada data pelanggan PPPoE pada router ini.
                     </td>
@@ -847,7 +882,15 @@ export const FinancePage: React.FC = () => {
                       <td className="p-3 font-mono">{p.payment_number}</td>
                       <td className="p-3 text-slate-400">{new Date(p.paid_at).toLocaleString('id-ID')}</td>
                       <td className="p-3 font-medium">{p.secret_name}</td>
-                      <td className="p-3 uppercase">{p.payment_method}</td>
+                      <td className="p-3 uppercase">
+                        {p.payment_method === 'saldo' ? (
+                          <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-semibold bg-cyan-950 text-cyan-300 border border-cyan-800/70">
+                            SALDO OTOMATIS
+                          </span>
+                        ) : (
+                          p.payment_method
+                        )}
+                      </td>
                       <td className="p-3 text-right">
                         <div className="text-emerald-300 font-semibold">
                           {formatCurrency(p.amount, currency)}
@@ -856,6 +899,16 @@ export const FinancePage: React.FC = () => {
                           <div className="text-[10px] text-amber-300">
                             Tagihan {formatCurrency(p.gross_amount || p.amount + (p.discount_amount || 0), currency)} • Diskon{' '}
                             {formatCurrency(p.discount_amount || 0, currency)}
+                          </div>
+                        )}
+                        {(p.credit_added || 0) > 0 && (
+                          <div className="text-[10px] text-cyan-300">
+                            +Masuk Saldo {formatCurrency(p.credit_added || 0, currency)}
+                          </div>
+                        )}
+                        {(p.credit_used || 0) > 0 && (
+                          <div className="text-[10px] text-cyan-300">
+                            Pakai Saldo {formatCurrency(p.credit_used || 0, currency)}
                           </div>
                         )}
                       </td>
@@ -1665,21 +1718,25 @@ export const FinancePage: React.FC = () => {
             onSubmit={async (e) => {
               e.preventDefault();
               setErrMsg(null);
-              if (paySummary.subtotalNum <= 0) {
-                setErrMsg('Nominal tagihan / pelunasan harus lebih besar dari Rp 0');
+              if (paySummary.paidCashNum <= 0 && paySummary.discountNum <= 0 && paySummary.creditUsedNow <= 0) {
+                setErrMsg('Nominal pembayaran harus lebih besar dari Rp 0');
                 return;
               }
               try {
                 const res = await api<{
                   journal_entry_number: string;
+                  credit_added: number;
+                  credit_used: number;
+                  new_credit_balance: number;
                   unisolated: boolean;
                   payment: CustomerPayment;
                 }>(`/api/routers/${selectedRid}/finance/payments`, {
                   method: 'POST',
                   body: JSON.stringify({
                     ppp_secret_id: payTarget.secret_id,
-                    amount: paySummary.netAmount,
+                    amount: paySummary.paidCashNum,
                     discount_amount: paySummary.discountNum,
+                    use_credit_balance: payForm.useCreditBalance,
                     payment_method: payForm.payment_method,
                     cash_account_id: payForm.cash_account_id ? Number(payForm.cash_account_id) : null,
                     months: Number(payForm.months),
@@ -1687,12 +1744,19 @@ export const FinancePage: React.FC = () => {
                     attachment_filename: payForm.attachment_filename || null,
                   }),
                 });
-                const discNote =
-                  paySummary.discountNum > 0
-                    ? ` (termasuk diskon ${formatCurrency(paySummary.discountNum, currency)})`
-                    : '';
+                const notesParts: string[] = [];
+                if (paySummary.discountNum > 0) {
+                  notesParts.push(`diskon ${formatCurrency(paySummary.discountNum, currency)}`);
+                }
+                if (res.credit_added > 0) {
+                  notesParts.push(`kelebihan ${formatCurrency(res.credit_added, currency)} masuk saldo`);
+                }
+                if (res.credit_used > 0) {
+                  notesParts.push(`pakai saldo ${formatCurrency(res.credit_used, currency)}`);
+                }
+                const extraNote = notesParts.length > 0 ? ` (${notesParts.join(', ')})` : '';
                 setMsg(
-                  `Pembayaran ${res.payment.payment_number} (${res.journal_entry_number}) dicatat${discNote}.${
+                  `Pembayaran ${res.payment.payment_number} (${res.journal_entry_number}) dicatat${extraNote}.${
                     res.unisolated ? ' Isolir pelanggan otomatis dibuka!' : ''
                   }`,
                 );
@@ -1702,7 +1766,7 @@ export const FinancePage: React.FC = () => {
                 setErrMsg(err instanceof Error ? err.message : 'Gagal mencatat pembayaran');
               }
             }}
-            className="bg-slate-900 border border-slate-700 rounded-xs w-full max-w-lg p-6 space-y-4 text-sm shadow-2xl"
+            className="bg-slate-900 border border-slate-700 rounded-xs w-full max-w-lg p-6 space-y-4 text-sm shadow-2xl max-h-[92vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div>
@@ -1711,7 +1775,8 @@ export const FinancePage: React.FC = () => {
                   {payTarget.nama_pengguna || payTarget.secret_name} ({payTarget.secret_name}) • Paket:{' '}
                   <strong className="text-slate-200">{payTarget.profile}</strong>{' '}
                   ({payTarget.monthly_price ? `${formatCurrency(payTarget.monthly_price, currency)}/bln` : 'Tarif belum diatur'}) • Tunggakan:{' '}
-                  <strong className="text-rose-400">{formatCurrency(payTarget.total_arrears, currency)}</strong>
+                  <strong className="text-rose-400">{formatCurrency(payTarget.total_arrears, currency)}</strong> • Saldo:{' '}
+                  <strong className="text-cyan-300">{formatCurrency(payTarget.credit_balance || 0, currency)}</strong>
                 </p>
               </div>
               <button type="button" onClick={() => setPayTarget(null)} className="text-slate-400 hover:text-white cursor-pointer">
@@ -1719,112 +1784,214 @@ export const FinancePage: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Nilai Tagihan / Pelunasan ({currency}) *</label>
-                <RupiahInput
-                  min={1}
-                  required
-                  placeholder="100.000"
-                  value={payForm.subtotal}
-                  onChange={(digits) => setPayForm({ ...payForm, subtotal: digits })}
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Perpanjang (Bulan)</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={24}
-                  value={payForm.months}
-                  onChange={(e) => {
-                    const nextMonths = Math.max(1, Number(e.target.value) || 1);
-                    setPayForm((prev) => ({
-                      ...prev,
-                      months: nextMonths,
-                      subtotal:
-                        payTarget.total_arrears === 0 && payTarget.monthly_price
-                          ? String(payTarget.monthly_price * nextMonths)
-                          : prev.subtotal,
+            {payTarget.total_arrears === 0 && (
+              <div className="flex gap-1 bg-slate-950 p-1 rounded-xs border border-slate-800 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const base = payTarget.monthly_price || 0;
+                    setPayForm((p) => ({
+                      ...p,
+                      months: 1,
+                      billAmount: base > 0 ? String(base) : '',
+                      paidAmount: base > 0 ? String(base) : '',
                     }));
                   }}
-                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                  className={`flex-1 py-1.5 rounded-xs font-medium cursor-pointer ${
+                    payForm.months > 0 ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Bayar Paket (Kelebihan Masuk Saldo)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPayForm((p) => ({
+                      ...p,
+                      months: 0,
+                      billAmount: '',
+                      discountValue: '',
+                      useCreditBalance: false,
+                    }))
+                  }
+                  className={`flex-1 py-1.5 rounded-xs font-medium cursor-pointer ${
+                    payForm.months === 0 ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Top Up Saldo Saja
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              {!paySummary.isTopUp && (
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    {payTarget.total_arrears > 0 ? 'Total Tagihan Aktif' : 'Biaya Paket Langganan'} ({currency})
+                  </label>
+                  <RupiahInput
+                    min={0}
+                    placeholder="100.000"
+                    value={payForm.billAmount}
+                    onChange={(digits) => setPayForm({ ...payForm, billAmount: digits })}
+                  />
+                </div>
+              )}
+              <div className={paySummary.isTopUp ? 'col-span-2' : ''}>
+                <label className="block text-xs text-slate-400 mb-1">
+                  {paySummary.isTopUp ? 'Nominal Top Up Saldo' : 'Nominal Uang Dibayar'} ({currency}) *
+                </label>
+                <RupiahInput
+                  min={0}
+                  required
+                  placeholder="150.000"
+                  value={payForm.paidAmount}
+                  onChange={(digits) => setPayForm({ ...payForm, paidAmount: digits })}
                 />
               </div>
 
-              <div className="col-span-2 rounded-xs bg-slate-950/70 border border-slate-800 p-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-medium text-amber-300 flex items-center gap-1.5">
-                    <Percent className="w-3.5 h-3.5" /> Diskon Pembayaran (Opsional)
-                  </label>
-                  <div className="flex bg-slate-900 border border-slate-800 rounded-xs p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setPayForm((p) => ({ ...p, discountType: 'rp', discountValue: '' }))}
-                      className={`px-2.5 py-0.5 rounded-xs cursor-pointer ${
-                        payForm.discountType === 'rp' ? 'bg-amber-600 text-white font-semibold' : 'text-slate-400'
-                      }`}
-                    >
-                      Nominal (Rp)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPayForm((p) => ({ ...p, discountType: 'percent', discountValue: '' }))}
-                      className={`px-2.5 py-0.5 rounded-xs cursor-pointer ${
-                        payForm.discountType === 'percent' ? 'bg-amber-600 text-white font-semibold' : 'text-slate-400'
-                      }`}
-                    >
-                      Persen (%)
-                    </button>
-                  </div>
-                </div>
-                {payForm.discountType === 'rp' ? (
-                  <RupiahInput
-                    min={0}
-                    placeholder="0 (kosongkan jika tanpa diskon)"
-                    value={payForm.discountValue}
-                    onChange={(digits) => setPayForm({ ...payForm, discountValue: digits })}
+              {!paySummary.isTopUp && (
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Perpanjang (Bulan)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={24}
+                    value={payForm.months}
+                    onChange={(e) => {
+                      const nextMonths = Math.max(1, Number(e.target.value) || 1);
+                      setPayForm((prev) => {
+                        const nextBill =
+                          payTarget.total_arrears === 0 && payTarget.monthly_price
+                            ? String(payTarget.monthly_price * nextMonths)
+                            : prev.billAmount;
+                        return {
+                          ...prev,
+                          months: nextMonths,
+                          billAmount: nextBill,
+                          paidAmount: nextBill,
+                        };
+                      });
+                    }}
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
-                ) : (
-                  <div className="relative">
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step="1"
-                      placeholder="0 - 100"
-                      value={payForm.discountValue}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val === '' || (Number(val) >= 0 && Number(val) <= 100)) {
-                          setPayForm({ ...payForm, discountValue: val });
-                        }
-                      }}
-                      className="w-full px-3 py-2 pr-8 rounded-xs bg-slate-950 border border-slate-700"
-                    />
-                    <span className="absolute right-3 top-2 text-xs text-slate-400">%</span>
-                  </div>
-                )}
+                </div>
+              )}
 
-                <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-slate-800/80 text-xs">
-                  <div>
-                    <div className="text-[10px] text-slate-500">Pelunasan Tagihan</div>
-                    <div className="font-mono text-slate-200">{formatCurrency(paySummary.subtotalNum, currency)}</div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-slate-500">Diskon (Akun 4104)</div>
-                    <div className="font-mono text-amber-300">
-                      -{formatCurrency(paySummary.discountNum, currency)}
+              {!paySummary.isTopUp && (payTarget.credit_balance || 0) > 0 && (
+                <div className="flex items-end pb-1">
+                  <label className="flex items-center gap-2 p-2 rounded-xs bg-cyan-950/40 border border-cyan-800/60 text-xs text-cyan-200 cursor-pointer w-full">
+                    <input
+                      type="checkbox"
+                      checked={payForm.useCreditBalance}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        const avail = payTarget.credit_balance || 0;
+                        const nextUsed = checked ? Math.min(avail, paySummary.netAfterDisc) : 0;
+                        const nextCash = Math.max(0, paySummary.netAfterDisc - nextUsed);
+                        setPayForm((p) => ({
+                          ...p,
+                          useCreditBalance: checked,
+                          paidAmount: String(nextCash),
+                        }));
+                      }}
+                      className="rounded-xs accent-cyan-500"
+                    />
+                    <span>
+                      Pakai Saldo ({formatCurrency(payTarget.credit_balance || 0, currency)})
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {!paySummary.isTopUp && (
+                <div className="col-span-2 rounded-xs bg-slate-950/70 border border-slate-800 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-amber-300 flex items-center gap-1.5">
+                      <Percent className="w-3.5 h-3.5" /> Diskon Pembayaran (Opsional)
+                    </label>
+                    <div className="flex bg-slate-900 border border-slate-800 rounded-xs p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setPayForm((p) => ({ ...p, discountType: 'rp', discountValue: '' }))}
+                        className={`px-2.5 py-0.5 rounded-xs cursor-pointer ${
+                          payForm.discountType === 'rp' ? 'bg-amber-600 text-white font-semibold' : 'text-slate-400'
+                        }`}
+                      >
+                        Nominal (Rp)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPayForm((p) => ({ ...p, discountType: 'percent', discountValue: '' }))}
+                        className={`px-2.5 py-0.5 rounded-xs cursor-pointer ${
+                          payForm.discountType === 'percent' ? 'bg-amber-600 text-white font-semibold' : 'text-slate-400'
+                        }`}
+                      >
+                        Persen (%)
+                      </button>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="text-[10px] text-slate-400">Net Dibayar (Kas/Bank)</div>
-                    <div className="font-mono font-bold text-emerald-400">
-                      {formatCurrency(paySummary.netAmount, currency)}
+                  {payForm.discountType === 'rp' ? (
+                    <RupiahInput
+                      min={0}
+                      placeholder="0 (kosongkan jika tanpa diskon)"
+                      value={payForm.discountValue}
+                      onChange={(digits) => setPayForm({ ...payForm, discountValue: digits })}
+                    />
+                  ) : (
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="1"
+                        placeholder="0 - 100"
+                        value={payForm.discountValue}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === '' || (Number(val) >= 0 && Number(val) <= 100)) {
+                            setPayForm({ ...payForm, discountValue: val });
+                          }
+                        }}
+                        className="w-full px-3 py-2 pr-8 rounded-xs bg-slate-950 border border-slate-700"
+                      />
+                      <span className="absolute right-3 top-2 text-xs text-slate-400">%</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1.5 border-t border-slate-800/80 text-xs">
+                    <div>
+                      <div className="text-[10px] text-slate-500">Wajib Tagihan</div>
+                      <div className="font-mono text-slate-200">{formatCurrency(paySummary.netAfterDisc, currency)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">Diskon (4104)</div>
+                      <div className="font-mono text-amber-300">
+                        -{formatCurrency(paySummary.discountNum, currency)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">Dibayar Kas/Bank</div>
+                      <div className="font-mono font-bold text-emerald-400">
+                        {formatCurrency(paySummary.paidCashNum, currency)}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[10px] text-cyan-400">Masuk ke Saldo (+)</div>
+                      <div className="font-mono font-bold text-cyan-300">
+                        +{formatCurrency(paySummary.creditAdded, currency)}
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
+              )}
+
+              {paySummary.creditAdded > 0 && (
+                <div className="col-span-2 p-2.5 rounded-xs bg-cyan-950/60 border border-cyan-700/70 text-xs text-cyan-200">
+                  Kelebihan pembayaran <strong>{formatCurrency(paySummary.creditAdded, currency)}</strong> otomatis masuk ke{' '}
+                  <strong>Saldo Pelanggan</strong> dan akan memotong tagihan bulan berikutnya.
+                </div>
+              )}
               <div>
                 <label className="block text-xs text-slate-400 mb-1">Metode Pembayaran</label>
                 <select
@@ -1909,6 +2076,8 @@ export const FinancePage: React.FC = () => {
                   skipped_no_price: number;
                   skipped_free?: number;
                   total_billed: number;
+                  auto_paid_from_credit_count?: number;
+                  total_credit_applied?: number;
                 }>(`/api/routers/${selectedRid}/finance/invoices/generate`, {
                   method: 'POST',
                   body: JSON.stringify({
@@ -1917,14 +2086,26 @@ export const FinancePage: React.FC = () => {
                   }),
                 });
                 const freeSuffix = res.skipped_free ? `, ${res.skipped_free} bebas biaya` : '';
+                const creditSuffix =
+                  res.total_credit_applied && res.total_credit_applied > 0
+                    ? ` • ${res.auto_paid_from_credit_count} invoice otomatis memotong saldo (${formatCurrency(
+                        res.total_credit_applied,
+                        currency,
+                      )})`
+                    : '';
                 setMsg(
                   `Tagihan ${res.period_key}: ${res.generated_count} invoice dibuat (${formatCurrency(
                     res.total_billed,
                     currency,
-                  )}), ${res.skipped_existing} sudah ada, ${res.skipped_no_price} belum punya harga paket${freeSuffix}.`,
+                  )}), ${res.skipped_existing} sudah ada, ${res.skipped_no_price} belum punya harga paket${freeSuffix}${creditSuffix}.`,
                 );
               } else {
-                const inv = await api<{ invoice_number: string; amount: number; secret_name: string }>(
+                const inv = await api<{
+                  invoice_number: string;
+                  amount: number;
+                  paid_amount: number;
+                  secret_name: string;
+                }>(
                   `/api/routers/${selectedRid}/finance/invoices`,
                   {
                     method: 'POST',
@@ -1937,11 +2118,15 @@ export const FinancePage: React.FC = () => {
                     }),
                   },
                 );
+                const autoCreditMsg =
+                  inv.paid_amount > 0
+                    ? ` (${formatCurrency(inv.paid_amount, currency)} otomatis dipotong dari saldo pelanggan)`
+                    : '';
                 setMsg(
                   `Invoice ${inv.invoice_number} untuk ${inv.secret_name} senilai ${formatCurrency(
                     inv.amount,
                     currency,
-                  )} berhasil dibuat.`,
+                  )} berhasil dibuat${autoCreditMsg}.`,
                 );
               }
               setShowGenModal(false);
@@ -2348,6 +2533,18 @@ export const FinancePage: React.FC = () => {
                     <span>-{formatCurrency(receiptPayment.discount_amount || 0, currency)}</span>
                   </div>
                 </>
+              )}
+              {(receiptPayment.credit_used || 0) > 0 && (
+                <div className="flex justify-between text-cyan-700">
+                  <span>Pemakaian Saldo Pelanggan</span>
+                  <span>{formatCurrency(receiptPayment.credit_used || 0, currency)}</span>
+                </div>
+              )}
+              {(receiptPayment.credit_added || 0) > 0 && (
+                <div className="flex justify-between text-cyan-700">
+                  <span>Kelebihan Masuk Saldo (+)</span>
+                  <span>+{formatCurrency(receiptPayment.credit_added || 0, currency)}</span>
+                </div>
               )}
               <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-bold">
                 <span>Total Dibayar</span>
