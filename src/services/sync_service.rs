@@ -787,6 +787,7 @@ pub async fn sync_sales_scripts(
                 validity: Set(validity),
                 profile_name: Set(profile_name),
                 comment: Set(comment),
+                journal_entry_id: Set(None),
                 created_at: Set(now),
                 ..Default::default()
             }

@@ -18,6 +18,7 @@ pub struct Model {
     pub validity: String,
     pub profile_name: String,
     pub comment: String,
+    pub journal_entry_id: Option<i32>,
     pub created_at: DateTimeWithTimeZone,
 }
 

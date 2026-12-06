@@ -1,6 +1,12 @@
+pub mod accounting_periods;
 pub mod app_settings;
+pub mod customer_invoices;
+pub mod customer_payments;
+pub mod finance_accounts;
 pub mod hotspot_profiles;
 pub mod hotspot_vouchers;
+pub mod journal_entries;
+pub mod journal_lines;
 pub mod ppp_isolir_logs;
 pub mod ppp_isolir_settings;
 pub mod ppp_profiles;

@@ -1,0 +1,1437 @@
+use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
+use loco_rs::prelude::*;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, IntoActiveModel,
+    PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionTrait,
+};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
+use uuid::Uuid;
+
+use crate::{
+    models::{
+        accounting_periods, customer_invoices, customer_payments, finance_accounts,
+        journal_entries, journal_lines, ppp_isolir_settings, ppp_secrets, sales_records,
+    },
+    services::isolir_service::{
+        compute_next_paid_until, evaluate_billing_status, get_or_create_isolir_settings,
+        unisolate_secret, BillingStatus,
+    },
+};
+
+pub const CODE_CASH_OFFICE: &str = "1101";
+pub const CODE_CASH_COLLECTOR: &str = "1102";
+pub const CODE_BANK: &str = "1103";
+pub const CODE_QRIS: &str = "1104";
+pub const CODE_AR_PPPOE: &str = "1201";
+pub const CODE_REV_PPPOE: &str = "4101";
+pub const CODE_REV_HOTSPOT: &str = "4102";
+pub const CODE_REV_INSTALL: &str = "4103";
+
+pub async fn ensure_default_coa(db: &DatabaseConnection) -> Result<()> {
+    let defaults = [
+        ("1101", "Kas Tunai Kantor", "asset", "debit", true, true),
+        ("1102", "Kas Kolektor / Lapangan", "asset", "debit", true, true),
+        ("1103", "Rekening Bank ISP", "asset", "debit", true, true),
+        ("1104", "QRIS / E-Wallet", "asset", "debit", true, true),
+        ("1201", "Piutang Pelanggan PPPoE", "asset", "debit", false, true),
+        ("2101", "Deposit / Titipan Pelanggan", "liability", "credit", false, true),
+        ("2102", "Hutang Bandwidth / Supplier", "liability", "credit", false, true),
+        ("3101", "Modal Pemilik", "equity", "credit", false, true),
+        ("3201", "Laba Ditahan", "equity", "credit", false, true),
+        ("4101", "Pendapatan Langganan PPPoE", "revenue", "credit", false, true),
+        ("4102", "Pendapatan Voucher Hotspot", "revenue", "credit", false, true),
+        ("4103", "Pendapatan Pasang Baru & Lainnya", "revenue", "credit", false, false),
+        ("5101", "Beban Bandwidth Upstream", "expense", "debit", false, false),
+        ("5102", "Beban Listrik, Tower & ODP", "expense", "debit", false, false),
+        ("5103", "Beban Perangkat, Kabel & ONT", "expense", "debit", false, false),
+        ("5104", "Beban Gaji Teknisi & Admin", "expense", "debit", false, false),
+        ("5105", "Beban Operasional & BBM", "expense", "debit", false, false),
+    ];
+
+    let now = Utc::now().fixed_offset();
+    for (code, name, acc_type, norm_bal, is_cash, is_sys) in defaults {
+        let exists = finance_accounts::Entity::find()
+            .filter(finance_accounts::Column::Code.eq(code))
+            .one(db)
+            .await?;
+        if exists.is_none() {
+            finance_accounts::ActiveModel {
+                code: Set(code.to_string()),
+                name: Set(name.to_string()),
+                account_type: Set(acc_type.to_string()),
+                normal_balance: Set(norm_bal.to_string()),
+                is_cash_bank: Set(is_cash),
+                is_system: Set(is_sys),
+                active: Set(true),
+                created_at: Set(now),
+                ..Default::default()
+            }
+            .insert(db)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn get_account_by_code(
+    txn: &DatabaseTransaction,
+    code: &str,
+) -> Result<finance_accounts::Model> {
+    finance_accounts::Entity::find()
+        .filter(finance_accounts::Column::Code.eq(code))
+        .one(txn)
+        .await?
+        .ok_or_else(|| Error::BadRequest(format!("Akun COA {code} tidak ditemukan")))
+}
+
+fn wib_offset() -> FixedOffset {
+    FixedOffset::east_opt(7 * 3600).unwrap()
+}
+
+pub fn today_wib() -> DateTime<FixedOffset> {
+    Utc::now().with_timezone(&wib_offset())
+}
+
+pub fn period_key_from_date(entry_date: &str) -> Result<String> {
+    if entry_date.len() < 7 || NaiveDate::parse_from_str(entry_date, "%Y-%m-%d").is_err() {
+        return Err(Error::BadRequest(format!(
+            "Format tanggal harus YYYY-MM-DD, diterima: {entry_date}"
+        )));
+    }
+    Ok(entry_date[..7].to_string())
+}
+
+async fn check_period_open(txn: &DatabaseTransaction, period_key: &str) -> Result<()> {
+    if let Some(p) = accounting_periods::Entity::find()
+        .filter(accounting_periods::Column::PeriodKey.eq(period_key))
+        .one(txn)
+        .await?
+    {
+        if p.is_closed {
+            return Err(Error::BadRequest(format!(
+                "Periode akuntansi {period_key} sudah ditutup buku dan terkunci"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn unique_doc_number(prefix: &str, period_key: &str, seq: u64) -> String {
+    let compact = period_key.replace('-', "");
+    let rand_tail = Uuid::new_v4().simple().to_string()[..4].to_uppercase();
+    format!("{prefix}-{compact}-{seq:04}-{rand_tail}")
+}
+
+#[derive(Debug, Clone)]
+pub struct JournalLineInput {
+    pub account_id: i32,
+    pub debit: i64,
+    pub credit: i64,
+    pub memo: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PostJournalRequest {
+    pub router_id: Option<i32>,
+    pub entry_date: String,
+    pub description: String,
+    pub source_type: String,
+    pub source_id: Option<i32>,
+    pub attachment_filename: Option<String>,
+    pub created_by: String,
+    pub lines: Vec<JournalLineInput>,
+}
+
+pub fn validate_balanced_lines(lines: &[JournalLineInput]) -> Result<i64> {
+    if lines.len() < 2 {
+        return Err(Error::BadRequest(
+            "Jurnal akuntansi minimal harus memiliki 2 baris (Debit dan Kredit)".into(),
+        ));
+    }
+    let mut sum_debit: i64 = 0;
+    let mut sum_credit: i64 = 0;
+    for l in lines {
+        if l.debit < 0 || l.credit < 0 {
+            return Err(Error::BadRequest("Nominal debit/kredit tidak boleh negatif".into()));
+        }
+        if l.debit == 0 && l.credit == 0 {
+            return Err(Error::BadRequest(
+                "Setiap baris jurnal harus memiliki nilai debit atau kredit > 0".into(),
+            ));
+        }
+        if l.debit > 0 && l.credit > 0 {
+            return Err(Error::BadRequest(
+                "Satu baris jurnal tidak boleh mengisi debit dan kredit sekaligus".into(),
+            ));
+        }
+        sum_debit = sum_debit
+            .checked_add(l.debit)
+            .ok_or_else(|| Error::BadRequest("Overflow total debit".into()))?;
+        sum_credit = sum_credit
+            .checked_add(l.credit)
+            .ok_or_else(|| Error::BadRequest("Overflow total kredit".into()))?;
+    }
+    if sum_debit <= 0 || sum_debit != sum_credit {
+        return Err(Error::BadRequest(format!(
+            "Jurnal tidak seimbang: Total Debit ({sum_debit}) != Total Kredit ({sum_credit})"
+        )));
+    }
+    Ok(sum_debit)
+}
+
+pub async fn post_journal_in_txn(
+    txn: &DatabaseTransaction,
+    req: PostJournalRequest,
+) -> Result<journal_entries::Model> {
+    let period_key = period_key_from_date(&req.entry_date)?;
+    check_period_open(txn, &period_key).await?;
+    validate_balanced_lines(&req.lines)?;
+
+    let count = journal_entries::Entity::find()
+        .filter(journal_entries::Column::PeriodKey.eq(&period_key))
+        .count(txn)
+        .await?;
+
+    let now = Utc::now().fixed_offset();
+    let entry_number = unique_doc_number("JRN", &period_key, count + 1);
+    let entry = journal_entries::ActiveModel {
+        entry_number: Set(entry_number),
+        router_id: Set(req.router_id),
+        entry_date: Set(req.entry_date),
+        period_key: Set(period_key),
+        description: Set(req.description),
+        source_type: Set(req.source_type),
+        source_id: Set(req.source_id),
+        status: Set("posted".to_string()),
+        reversed_entry_id: Set(None),
+        attachment_filename: Set(req.attachment_filename),
+        created_by: Set(req.created_by),
+        voided_by: Set(None),
+        void_reason: Set(None),
+        voided_at: Set(None),
+        created_at: Set(now),
+        ..Default::default()
+    }
+    .insert(txn)
+    .await?;
+
+    for line in req.lines {
+        journal_lines::ActiveModel {
+            journal_entry_id: Set(entry.id),
+            account_id: Set(line.account_id),
+            debit: Set(line.debit),
+            credit: Set(line.credit),
+            memo: Set(line.memo),
+            ..Default::default()
+        }
+        .insert(txn)
+        .await?;
+    }
+
+    Ok(entry)
+}
+
+pub async fn post_journal(
+    db: &DatabaseConnection,
+    req: PostJournalRequest,
+) -> Result<journal_entries::Model> {
+    ensure_default_coa(db).await?;
+    let txn = db.begin().await?;
+    let entry = post_journal_in_txn(&txn, req).await?;
+    txn.commit().await?;
+    Ok(entry)
+}
+
+pub async fn void_journal_in_txn(
+    txn: &DatabaseTransaction,
+    entry_id: i32,
+    voided_by: &str,
+    reason: &str,
+) -> Result<journal_entries::Model> {
+    let orig = journal_entries::Entity::find_by_id(entry_id)
+        .one(txn)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    if orig.status == "voided" {
+        return Err(Error::BadRequest("Jurnal sudah dibatalkan (void) sebelumnya".into()));
+    }
+    if orig.source_type == "reversal" {
+        return Err(Error::BadRequest("Jurnal pembalik tidak dapat di-void ulang".into()));
+    }
+
+    check_period_open(txn, &orig.period_key).await?;
+    let rev_date = today_wib().format("%Y-%m-%d").to_string();
+    let rev_period = period_key_from_date(&rev_date)?;
+    check_period_open(txn, &rev_period).await?;
+
+    let orig_lines = journal_lines::Entity::find()
+        .filter(journal_lines::Column::JournalEntryId.eq(orig.id))
+        .all(txn)
+        .await?;
+
+    let reversed_lines: Vec<JournalLineInput> = orig_lines
+        .into_iter()
+        .map(|l| JournalLineInput {
+            account_id: l.account_id,
+            debit: l.credit,
+            credit: l.debit,
+            memo: format!("Pembalik {}: {}", orig.entry_number, l.memo),
+        })
+        .collect();
+
+    let count = journal_entries::Entity::find()
+        .filter(journal_entries::Column::PeriodKey.eq(&rev_period))
+        .count(txn)
+        .await?;
+    let now = Utc::now().fixed_offset();
+
+    let rev_entry = journal_entries::ActiveModel {
+        entry_number: Set(unique_doc_number("REV", &rev_period, count + 1)),
+        router_id: Set(orig.router_id),
+        entry_date: Set(rev_date),
+        period_key: Set(rev_period),
+        description: Set(format!(
+            "Jurnal Pembalik {} ({})",
+            orig.entry_number,
+            if reason.trim().is_empty() { "Void" } else { reason.trim() }
+        )),
+        source_type: Set("reversal".to_string()),
+        source_id: Set(Some(orig.id)),
+        status: Set("posted".to_string()),
+        reversed_entry_id: Set(Some(orig.id)),
+        attachment_filename: Set(None),
+        created_by: Set(voided_by.to_string()),
+        voided_by: Set(None),
+        void_reason: Set(None),
+        voided_at: Set(None),
+        created_at: Set(now),
+        ..Default::default()
+    }
+    .insert(txn)
+    .await?;
+
+    for line in reversed_lines {
+        journal_lines::ActiveModel {
+            journal_entry_id: Set(rev_entry.id),
+            account_id: Set(line.account_id),
+            debit: Set(line.debit),
+            credit: Set(line.credit),
+            memo: Set(line.memo),
+            ..Default::default()
+        }
+        .insert(txn)
+        .await?;
+    }
+
+    let mut am: journal_entries::ActiveModel = orig.into_active_model();
+    am.status = Set("voided".to_string());
+    am.voided_by = Set(Some(voided_by.to_string()));
+    am.void_reason = Set(Some(reason.to_string()));
+    am.voided_at = Set(Some(now));
+    am.update(txn).await?;
+
+    Ok(rev_entry)
+}
+
+pub async fn void_journal(
+    db: &DatabaseConnection,
+    entry_id: i32,
+    voided_by: &str,
+    reason: &str,
+) -> Result<journal_entries::Model> {
+    let txn = db.begin().await?;
+    let rev = void_journal_in_txn(&txn, entry_id, voided_by, reason).await?;
+    txn.commit().await?;
+    Ok(rev)
+}
+
+#[derive(Debug, Serialize)]
+pub struct GenerateInvoicesReport {
+    pub period_key: String,
+    pub generated_count: usize,
+    pub skipped_existing: usize,
+    pub skipped_no_price: usize,
+    pub total_billed: i64,
+}
+
+fn default_due_date_for_period(
+    period_key: &str,
+    settings: &ppp_isolir_settings::Model,
+    secret_due_day: Option<i32>,
+) -> String {
+    if settings.billing_cycle_type == "fixed_date" {
+        if let Some(cutoff) = settings.cutoff_at {
+            return cutoff.with_timezone(&wib_offset()).format("%Y-%m-%d").to_string();
+        }
+    }
+    let parts: Vec<&str> = period_key.split('-').collect();
+    let y = parts.first().and_then(|s| s.parse::<i32>().ok()).unwrap_or(2026);
+    let m = parts.get(1).and_then(|s| s.parse::<u32>().ok()).unwrap_or(1).clamp(1, 12);
+    let day = secret_due_day.unwrap_or(settings.default_due_day).clamp(1, 28) as u32;
+    NaiveDate::from_ymd_opt(y, m, day)
+        .unwrap_or_else(|| NaiveDate::from_ymd_opt(y, m, 1).unwrap())
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+pub async fn generate_invoices_for_router(
+    db: &DatabaseConnection,
+    router_id: i32,
+    period_key_opt: Option<String>,
+    default_amount_opt: Option<i64>,
+    created_by: &str,
+) -> Result<GenerateInvoicesReport> {
+    ensure_default_coa(db).await?;
+    let settings = get_or_create_isolir_settings(db, router_id).await?;
+    let now_wib = today_wib();
+    let period_key = period_key_opt
+        .filter(|s| s.trim().len() == 7)
+        .unwrap_or_else(|| now_wib.format("%Y-%m").to_string());
+    let entry_date = now_wib.format("%Y-%m-%d").to_string();
+
+    let secrets = ppp_secrets::Entity::find()
+        .filter(ppp_secrets::Column::RouterId.eq(router_id))
+        .filter(ppp_secrets::Column::SyncStatus.ne("pending_delete"))
+        .all(db)
+        .await?;
+
+    let existing_invoices = customer_invoices::Entity::find()
+        .filter(customer_invoices::Column::RouterId.eq(router_id))
+        .filter(customer_invoices::Column::PeriodKey.eq(&period_key))
+        .filter(customer_invoices::Column::Status.ne("void"))
+        .all(db)
+        .await?;
+    let existing_secret_ids: std::collections::HashSet<i32> =
+        existing_invoices.into_iter().map(|i| i.ppp_secret_id).collect();
+
+    let txn = db.begin().await?;
+    let ar_acc = get_account_by_code(&txn, CODE_AR_PPPOE).await?;
+    let rev_acc = get_account_by_code(&txn, CODE_REV_PPPOE).await?;
+
+    let mut inv_count = customer_invoices::Entity::find()
+        .filter(customer_invoices::Column::PeriodKey.eq(&period_key))
+        .count(&txn)
+        .await?;
+
+    let mut generated_count = 0usize;
+    let mut skipped_existing = 0usize;
+    let mut skipped_no_price = 0usize;
+    let mut total_billed: i64 = 0;
+    let now = Utc::now().fixed_offset();
+
+    for s in secrets {
+        if s.auto_isolir_exempt {
+            continue;
+        }
+        if existing_secret_ids.contains(&s.id) {
+            skipped_existing += 1;
+            continue;
+        }
+        let amount = s.monthly_price.or(default_amount_opt).unwrap_or(0);
+        if amount <= 0 {
+            skipped_no_price += 1;
+            continue;
+        }
+
+        inv_count += 1;
+        let inv_num = unique_doc_number("INV", &period_key, inv_count);
+        let due_date = default_due_date_for_period(&period_key, &settings, s.billing_cycle_day);
+        let display_name = s
+            .nama_pengguna
+            .as_deref()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(&s.name);
+
+        let inv = customer_invoices::ActiveModel {
+            router_id: Set(router_id),
+            ppp_secret_id: Set(s.id),
+            secret_name: Set(s.name.clone()),
+            invoice_number: Set(inv_num.clone()),
+            period_key: Set(period_key.clone()),
+            due_date: Set(due_date.clone()),
+            amount: Set(amount),
+            paid_amount: Set(0),
+            status: Set(if now_wib.format("%Y-%m-%d").to_string() > due_date {
+                "overdue".to_string()
+            } else {
+                "unpaid".to_string()
+            }),
+            notes: Set(format!("Tagihan PPPoE {display_name} ({}) periode {period_key}", s.profile)),
+            journal_entry_id: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&txn)
+        .await?;
+
+        let jrn = post_journal_in_txn(
+            &txn,
+            PostJournalRequest {
+                router_id: Some(router_id),
+                entry_date: entry_date.clone(),
+                description: format!("Tagihan PPPoE {inv_num} — {} ({period_key})", s.name),
+                source_type: "ppp_invoice".to_string(),
+                source_id: Some(inv.id),
+                attachment_filename: None,
+                created_by: created_by.to_string(),
+                lines: vec![
+                    JournalLineInput {
+                        account_id: ar_acc.id,
+                        debit: amount,
+                        credit: 0,
+                        memo: format!("Piutang {inv_num}"),
+                    },
+                    JournalLineInput {
+                        account_id: rev_acc.id,
+                        debit: 0,
+                        credit: amount,
+                        memo: format!("Pendapatan PPPoE {period_key} ({})", s.name),
+                    },
+                ],
+            },
+        )
+        .await?;
+
+        let mut inv_am: customer_invoices::ActiveModel = inv.into_active_model();
+        inv_am.journal_entry_id = Set(Some(jrn.id));
+        inv_am.update(&txn).await?;
+
+        generated_count += 1;
+        total_billed += amount;
+    }
+
+    txn.commit().await?;
+    Ok(GenerateInvoicesReport {
+        period_key,
+        generated_count,
+        skipped_existing,
+        skipped_no_price,
+        total_billed,
+    })
+}
+
+pub async fn refresh_overdue_invoices(db: &DatabaseConnection, router_id: i32) -> Result<usize> {
+    let today_str = today_wib().format("%Y-%m-%d").to_string();
+    let settings = get_or_create_isolir_settings(db, router_id).await?;
+    let now = Utc::now().fixed_offset();
+
+    let rows = customer_invoices::Entity::find()
+        .filter(customer_invoices::Column::RouterId.eq(router_id))
+        .all(db)
+        .await?;
+
+    let mut updated = 0usize;
+    for inv in rows {
+        if inv.status == "unpaid" || inv.status == "partial" {
+            let past_due = if settings.billing_cycle_type == "fixed_date" {
+                settings.cutoff_at.is_some_and(|c| now >= c) || today_str > inv.due_date
+            } else {
+                today_str > inv.due_date
+            };
+            if past_due {
+                let mut am: customer_invoices::ActiveModel = inv.into_active_model();
+                am.status = Set("overdue".to_string());
+                am.updated_at = Set(now);
+                am.update(db).await?;
+                updated += 1;
+            }
+        }
+    }
+    Ok(updated)
+}
+
+#[derive(Debug)]
+pub struct RecordPaymentInput {
+    pub ppp_secret_id: i32,
+    pub invoice_id: Option<i32>,
+    pub amount: i64,
+    pub payment_method: String,
+    pub cash_account_id: Option<i32>,
+    pub months: Option<i32>,
+    pub notes: String,
+    pub attachment_filename: Option<String>,
+    pub received_by: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecordPaymentResult {
+    pub payment: customer_payments::Model,
+    pub journal_entry_number: String,
+    pub settled_invoice_amount: i64,
+    pub advance_amount: i64,
+    pub unisolated: bool,
+    pub new_paid_until: Option<DateTime<FixedOffset>>,
+}
+
+pub async fn record_customer_payment(
+    db: &DatabaseConnection,
+    router_id: i32,
+    input: RecordPaymentInput,
+) -> Result<RecordPaymentResult> {
+    if input.amount <= 0 {
+        return Err(Error::BadRequest("Nominal pembayaran harus lebih dari 0".into()));
+    }
+    ensure_default_coa(db).await?;
+    let settings = get_or_create_isolir_settings(db, router_id).await?;
+
+    let secret = ppp_secrets::Entity::find_by_id(input.ppp_secret_id)
+        .filter(ppp_secrets::Column::RouterId.eq(router_id))
+        .one(db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    let txn = db.begin().await?;
+    let cash_acc = match input.cash_account_id {
+        Some(id) => finance_accounts::Entity::find_by_id(id)
+            .one(&txn)
+            .await?
+            .ok_or_else(|| Error::BadRequest("Akun kas/bank tidak ditemukan".into()))?,
+        None => {
+            let code = match input.payment_method.as_str() {
+                "transfer" => CODE_BANK,
+                "qris" => CODE_QRIS,
+                _ => CODE_CASH_OFFICE,
+            };
+            get_account_by_code(&txn, code).await?
+        }
+    };
+    let ar_acc = get_account_by_code(&txn, CODE_AR_PPPOE).await?;
+    let rev_acc = get_account_by_code(&txn, CODE_REV_PPPOE).await?;
+
+    let open_invoices = customer_invoices::Entity::find()
+        .filter(customer_invoices::Column::RouterId.eq(router_id))
+        .filter(customer_invoices::Column::PppSecretId.eq(secret.id))
+        .order_by_asc(customer_invoices::Column::PeriodKey)
+        .order_by_asc(customer_invoices::Column::Id)
+        .all(&txn)
+        .await?;
+
+    let mut targets: Vec<customer_invoices::Model> = open_invoices
+        .into_iter()
+        .filter(|i| i.status == "unpaid" || i.status == "partial" || i.status == "overdue")
+        .collect();
+    if let Some(target_id) = input.invoice_id {
+        targets.sort_by_key(|i| if i.id == target_id { 0 } else { 1 });
+    }
+
+    let now_wib = today_wib();
+    let entry_date = now_wib.format("%Y-%m-%d").to_string();
+    let period_key = period_key_from_date(&entry_date)?;
+    let now = Utc::now().fixed_offset();
+
+    let mut remaining = input.amount;
+    let mut settled_against_ar: i64 = 0;
+    let mut primary_invoice_id = input.invoice_id;
+    let mut fully_paid_count = 0i32;
+
+    for inv in targets {
+        if remaining <= 0 {
+            break;
+        }
+        let owed = (inv.amount - inv.paid_amount).max(0);
+        if owed == 0 {
+            continue;
+        }
+        let alloc = remaining.min(owed);
+        remaining -= alloc;
+        settled_against_ar += alloc;
+        if primary_invoice_id.is_none() {
+            primary_invoice_id = Some(inv.id);
+        }
+
+        let new_paid = inv.paid_amount + alloc;
+        let is_paid_full = new_paid >= inv.amount;
+        if is_paid_full {
+            fully_paid_count += 1;
+        }
+
+        let mut am: customer_invoices::ActiveModel = inv.into_active_model();
+        am.paid_amount = Set(new_paid);
+        am.status = Set(if is_paid_full { "paid" } else { "partial" }.to_string());
+        am.updated_at = Set(now);
+        am.update(&txn).await?;
+    }
+
+    let advance_amount = remaining;
+    let mut j_lines = vec![JournalLineInput {
+        account_id: cash_acc.id,
+        debit: input.amount,
+        credit: 0,
+        memo: format!("Terima bayar PPPoE {}", secret.name),
+    }];
+    if settled_against_ar > 0 {
+        j_lines.push(JournalLineInput {
+            account_id: ar_acc.id,
+            debit: 0,
+            credit: settled_against_ar,
+            memo: format!("Pelunasan piutang {}", secret.name),
+        });
+    }
+    if advance_amount > 0 {
+        j_lines.push(JournalLineInput {
+            account_id: rev_acc.id,
+            debit: 0,
+            credit: advance_amount,
+            memo: format!("Pembayaran langganan PPPoE {}", secret.name),
+        });
+    }
+
+    let pay_count = customer_payments::Entity::find().count(&txn).await?;
+    let pay_num = unique_doc_number("PAY", &period_key, pay_count + 1);
+
+    let pay = customer_payments::ActiveModel {
+        router_id: Set(router_id),
+        ppp_secret_id: Set(secret.id),
+        secret_name: Set(secret.name.clone()),
+        invoice_id: Set(primary_invoice_id),
+        payment_number: Set(pay_num.clone()),
+        amount: Set(input.amount),
+        payment_method: Set(input.payment_method),
+        cash_account_id: Set(cash_acc.id),
+        paid_at: Set(now),
+        received_by: Set(input.received_by.clone()),
+        notes: Set(input.notes),
+        attachment_filename: Set(input.attachment_filename.clone()),
+        journal_entry_id: Set(None),
+        status: Set("posted".to_string()),
+        created_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&txn)
+    .await?;
+
+    let jrn = post_journal_in_txn(
+        &txn,
+        PostJournalRequest {
+            router_id: Some(router_id),
+            entry_date,
+            description: format!("Pembayaran PPPoE {pay_num} — {}", secret.name),
+            source_type: "ppp_payment".to_string(),
+            source_id: Some(pay.id),
+            attachment_filename: input.attachment_filename,
+            created_by: input.received_by,
+            lines: j_lines,
+        },
+    )
+    .await?;
+
+    let mut pay_am: customer_payments::ActiveModel = pay.into_active_model();
+    pay_am.journal_entry_id = Set(Some(jrn.id));
+    let saved_pay = pay_am.update(&txn).await?;
+
+    txn.commit().await?;
+
+    // Check remaining arrears after payment; extend paid_until & un-isolate if no overdue remains
+    let remaining_overdue = customer_invoices::Entity::find()
+        .filter(customer_invoices::Column::RouterId.eq(router_id))
+        .filter(customer_invoices::Column::PppSecretId.eq(secret.id))
+        .filter(customer_invoices::Column::Status.eq("overdue"))
+        .count(db)
+        .await?;
+
+    let months = input.months.unwrap_or(fully_paid_count.max(1));
+    let mut new_paid_until = secret.paid_until;
+    let mut unisolated = false;
+
+    if remaining_overdue == 0 {
+        let next_pu = compute_next_paid_until(
+            now,
+            secret.paid_until,
+            &settings,
+            secret.billing_cycle_day,
+            months,
+        );
+        new_paid_until = Some(next_pu);
+        let was_isolated = secret.is_isolated;
+        let mut s_am: ppp_secrets::ActiveModel = secret.into_active_model();
+        s_am.paid_until = Set(Some(next_pu));
+        s_am.updated_at = Set(now);
+        let updated_secret = s_am.update(db).await?;
+
+        if was_isolated {
+            unisolate_secret(
+                db,
+                router_id,
+                updated_secret,
+                &settings,
+                &format!("Lunas melalui pembayaran {pay_num}"),
+            )
+            .await?;
+            unisolated = true;
+        }
+    }
+
+    Ok(RecordPaymentResult {
+        payment: saved_pay,
+        journal_entry_number: jrn.entry_number,
+        settled_invoice_amount: settled_against_ar,
+        advance_amount,
+        unisolated,
+        new_paid_until,
+    })
+}
+
+pub async fn void_invoice(
+    db: &DatabaseConnection,
+    invoice_id: i32,
+    voided_by: &str,
+    reason: &str,
+) -> Result<()> {
+    let txn = db.begin().await?;
+    let inv = customer_invoices::Entity::find_by_id(invoice_id)
+        .one(&txn)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if inv.status == "void" {
+        return Err(Error::BadRequest("Invoice sudah berstatus void".into()));
+    }
+    if inv.paid_amount > 0 {
+        return Err(Error::BadRequest(
+            "Invoice yang sudah memiliki pembayaran tidak bisa di-void".into(),
+        ));
+    }
+
+    let jrn_id = inv.journal_entry_id;
+    let mut am: customer_invoices::ActiveModel = inv.into_active_model();
+    am.status = Set("void".to_string());
+    am.updated_at = Set(Utc::now().fixed_offset());
+    am.update(&txn).await?;
+
+    if let Some(jid) = jrn_id {
+        void_journal_in_txn(&txn, jid, voided_by, reason).await?;
+    }
+    txn.commit().await?;
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct SyncHotspotFinanceResult {
+    pub sales_count: usize,
+    pub total_amount: i64,
+    pub journal_entry_number: Option<String>,
+}
+
+pub async fn sync_hotspot_sales_to_ledger(
+    db: &DatabaseConnection,
+    router_id: i32,
+    cash_account_id: Option<i32>,
+    user: &str,
+) -> Result<SyncHotspotFinanceResult> {
+    ensure_default_coa(db).await?;
+    let unbooked = sales_records::Entity::find()
+        .filter(sales_records::Column::RouterId.eq(router_id))
+        .filter(sales_records::Column::JournalEntryId.is_null())
+        .all(db)
+        .await?;
+
+    let valid: Vec<sales_records::Model> = unbooked
+        .into_iter()
+        .filter(|s| s.price > 0.0)
+        .collect();
+    if valid.is_empty() {
+        return Ok(SyncHotspotFinanceResult {
+            sales_count: 0,
+            total_amount: 0,
+            journal_entry_number: None,
+        });
+    }
+
+    let total_amount: i64 = valid.iter().map(|s| s.price.round() as i64).sum();
+    if total_amount <= 0 {
+        return Ok(SyncHotspotFinanceResult {
+            sales_count: 0,
+            total_amount: 0,
+            journal_entry_number: None,
+        });
+    }
+
+    let txn = db.begin().await?;
+    let cash_acc = match cash_account_id {
+        Some(id) => finance_accounts::Entity::find_by_id(id)
+            .one(&txn)
+            .await?
+            .ok_or_else(|| Error::BadRequest("Akun kas tidak ditemukan".into()))?,
+        None => get_account_by_code(&txn, CODE_CASH_OFFICE).await?,
+    };
+    let hotspot_rev = get_account_by_code(&txn, CODE_REV_HOTSPOT).await?;
+    let entry_date = today_wib().format("%Y-%m-%d").to_string();
+    let sales_count = valid.len();
+
+    let jrn = post_journal_in_txn(
+        &txn,
+        PostJournalRequest {
+            router_id: Some(router_id),
+            entry_date,
+            description: format!("Rekap penjualan {sales_count} voucher Hotspot MikroTik"),
+            source_type: "hotspot_sale".to_string(),
+            source_id: Some(router_id),
+            attachment_filename: None,
+            created_by: user.to_string(),
+            lines: vec![
+                JournalLineInput {
+                    account_id: cash_acc.id,
+                    debit: total_amount,
+                    credit: 0,
+                    memo: format!("Setoran penjualan {sales_count} voucher Hotspot"),
+                },
+                JournalLineInput {
+                    account_id: hotspot_rev.id,
+                    debit: 0,
+                    credit: total_amount,
+                    memo: format!("Pendapatan {sales_count} voucher Hotspot"),
+                },
+            ],
+        },
+    )
+    .await?;
+
+    for sr in valid {
+        let mut am: sales_records::ActiveModel = sr.into_active_model();
+        am.journal_entry_id = Set(Some(jrn.id));
+        am.update(&txn).await?;
+    }
+
+    txn.commit().await?;
+    Ok(SyncHotspotFinanceResult {
+        sales_count,
+        total_amount,
+        journal_entry_number: Some(jrn.entry_number),
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct CustomerFinanceRow {
+    pub secret_id: i32,
+    pub secret_name: String,
+    pub nama_pengguna: Option<String>,
+    pub no_hp: Option<String>,
+    pub alamat: Option<String>,
+    pub profile: String,
+    pub monthly_price: Option<i64>,
+    pub paid_until: Option<DateTime<FixedOffset>>,
+    pub is_isolated: bool,
+    pub auto_isolir_exempt: bool,
+    pub billing_status: BillingStatus,
+    pub total_billed: i64,
+    pub total_paid: i64,
+    pub total_arrears: i64,
+    pub unpaid_invoices_count: usize,
+    pub overdue_invoices_count: usize,
+    pub payment_status: String, // "menunggak" | "belum_lunas" | "cicil" | "lunas" | "belum_ada_tagihan"
+}
+
+pub async fn get_customer_billing_overview(
+    db: &DatabaseConnection,
+    router_id: i32,
+) -> Result<Vec<CustomerFinanceRow>> {
+    let _ = refresh_overdue_invoices(db, router_id).await;
+    let settings = get_or_create_isolir_settings(db, router_id).await?;
+    let now = Utc::now().fixed_offset();
+
+    let secrets = ppp_secrets::Entity::find()
+        .filter(ppp_secrets::Column::RouterId.eq(router_id))
+        .filter(ppp_secrets::Column::SyncStatus.ne("pending_delete"))
+        .order_by_asc(ppp_secrets::Column::Name)
+        .all(db)
+        .await?;
+
+    let invoices = customer_invoices::Entity::find()
+        .filter(customer_invoices::Column::RouterId.eq(router_id))
+        .filter(customer_invoices::Column::Status.ne("void"))
+        .all(db)
+        .await?;
+
+    let mut inv_map: HashMap<i32, Vec<customer_invoices::Model>> = HashMap::new();
+    for inv in invoices {
+        inv_map.entry(inv.ppp_secret_id).or_default().push(inv);
+    }
+
+    let out = secrets
+        .into_iter()
+        .map(|s| {
+            let b_status = evaluate_billing_status(&s, &settings, now);
+            let list = inv_map.remove(&s.id).unwrap_or_default();
+            let mut total_billed = 0i64;
+            let mut total_paid = 0i64;
+            let mut total_arrears = 0i64;
+            let mut unpaid_cnt = 0usize;
+            let mut overdue_cnt = 0usize;
+            let mut has_partial = false;
+
+            for inv in &list {
+                total_billed += inv.amount;
+                total_paid += inv.paid_amount;
+                let owed = (inv.amount - inv.paid_amount).max(0);
+                if owed > 0 {
+                    total_arrears += owed;
+                    unpaid_cnt += 1;
+                    if inv.status == "overdue" {
+                        overdue_cnt += 1;
+                    }
+                    if inv.paid_amount > 0 {
+                        has_partial = true;
+                    }
+                }
+            }
+
+            let payment_status = if overdue_cnt > 0 {
+                "menunggak"
+            } else if has_partial {
+                "cicil"
+            } else if unpaid_cnt > 0 {
+                "belum_lunas"
+            } else if !list.is_empty() || s.paid_until.is_some_and(|p| p >= now) {
+                "lunas"
+            } else if b_status == BillingStatus::OverdueIsolate || s.is_isolated {
+                "menunggak"
+            } else {
+                "belum_ada_tagihan"
+            }
+            .to_string();
+
+            CustomerFinanceRow {
+                secret_id: s.id,
+                secret_name: s.name,
+                nama_pengguna: s.nama_pengguna,
+                no_hp: s.no_hp,
+                alamat: s.alamat,
+                profile: s.profile,
+                monthly_price: s.monthly_price,
+                paid_until: s.paid_until,
+                is_isolated: s.is_isolated,
+                auto_isolir_exempt: s.auto_isolir_exempt,
+                billing_status: b_status,
+                total_billed,
+                total_paid,
+                total_arrears,
+                unpaid_invoices_count: unpaid_cnt,
+                overdue_invoices_count: overdue_cnt,
+                payment_status,
+            }
+        })
+        .collect();
+
+    Ok(out)
+}
+
+#[derive(Debug, Serialize)]
+pub struct AccountBalanceRow {
+    pub account_id: i32,
+    pub code: String,
+    pub name: String,
+    pub account_type: String,
+    pub normal_balance: String,
+    pub is_cash_bank: bool,
+    pub debit_total: i64,
+    pub credit_total: i64,
+    pub balance: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProfitAndLossReport {
+    pub start_date: String,
+    pub end_date: String,
+    pub revenues: Vec<AccountBalanceRow>,
+    pub expenses: Vec<AccountBalanceRow>,
+    pub total_revenue: i64,
+    pub total_expense: i64,
+    pub net_profit: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BalanceSheetReport {
+    pub as_of_date: String,
+    pub assets: Vec<AccountBalanceRow>,
+    pub liabilities: Vec<AccountBalanceRow>,
+    pub equities: Vec<AccountBalanceRow>,
+    pub total_assets: i64,
+    pub total_liabilities: i64,
+    pub total_equity_base: i64,
+    pub current_net_profit: i64,
+    pub total_liabilities_and_equity: i64,
+    pub is_balanced: bool,
+}
+
+pub fn aggregate_account_balances(
+    accounts: &[finance_accounts::Model],
+    lines: &[(i32, i64, i64)],
+) -> Vec<AccountBalanceRow> {
+    let mut totals: HashMap<i32, (i64, i64)> = HashMap::new();
+    for &(acc_id, deb, cred) in lines {
+        let e = totals.entry(acc_id).or_insert((0, 0));
+        e.0 += deb;
+        e.1 += cred;
+    }
+
+    accounts
+        .iter()
+        .map(|a| {
+            let (deb, cred) = totals.get(&a.id).copied().unwrap_or((0, 0));
+            let balance = if a.normal_balance == "debit" {
+                deb - cred
+            } else {
+                cred - deb
+            };
+            AccountBalanceRow {
+                account_id: a.id,
+                code: a.code.clone(),
+                name: a.name.clone(),
+                account_type: a.account_type.clone(),
+                normal_balance: a.normal_balance.clone(),
+                is_cash_bank: a.is_cash_bank,
+                debit_total: deb,
+                credit_total: cred,
+                balance,
+            }
+        })
+        .collect()
+}
+
+async fn load_posted_lines_in_range(
+    db: &DatabaseConnection,
+    router_id_opt: Option<i32>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+) -> Result<(Vec<finance_accounts::Model>, Vec<(i32, i64, i64)>)> {
+    ensure_default_coa(db).await?;
+    let accounts = finance_accounts::Entity::find()
+        .order_by_asc(finance_accounts::Column::Code)
+        .all(db)
+        .await?;
+
+    let mut q = journal_entries::Entity::find();
+    if let Some(rid) = router_id_opt {
+        q = q.filter(journal_entries::Column::RouterId.eq(rid));
+    }
+    if let Some(sd) = start_date.filter(|s| !s.is_empty()) {
+        q = q.filter(journal_entries::Column::EntryDate.gte(sd));
+    }
+    if let Some(ed) = end_date.filter(|s| !s.is_empty()) {
+        q = q.filter(journal_entries::Column::EntryDate.lte(ed));
+    }
+    let entries = q.all(db).await?;
+    let entry_ids: std::collections::HashSet<i32> = entries.into_iter().map(|e| e.id).collect();
+
+    if entry_ids.is_empty() {
+        return Ok((accounts, Vec::new()));
+    }
+
+    let all_lines = journal_lines::Entity::find().all(db).await?;
+    let filtered: Vec<(i32, i64, i64)> = all_lines
+        .into_iter()
+        .filter(|l| entry_ids.contains(&l.journal_entry_id))
+        .map(|l| (l.account_id, l.debit, l.credit))
+        .collect();
+
+    Ok((accounts, filtered))
+}
+
+pub async fn get_profit_and_loss(
+    db: &DatabaseConnection,
+    router_id_opt: Option<i32>,
+    start_date: String,
+    end_date: String,
+) -> Result<ProfitAndLossReport> {
+    let (accounts, lines) =
+        load_posted_lines_in_range(db, router_id_opt, Some(&start_date), Some(&end_date)).await?;
+    let rows = aggregate_account_balances(&accounts, &lines);
+
+    let revenues: Vec<AccountBalanceRow> = rows
+        .iter()
+        .filter(|r| r.account_type == "revenue")
+        .map(|r| AccountBalanceRow {
+            account_id: r.account_id,
+            code: r.code.clone(),
+            name: r.name.clone(),
+            account_type: r.account_type.clone(),
+            normal_balance: r.normal_balance.clone(),
+            is_cash_bank: r.is_cash_bank,
+            debit_total: r.debit_total,
+            credit_total: r.credit_total,
+            balance: r.balance,
+        })
+        .collect();
+    let expenses: Vec<AccountBalanceRow> = rows
+        .into_iter()
+        .filter(|r| r.account_type == "expense")
+        .collect();
+
+    let total_revenue: i64 = revenues.iter().map(|r| r.balance).sum();
+    let total_expense: i64 = expenses.iter().map(|r| r.balance).sum();
+
+    Ok(ProfitAndLossReport {
+        start_date,
+        end_date,
+        revenues,
+        expenses,
+        total_revenue,
+        total_expense,
+        net_profit: total_revenue - total_expense,
+    })
+}
+
+pub async fn get_balance_sheet(
+    db: &DatabaseConnection,
+    router_id_opt: Option<i32>,
+    as_of_date: String,
+) -> Result<BalanceSheetReport> {
+    let (accounts, lines) =
+        load_posted_lines_in_range(db, router_id_opt, None, Some(&as_of_date)).await?;
+    let rows = aggregate_account_balances(&accounts, &lines);
+
+    let mut assets = Vec::new();
+    let mut liabilities = Vec::new();
+    let mut equities = Vec::new();
+    let mut rev_sum = 0i64;
+    let mut exp_sum = 0i64;
+
+    for r in rows {
+        match r.account_type.as_str() {
+            "asset" => assets.push(r),
+            "liability" => liabilities.push(r),
+            "equity" => equities.push(r),
+            "revenue" => rev_sum += r.balance,
+            "expense" => exp_sum += r.balance,
+            _ => {}
+        }
+    }
+
+    let total_assets: i64 = assets.iter().map(|r| r.balance).sum();
+    let total_liabilities: i64 = liabilities.iter().map(|r| r.balance).sum();
+    let total_equity_base: i64 = equities.iter().map(|r| r.balance).sum();
+    let current_net_profit = rev_sum - exp_sum;
+    let total_liabilities_and_equity = total_liabilities + total_equity_base + current_net_profit;
+
+    Ok(BalanceSheetReport {
+        as_of_date,
+        assets,
+        liabilities,
+        equities,
+        total_assets,
+        total_liabilities,
+        total_equity_base,
+        current_net_profit,
+        total_liabilities_and_equity,
+        is_balanced: total_assets == total_liabilities_and_equity,
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct CashSummaryReport {
+    pub wallets: Vec<AccountBalanceRow>,
+    pub total_cash_balance: i64,
+    pub period_inflow: i64,
+    pub period_outflow: i64,
+}
+
+pub async fn get_cash_summary(
+    db: &DatabaseConnection,
+    router_id_opt: Option<i32>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+) -> Result<CashSummaryReport> {
+    let (accounts, all_lines) = load_posted_lines_in_range(db, router_id_opt, None, None).await?;
+    let wallets: Vec<AccountBalanceRow> = aggregate_account_balances(&accounts, &all_lines)
+        .into_iter()
+        .filter(|r| r.is_cash_bank)
+        .collect();
+    let total_cash_balance: i64 = wallets.iter().map(|w| w.balance).sum();
+
+    let cash_ids: std::collections::HashSet<i32> = wallets.iter().map(|w| w.account_id).collect();
+    let (_, period_lines) = load_posted_lines_in_range(
+        db,
+        router_id_opt,
+        start_date.as_deref(),
+        end_date.as_deref(),
+    )
+    .await?;
+    let mut period_inflow = 0i64;
+    let mut period_outflow = 0i64;
+    for (acc_id, deb, cred) in period_lines {
+        if cash_ids.contains(&acc_id) {
+            period_inflow += deb;
+            period_outflow += cred;
+        }
+    }
+
+    Ok(CashSummaryReport {
+        wallets,
+        total_cash_balance,
+        period_inflow,
+        period_outflow,
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct LedgerLineRow {
+    pub entry_id: i32,
+    pub entry_number: String,
+    pub entry_date: String,
+    pub description: String,
+    pub status: String,
+    pub memo: String,
+    pub debit: i64,
+    pub credit: i64,
+    pub running_balance: i64,
+}
+
+pub async fn get_general_ledger(
+    db: &DatabaseConnection,
+    account_id: i32,
+    router_id_opt: Option<i32>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+) -> Result<Vec<LedgerLineRow>> {
+    let account = finance_accounts::Entity::find_by_id(account_id)
+        .one(db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    let mut q = journal_entries::Entity::find()
+        .order_by_asc(journal_entries::Column::EntryDate)
+        .order_by_asc(journal_entries::Column::Id);
+    if let Some(rid) = router_id_opt {
+        q = q.filter(journal_entries::Column::RouterId.eq(rid));
+    }
+    if let Some(ref sd) = start_date.filter(|s| !s.is_empty()) {
+        q = q.filter(journal_entries::Column::EntryDate.gte(sd.as_str()));
+    }
+    if let Some(ref ed) = end_date.filter(|s| !s.is_empty()) {
+        q = q.filter(journal_entries::Column::EntryDate.lte(ed.as_str()));
+    }
+    let entries = q.all(db).await?;
+    let entry_map: BTreeMap<i32, journal_entries::Model> =
+        entries.iter().map(|e| (e.id, e.clone())).collect();
+
+    let lines = journal_lines::Entity::find()
+        .filter(journal_lines::Column::AccountId.eq(account_id))
+        .all(db)
+        .await?;
+
+    let mut joined: Vec<(journal_entries::Model, journal_lines::Model)> = lines
+        .into_iter()
+        .filter_map(|l| entry_map.get(&l.journal_entry_id).cloned().map(|e| (e, l)))
+        .collect();
+    joined.sort_by(|a, b| a.0.entry_date.cmp(&b.0.entry_date).then(a.0.id.cmp(&b.0.id)));
+
+    let mut running = 0i64;
+    let out = joined
+        .into_iter()
+        .map(|(e, l)| {
+            running += if account.normal_balance == "debit" {
+                l.debit - l.credit
+            } else {
+                l.credit - l.debit
+            };
+            LedgerLineRow {
+                entry_id: e.id,
+                entry_number: e.entry_number,
+                entry_date: e.entry_date,
+                description: e.description,
+                status: e.status,
+                memo: l.memo,
+                debit: l.debit,
+                credit: l.credit,
+                running_balance: running,
+            }
+        })
+        .collect();
+
+    Ok(out)
+}
+
+pub fn spawn_auto_invoice_loop(db: DatabaseConnection) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let Ok(all_settings) = ppp_isolir_settings::Entity::find()
+                .filter(ppp_isolir_settings::Column::Enabled.eq(true))
+                .all(&db)
+                .await
+            else {
+                continue;
+            };
+            for st in all_settings {
+                let _ = generate_invoices_for_router(&db, st.router_id, None, None, "auto-billing").await;
+                let _ = refresh_overdue_invoices(&db, st.router_id).await;
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_balanced_double_entry_lines() {
+        let ok_lines = vec![
+            JournalLineInput { account_id: 1, debit: 150_000, credit: 0, memo: "Kas".into() },
+            JournalLineInput { account_id: 10, debit: 0, credit: 150_000, memo: "Rev".into() },
+        ];
+        assert_eq!(validate_balanced_lines(&ok_lines).unwrap(), 150_000);
+
+        let unbalanced = vec![
+            JournalLineInput { account_id: 1, debit: 150_000, credit: 0, memo: "".into() },
+            JournalLineInput { account_id: 10, debit: 0, credit: 100_000, memo: "".into() },
+        ];
+        assert!(validate_balanced_lines(&unbalanced).is_err());
+
+        let single = vec![
+            JournalLineInput { account_id: 1, debit: 100, credit: 0, memo: "".into() },
+        ];
+        assert!(validate_balanced_lines(&single).is_err());
+    }
+
+    #[test]
+    fn aggregates_balance_sheet_identity_assets_equal_liabilities_plus_equity_plus_net_profit() {
+        let now = Utc::now().fixed_offset();
+        let acc = |id, code: &str, ty: &str, nb: &str| finance_accounts::Model {
+            id,
+            code: code.into(),
+            name: code.into(),
+            account_type: ty.into(),
+            normal_balance: nb.into(),
+            is_cash_bank: id == 1,
+            is_system: true,
+            active: true,
+            created_at: now,
+        };
+        let accounts = vec![
+            acc(1, "1101", "asset", "debit"),
+            acc(2, "1201", "asset", "debit"),
+            acc(3, "3101", "equity", "credit"),
+            acc(4, "4101", "revenue", "credit"),
+            acc(5, "5101", "expense", "debit"),
+        ];
+        let lines = vec![
+            // Modal 1.000.000
+            (1, 1_000_000, 0),
+            (3, 0, 1_000_000),
+            // Invoice PPPoE 200.000
+            (2, 200_000, 0),
+            (4, 0, 200_000),
+            // Bayar tunai 150.000
+            (1, 150_000, 0),
+            (2, 0, 150_000),
+            // Bayar bandwidth 80.000
+            (5, 80_000, 0),
+            (1, 0, 80_000),
+        ];
+
+        let rows = aggregate_account_balances(&accounts, &lines);
+        let assets: i64 = rows.iter().filter(|r| r.account_type == "asset").map(|r| r.balance).sum();
+        let equity: i64 = rows.iter().filter(|r| r.account_type == "equity").map(|r| r.balance).sum();
+        let rev: i64 = rows.iter().filter(|r| r.account_type == "revenue").map(|r| r.balance).sum();
+        let exp: i64 = rows.iter().filter(|r| r.account_type == "expense").map(|r| r.balance).sum();
+
+        assert_eq!(assets, 1_120_000); // Cash 1,070,000 + AR 50,000
+        assert_eq!(rev - exp, 120_000);
+        assert_eq!(assets, equity + (rev - exp));
+    }
+}

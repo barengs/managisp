@@ -16,8 +16,8 @@ use std::path::Path;
 use crate::{
     controllers, seed,
     services::{
-        isolir_service::spawn_auto_isolir_loop, sync_service::spawn_auto_sync_loop,
-        telemetry::TelemetryHub,
+        finance_service::spawn_auto_invoice_loop, isolir_service::spawn_auto_isolir_loop,
+        sync_service::spawn_auto_sync_loop, telemetry::TelemetryHub,
     },
 };
 
@@ -54,6 +54,7 @@ impl Hooks for App {
             .add_route(controllers::quick_print::routes())
             .add_route(controllers::network_system::routes())
             .add_route(controllers::reports::routes())
+            .add_route(controllers::finance::routes())
             .add_route(controllers::ws::routes())
     }
 
@@ -66,6 +67,7 @@ impl Hooks for App {
         seed::ensure_initial_data(&ctx.db).await?;
         spawn_auto_sync_loop(ctx.db.clone());
         spawn_auto_isolir_loop(ctx.db.clone());
+        spawn_auto_invoice_loop(ctx.db.clone());
         Ok(())
     }
 

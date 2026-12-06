@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   Ticket,
   Users,
+  Wallet,
   Wifi,
 } from 'lucide-react';
 import { api, clearToken, RouterItem } from '../lib/api';
@@ -115,6 +116,7 @@ export const Layout: React.FC = () => {
             Manajemen
           </div>
           {navLink('/sessions', 'Router Sessions', <Layers className="w-4 h-4" />)}
+          {navLink('/finance', 'Keuangan & Akuntansi', <Wallet className="w-4 h-4" />)}
           {navLink('/settings', 'Admin & Templates', <Settings className="w-4 h-4" />)}
 
           {routerId && (
@@ -130,6 +132,7 @@ export const Layout: React.FC = () => {
               {navLink(`/r/${routerId}/active`, 'Active / Hosts / IP', <Wifi className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/ppp`, 'PPP (Secret & Active)', <Shield className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/auto-isolir`, 'Auto Isolir PPPoE', <ShieldAlert className="w-4 h-4" />)}
+              {navLink(`/r/${routerId}/finance`, 'Keuangan & Tunggakan', <Wallet className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/network`, 'DHCP, Traffic & Sys', <Network className="w-4 h-4" />)}
               {navLink(`/r/${routerId}/reports`, 'Sales Report', <BarChart3 className="w-4 h-4" />)}
             </>

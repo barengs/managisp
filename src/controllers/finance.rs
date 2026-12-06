@@ -1,0 +1,621 @@
+use axum::{extract::Multipart, http::StatusCode};
+use chrono::Utc;
+use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Set,
+};
+use serde::Deserialize;
+use std::{collections::HashMap, path::PathBuf};
+use uuid::Uuid;
+
+use crate::{
+    models::{
+        accounting_periods, customer_invoices, customer_payments, finance_accounts,
+        journal_entries, journal_lines, ppp_secrets, users,
+    },
+    services::finance_service::{
+        ensure_default_coa, generate_invoices_for_router, get_balance_sheet, get_cash_summary,
+        get_customer_billing_overview, get_general_ledger, get_profit_and_loss, post_journal,
+        record_customer_payment, sync_hotspot_sales_to_ledger, today_wib, void_invoice,
+        void_journal, JournalLineInput, PostJournalRequest, RecordPaymentInput,
+    },
+};
+
+fn bad_request(msg: impl Into<String>) -> Result<Response> {
+    Ok((
+        StatusCode::BAD_REQUEST,
+        axum::Json(serde_json::json!({ "error": msg.into() })),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct CreateAccountPayload {
+    pub code: String,
+    pub name: String,
+    pub account_type: String,
+    pub is_cash_bank: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct JournalLinePayload {
+    pub account_id: i32,
+    pub debit: i64,
+    pub credit: i64,
+    pub memo: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateJournalPayload {
+    pub router_id: Option<i32>,
+    pub entry_date: String,
+    pub description: String,
+    pub mode: Option<String>, // "manual_income" | "manual_expense" | "cash_transfer" | "custom"
+    pub cash_account_id: Option<i32>,
+    pub target_account_id: Option<i32>,
+    pub amount: Option<i64>,
+    pub attachment_filename: Option<String>,
+    pub lines: Option<Vec<JournalLinePayload>>,
+}
+
+#[derive(Deserialize)]
+pub struct VoidPayload {
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ReportFilterQuery {
+    pub router_id: Option<i32>,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub as_of_date: Option<String>,
+    pub account_id: Option<i32>,
+    pub period_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct GenerateInvoicesPayload {
+    pub period_key: Option<String>,
+    pub default_amount: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct RecordPaymentPayload {
+    pub ppp_secret_id: i32,
+    pub invoice_id: Option<i32>,
+    pub amount: i64,
+    pub payment_method: Option<String>,
+    pub cash_account_id: Option<i32>,
+    pub months: Option<i32>,
+    pub notes: Option<String>,
+    pub attachment_filename: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SyncHotspotFinancePayload {
+    pub cash_account_id: Option<i32>,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateTariffPayload {
+    pub monthly_price: Option<i64>,
+}
+
+async fn list_accounts(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    ensure_default_coa(&ctx.db).await?;
+    let rows = finance_accounts::Entity::find()
+        .order_by_asc(finance_accounts::Column::Code)
+        .all(&ctx.db)
+        .await?;
+    format::json(rows)
+}
+
+async fn create_account(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<CreateAccountPayload>,
+) -> Result<Response> {
+    let code = body.code.trim().to_string();
+    let name = body.name.trim().to_string();
+    if code.is_empty() || name.is_empty() {
+        return bad_request("Kode dan nama akun wajib diisi");
+    }
+    let acc_type = body.account_type.as_str();
+    let normal_balance = match acc_type {
+        "asset" | "expense" => "debit",
+        "liability" | "equity" | "revenue" => "credit",
+        _ => return bad_request("Tipe akun harus asset/liability/equity/revenue/expense"),
+    };
+
+    let created = finance_accounts::ActiveModel {
+        code: Set(code),
+        name: Set(name),
+        account_type: Set(acc_type.to_string()),
+        normal_balance: Set(normal_balance.to_string()),
+        is_cash_bank: Set(body.is_cash_bank.unwrap_or(false) && acc_type == "asset"),
+        is_system: Set(false),
+        active: Set(true),
+        created_at: Set(Utc::now().fixed_offset()),
+        ..Default::default()
+    }
+    .insert(&ctx.db)
+    .await?;
+
+    format::json(created)
+}
+
+async fn list_journals(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Query(q): Query<ReportFilterQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    ensure_default_coa(&ctx.db).await?;
+    let mut query = journal_entries::Entity::find()
+        .order_by_desc(journal_entries::Column::EntryDate)
+        .order_by_desc(journal_entries::Column::Id);
+
+    if let Some(rid) = q.router_id {
+        query = query.filter(journal_entries::Column::RouterId.eq(rid));
+    }
+    if let Some(ref sd) = q.start_date.filter(|s| !s.is_empty()) {
+        query = query.filter(journal_entries::Column::EntryDate.gte(sd.as_str()));
+    }
+    if let Some(ref ed) = q.end_date.filter(|s| !s.is_empty()) {
+        query = query.filter(journal_entries::Column::EntryDate.lte(ed.as_str()));
+    }
+    if let Some(ref pk) = q.period_key.filter(|s| !s.is_empty()) {
+        query = query.filter(journal_entries::Column::PeriodKey.eq(pk.as_str()));
+    }
+
+    let entries = query.all(&ctx.db).await?;
+    let accounts: HashMap<i32, finance_accounts::Model> = finance_accounts::Entity::find()
+        .all(&ctx.db)
+        .await?
+        .into_iter()
+        .map(|a| (a.id, a))
+        .collect();
+    let all_lines = journal_lines::Entity::find().all(&ctx.db).await?;
+    let mut line_map: HashMap<i32, Vec<serde_json::Value>> = HashMap::new();
+
+    for l in all_lines {
+        let acc = accounts.get(&l.account_id);
+        line_map.entry(l.journal_entry_id).or_default().push(serde_json::json!({
+            "id": l.id,
+            "account_id": l.account_id,
+            "account_code": acc.map(|a| a.code.as_str()).unwrap_or(""),
+            "account_name": acc.map(|a| a.name.as_str()).unwrap_or(""),
+            "debit": l.debit,
+            "credit": l.credit,
+            "memo": l.memo,
+        }));
+    }
+
+    let out: Vec<serde_json::Value> = entries
+        .into_iter()
+        .map(|e| {
+            let lines = line_map.remove(&e.id).unwrap_or_default();
+            let total_debit: i64 = lines
+                .iter()
+                .filter_map(|v| v.get("debit").and_then(|x| x.as_i64()))
+                .sum();
+            serde_json::json!({
+                "id": e.id,
+                "entry_number": e.entry_number,
+                "router_id": e.router_id,
+                "entry_date": e.entry_date,
+                "period_key": e.period_key,
+                "description": e.description,
+                "source_type": e.source_type,
+                "source_id": e.source_id,
+                "status": e.status,
+                "reversed_entry_id": e.reversed_entry_id,
+                "attachment_filename": e.attachment_filename,
+                "created_by": e.created_by,
+                "voided_by": e.voided_by,
+                "void_reason": e.void_reason,
+                "voided_at": e.voided_at,
+                "created_at": e.created_at,
+                "total_amount": total_debit,
+                "lines": lines,
+            })
+        })
+        .collect();
+
+    format::json(out)
+}
+
+async fn create_journal(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<CreateJournalPayload>,
+) -> Result<Response> {
+    let mode = body.mode.unwrap_or_else(|| "custom".into());
+    let lines: Vec<JournalLineInput> = if mode == "custom" {
+        body.lines
+            .unwrap_or_default()
+            .into_iter()
+            .map(|l| JournalLineInput {
+                account_id: l.account_id,
+                debit: l.debit,
+                credit: l.credit,
+                memo: l.memo.unwrap_or_default(),
+            })
+            .collect()
+    } else {
+        let amt = body.amount.unwrap_or(0);
+        if amt <= 0 {
+            return bad_request("Nominal transaksi harus lebih dari 0");
+        }
+        let cash_id = body
+            .cash_account_id
+            .ok_or_else(|| Error::BadRequest("Akun kas/bank wajib dipilih".into()))?;
+        let target_id = body
+            .target_account_id
+            .ok_or_else(|| Error::BadRequest("Akun kategori/tujuan wajib dipilih".into()))?;
+
+        match mode.as_str() {
+            "manual_income" => vec![
+                JournalLineInput {
+                    account_id: cash_id,
+                    debit: amt,
+                    credit: 0,
+                    memo: body.description.clone(),
+                },
+                JournalLineInput {
+                    account_id: target_id,
+                    debit: 0,
+                    credit: amt,
+                    memo: body.description.clone(),
+                },
+            ],
+            "manual_expense" => vec![
+                JournalLineInput {
+                    account_id: target_id,
+                    debit: amt,
+                    credit: 0,
+                    memo: body.description.clone(),
+                },
+                JournalLineInput {
+                    account_id: cash_id,
+                    debit: 0,
+                    credit: amt,
+                    memo: body.description.clone(),
+                },
+            ],
+            "cash_transfer" => vec![
+                JournalLineInput {
+                    account_id: target_id,
+                    debit: amt,
+                    credit: 0,
+                    memo: format!("Transfer masuk: {}", body.description),
+                },
+                JournalLineInput {
+                    account_id: cash_id,
+                    debit: 0,
+                    credit: amt,
+                    memo: format!("Transfer keluar: {}", body.description),
+                },
+            ],
+            _ => return bad_request("Mode transaksi tidak dikenal"),
+        }
+    };
+
+    let entry = post_journal(
+        &ctx.db,
+        PostJournalRequest {
+            router_id: body.router_id,
+            entry_date: body.entry_date,
+            description: body.description,
+            source_type: mode,
+            source_id: None,
+            attachment_filename: body.attachment_filename,
+            created_by: auth.user.username,
+            lines,
+        },
+    )
+    .await?;
+
+    format::json(entry)
+}
+
+async fn void_journal_handler(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<VoidPayload>,
+) -> Result<Response> {
+    let reason = body.reason.unwrap_or_else(|| "Koreksi admin".to_string());
+    let rev = void_journal(&ctx.db, id, &auth.user.username, &reason).await?;
+    format::json(rev)
+}
+
+async fn upload_attachment(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    mut multipart: Multipart,
+) -> Result<Response> {
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| Error::BadRequest(e.to_string()))?
+    {
+        if field.name() == Some("file") {
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|e| Error::BadRequest(e.to_string()))?;
+            if bytes.len() > 5 * 1024 * 1024 {
+                return bad_request("Ukuran file bukti maksimal 5MB");
+            }
+            let is_png = bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]);
+            let is_jpg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+            let is_pdf = bytes.starts_with(b"%PDF");
+            if !is_png && !is_jpg && !is_pdf {
+                return bad_request("Hanya format PNG, JPEG, atau PDF yang diizinkan");
+            }
+            let ext = if is_png {
+                "png"
+            } else if is_jpg {
+                "jpg"
+            } else {
+                "pdf"
+            };
+            let filename = format!("bukti-{}.{ext}", Uuid::new_v4().simple());
+            let dir = PathBuf::from("uploads");
+            tokio::fs::create_dir_all(&dir).await?;
+            tokio::fs::write(dir.join(&filename), &bytes).await?;
+
+            return format::json(serde_json::json!({
+                "uploaded": true,
+                "filename": filename,
+                "url": format!("/api/uploads/{filename}"),
+            }));
+        }
+    }
+    bad_request("Field multipart 'file' tidak ditemukan")
+}
+
+async fn list_periods(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let rows = accounting_periods::Entity::find()
+        .order_by_desc(accounting_periods::Column::PeriodKey)
+        .all(&ctx.db)
+        .await?;
+    format::json(rows)
+}
+
+async fn toggle_close_period(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path(period_key): Path<String>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    if period_key.len() != 7 {
+        return bad_request("Format periode harus YYYY-MM");
+    }
+    let now = Utc::now().fixed_offset();
+    if let Some(existing) = accounting_periods::Entity::find()
+        .filter(accounting_periods::Column::PeriodKey.eq(&period_key))
+        .one(&ctx.db)
+        .await?
+    {
+        let next = !existing.is_closed;
+        let mut am: accounting_periods::ActiveModel = existing.into_active_model();
+        am.is_closed = Set(next);
+        am.closed_by = Set(if next { Some(auth.user.username) } else { None });
+        am.closed_at = Set(if next { Some(now) } else { None });
+        let updated = am.update(&ctx.db).await?;
+        format::json(updated)
+    } else {
+        let created = accounting_periods::ActiveModel {
+            period_key: Set(period_key),
+            is_closed: Set(true),
+            closed_by: Set(Some(auth.user.username)),
+            closed_at: Set(Some(now)),
+            ..Default::default()
+        }
+        .insert(&ctx.db)
+        .await?;
+        format::json(created)
+    }
+}
+
+async fn report_pnl(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Query(q): Query<ReportFilterQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let wib = today_wib();
+    let start = q
+        .start_date
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{}-01", wib.format("%Y-%m")));
+    let end = q
+        .end_date
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| wib.format("%Y-%m-%d").to_string());
+    let report = get_profit_and_loss(&ctx.db, q.router_id, start, end).await?;
+    format::json(report)
+}
+
+async fn report_balance_sheet(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Query(q): Query<ReportFilterQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let as_of = q
+        .as_of_date
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| today_wib().format("%Y-%m-%d").to_string());
+    let report = get_balance_sheet(&ctx.db, q.router_id, as_of).await?;
+    format::json(report)
+}
+
+async fn report_cashflow(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Query(q): Query<ReportFilterQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let report = get_cash_summary(&ctx.db, q.router_id, q.start_date, q.end_date).await?;
+    format::json(report)
+}
+
+async fn report_ledger(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Query(q): Query<ReportFilterQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let acc_id = q
+        .account_id
+        .ok_or_else(|| Error::BadRequest("account_id wajib dipilih".into()))?;
+    let rows = get_general_ledger(&ctx.db, acc_id, q.router_id, q.start_date, q.end_date).await?;
+    format::json(rows)
+}
+
+async fn list_finance_customers(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let rows = get_customer_billing_overview(&ctx.db, router_id).await?;
+    format::json(rows)
+}
+
+async fn update_customer_tariff(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path((router_id, secret_id)): Path<(i32, i32)>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<UpdateTariffPayload>,
+) -> Result<Response> {
+    let existing = ppp_secrets::Entity::find_by_id(secret_id)
+        .filter(ppp_secrets::Column::RouterId.eq(router_id))
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let mut am: ppp_secrets::ActiveModel = existing.into_active_model();
+    am.monthly_price = Set(body.monthly_price);
+    am.updated_at = Set(Utc::now().fixed_offset());
+    let updated = am.update(&ctx.db).await?;
+    format::json(serde_json::json!({ "id": updated.id, "monthly_price": updated.monthly_price }))
+}
+
+async fn list_invoices(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let rows = customer_invoices::Entity::find()
+        .filter(customer_invoices::Column::RouterId.eq(router_id))
+        .order_by_desc(customer_invoices::Column::PeriodKey)
+        .order_by_desc(customer_invoices::Column::Id)
+        .all(&ctx.db)
+        .await?;
+    format::json(rows)
+}
+
+async fn generate_invoices(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<GenerateInvoicesPayload>,
+) -> Result<Response> {
+    let res = generate_invoices_for_router(
+        &ctx.db,
+        router_id,
+        body.period_key,
+        body.default_amount,
+        &auth.user.username,
+    )
+    .await?;
+    format::json(res)
+}
+
+async fn void_invoice_handler(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path((_router_id, invoice_id)): Path<(i32, i32)>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<VoidPayload>,
+) -> Result<Response> {
+    let reason = body.reason.unwrap_or_else(|| "Pembatalan tagihan".to_string());
+    void_invoice(&ctx.db, invoice_id, &auth.user.username, &reason).await?;
+    format::json(serde_json::json!({ "voided": true }))
+}
+
+async fn list_payments(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let rows = customer_payments::Entity::find()
+        .filter(customer_payments::Column::RouterId.eq(router_id))
+        .order_by_desc(customer_payments::Column::PaidAt)
+        .all(&ctx.db)
+        .await?;
+    format::json(rows)
+}
+
+async fn create_payment(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<RecordPaymentPayload>,
+) -> Result<Response> {
+    let res = record_customer_payment(
+        &ctx.db,
+        router_id,
+        RecordPaymentInput {
+            ppp_secret_id: body.ppp_secret_id,
+            invoice_id: body.invoice_id,
+            amount: body.amount,
+            payment_method: body.payment_method.unwrap_or_else(|| "cash".into()),
+            cash_account_id: body.cash_account_id,
+            months: body.months,
+            notes: body.notes.unwrap_or_default(),
+            attachment_filename: body.attachment_filename,
+            received_by: auth.user.username,
+        },
+    )
+    .await?;
+    format::json(res)
+}
+
+async fn sync_hotspot_finance(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<SyncHotspotFinancePayload>,
+) -> Result<Response> {
+    let res = sync_hotspot_sales_to_ledger(
+        &ctx.db,
+        router_id,
+        body.cash_account_id,
+        &auth.user.username,
+    )
+    .await?;
+    format::json(res)
+}
+
+pub fn routes() -> Routes {
+    Routes::new()
+        .prefix("api")
+        .add("/finance/accounts", get(list_accounts).post(create_account))
+        .add("/finance/journals", get(list_journals).post(create_journal))
+        .add("/finance/journals/{id}/void", post(void_journal_handler))
+        .add("/finance/attachments", post(upload_attachment))
+        .add("/finance/periods", get(list_periods))
+        .add("/finance/periods/{period_key}/toggle-close", post(toggle_close_period))
+        .add("/finance/reports/pnl", get(report_pnl))
+        .add("/finance/reports/balance-sheet", get(report_balance_sheet))
+        .add("/finance/reports/cashflow", get(report_cashflow))
+        .add("/finance/reports/ledger", get(report_ledger))
+        .add("/routers/{router_id}/finance/customers", get(list_finance_customers))
+        .add("/routers/{router_id}/finance/customers/{secret_id}/tariff", put(update_customer_tariff))
+        .add("/routers/{router_id}/finance/invoices", get(list_invoices))
+        .add("/routers/{router_id}/finance/invoices/generate", post(generate_invoices))
+        .add("/routers/{router_id}/finance/invoices/{id}/void", post(void_invoice_handler))
+        .add("/routers/{router_id}/finance/payments", get(list_payments).post(create_payment))
+        .add("/routers/{router_id}/finance/sync-hotspot", post(sync_hotspot_finance))
+}

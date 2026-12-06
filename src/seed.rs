@@ -148,5 +148,7 @@ pub async fn ensure_initial_data(db: &DatabaseConnection) -> Result<()> {
         }
     }
 
+    crate::services::finance_service::ensure_default_coa(db).await?;
+
     Ok(())
 }

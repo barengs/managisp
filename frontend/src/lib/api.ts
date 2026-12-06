@@ -229,6 +229,164 @@ export interface SalesRecord {
   comment: string;
 }
 
+export interface FinanceAccount {
+  id: number;
+  code: string;
+  name: string;
+  account_type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
+  normal_balance: 'debit' | 'credit';
+  is_cash_bank: boolean;
+  is_system: boolean;
+  active: boolean;
+}
+
+export interface JournalLineDto {
+  id: number;
+  account_id: number;
+  account_code: string;
+  account_name: string;
+  debit: number;
+  credit: number;
+  memo: string;
+}
+
+export interface JournalEntryDto {
+  id: number;
+  entry_number: string;
+  router_id: number | null;
+  entry_date: string;
+  period_key: string;
+  description: string;
+  source_type: string;
+  source_id: number | null;
+  status: 'posted' | 'voided';
+  reversed_entry_id: number | null;
+  attachment_filename: string | null;
+  created_by: string;
+  voided_by: string | null;
+  void_reason: string | null;
+  voided_at: string | null;
+  created_at: string;
+  total_amount: number;
+  lines: JournalLineDto[];
+}
+
+export interface CustomerFinanceRow {
+  secret_id: number;
+  secret_name: string;
+  nama_pengguna: string | null;
+  no_hp: string | null;
+  alamat: string | null;
+  profile: string;
+  monthly_price: number | null;
+  paid_until: string | null;
+  is_isolated: boolean;
+  auto_isolir_exempt: boolean;
+  billing_status: PppBillingStatus;
+  total_billed: number;
+  total_paid: number;
+  total_arrears: number;
+  unpaid_invoices_count: number;
+  overdue_invoices_count: number;
+  payment_status: 'menunggak' | 'belum_lunas' | 'cicil' | 'lunas' | 'belum_ada_tagihan';
+}
+
+export interface CustomerInvoice {
+  id: number;
+  router_id: number;
+  ppp_secret_id: number;
+  secret_name: string;
+  invoice_number: string;
+  period_key: string;
+  due_date: string;
+  amount: number;
+  paid_amount: number;
+  status: 'unpaid' | 'partial' | 'paid' | 'overdue' | 'void';
+  notes: string;
+  journal_entry_id: number | null;
+  created_at: string;
+}
+
+export interface CustomerPayment {
+  id: number;
+  router_id: number;
+  ppp_secret_id: number;
+  secret_name: string;
+  invoice_id: number | null;
+  payment_number: string;
+  amount: number;
+  payment_method: string;
+  cash_account_id: number;
+  paid_at: string;
+  received_by: string;
+  notes: string;
+  attachment_filename: string | null;
+  journal_entry_id: number | null;
+  status: string;
+}
+
+export interface AccountBalanceRow {
+  account_id: number;
+  code: string;
+  name: string;
+  account_type: string;
+  normal_balance: string;
+  is_cash_bank: boolean;
+  debit_total: number;
+  credit_total: number;
+  balance: number;
+}
+
+export interface ProfitAndLossReport {
+  start_date: string;
+  end_date: string;
+  revenues: AccountBalanceRow[];
+  expenses: AccountBalanceRow[];
+  total_revenue: number;
+  total_expense: number;
+  net_profit: number;
+}
+
+export interface BalanceSheetReport {
+  as_of_date: string;
+  assets: AccountBalanceRow[];
+  liabilities: AccountBalanceRow[];
+  equities: AccountBalanceRow[];
+  total_assets: number;
+  total_liabilities: number;
+  total_equity_base: number;
+  current_net_profit: number;
+  total_liabilities_and_equity: number;
+  is_balanced: boolean;
+}
+
+export interface CashSummaryReport {
+  wallets: AccountBalanceRow[];
+  total_cash_balance: number;
+  period_inflow: number;
+  period_outflow: number;
+}
+
+export interface LedgerLineRow {
+  entry_id: number;
+  entry_number: string;
+  entry_date: string;
+  description: string;
+  status: string;
+  memo: string;
+  debit: number;
+  credit: number;
+  running_balance: number;
+}
+
+export interface AccountingPeriod {
+  id: number;
+  period_key: string;
+  is_closed: boolean;
+  closed_by: string | null;
+  closed_at: string | null;
+}
+
 export function getToken(): string | null {
   return localStorage.getItem('managisp_token');
 }

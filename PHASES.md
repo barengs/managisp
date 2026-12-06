@@ -18,6 +18,7 @@ Dokumen ini memantau seluruh fase penulisan ulang **MIKHMON v3** ke arsitektur m
 | **Fase 7** | Pengujian, Integrasi Frontend-Backend & Build Produksi | `[x]` | Unit tests Rust (`7/7` pass), `npm run build` pass, static SPA serving `frontend/dist` |
 | **Fase 8** | Cache Database Lokal & Sinkronisasi Otomatis MikroTik | `[x]` | Tabel `hotspot_profiles`, `hotspot_vouchers`, `ppp_profiles`, `ppp_secrets`, auto-sync scheduler & write-through fallback |
 | **Fase 9** | Pengaturan Auto Isolir PPPoE & Periode Pembayaran | `[x]` | Tabel `ppp_isolir_settings` & `ppp_isolir_logs`, periode pembayaran pada `ppp_secrets`, scheduler auto-isolir, dan modal peta Palengaan Dajah |
+| **Fase 10** | Manajemen Keuangan Akuntabel, Tagihan & Tunggakan PPPoE | `[x]` | COA, Jurnal Double-Entry (Void/Reversal + Bukti Nota), Invoice/Tunggakan FIFO, Rekap Voucher, Laba Rugi, Neraca, Buku Besar & Tutup Buku |
 
 > **Catatan Verifikasi:** Seluruh unit test Rust, migrasi SeaORM SQLite, registrasi route Loco (`cargo run -- routes`), dan kompilasi production bundle React (`tsc -b && vite build`) telah diuji lulus. Uji end-to-end terhadap router MikroTik aktif (`docker-compose up -d`) disiapkan untuk tahap *live lab testing*.
 
@@ -84,3 +85,9 @@ Dokumen ini memantau seluruh fase penulisan ulang **MIKHMON v3** ke arsitektur m
 - [x] Migrasi lanjutan (`m20261206_000005_add_cutoff_at_to_ppp_isolir_settings`) menambahkan kolom `cutoff_at` & `isolate_unpaid_without_date`
 - [x] Endpoint API `/ppp/isolir/settings`, `/ppp/isolir/run`, `/ppp/isolir/logs`, `/ppp/secrets/{id}/pay`, `/ppp/secrets/{id}/isolir`, `/ppp/secrets/bulk-period`
 - [x] UI Modal PPP Secret dengan Leaflet `MapPicker` (default area Palengaan Dajah) & menu terpusat **Auto Isolir PPPoE** (`/r/:routerId/auto-isolir` -> `AutoIsolirPage.tsx`)
+
+### Fase 10: Manajemen Keuangan Akuntabel, Tagihan & Tunggakan PPPoE
+- [x] Migrasi PostgreSQL/SQLite (`m20261206_000006_create_accounting_and_billing_tables`) untuk `finance_accounts` (COA), `journal_entries`, `journal_lines`, `customer_invoices`, `customer_payments`, `accounting_periods`, serta `sales_records.journal_entry_id`
+- [x] Engine akuntansi double-entry (`src/services/finance_service.rs`): penomoran dokumen otomatis, keseimbangan Debit=Kredit, mekanisme Void/Jurnal Pembalik, kunci tutup buku periode, settlement invoice FIFO + auto un-isolir, serta rekap `sales_records` voucher Hotspot
+- [x] Controller REST `/api/finance/*` & `/api/routers/{id}/finance/*` (`src/controllers/finance.rs`) termasuk upload bukti nota PNG/JPEG/PDF
+- [x] Halaman terpadu `FinancePage.tsx` (`/finance` & `/r/:routerId/finance`): Daftar Pelanggan (Status Pembayaran, Isolir, Tunggakan), Invoice/Kwitansi, Jurnal/Buku Kas, serta Laba Rugi, Neraca, Buku Besar, COA & Tutup Buku Periode

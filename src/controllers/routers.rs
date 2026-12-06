@@ -337,6 +337,8 @@ async fn serve_upload(Path(filename): Path<String>) -> Result<Response> {
         "image/png"
     } else if filename.ends_with(".jpg") || filename.ends_with(".jpeg") {
         "image/jpeg"
+    } else if filename.ends_with(".pdf") {
+        "application/pdf"
     } else {
         "application/octet-stream"
     };
