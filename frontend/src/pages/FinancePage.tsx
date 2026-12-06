@@ -793,7 +793,7 @@ export const FinancePage: React.FC = () => {
             onClose={() => setShowJrnForm(false)}
             title="Catat Transaksi Keuangan"
             subtitle="Pilih Kode Transaksi untuk otomatis mengisi mapping COA Debit & Kredit, atau gunakan mode manual."
-            maxWidthClass="max-w-3xl"
+            maxWidthClass="max-w-2xl"
           >
             <form
               onSubmit={async (e) => {
@@ -833,10 +833,10 @@ export const FinancePage: React.FC = () => {
                   setErrMsg(err instanceof Error ? err.message : 'Gagal membukukan transaksi');
                 }
               }}
-              className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm"
+              className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm"
             >
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Metode Pencatatan</label>
+                <label className="block text-xs text-slate-400 mb-1.5">Metode Pencatatan</label>
                 <select
                   value={jrnForm.mode}
                   onChange={(e) => {
@@ -861,8 +861,9 @@ export const FinancePage: React.FC = () => {
                   <option value="cash_transfer">Manual: Transfer Antar Kas</option>
                 </select>
               </div>
+
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Tanggal Transaksi</label>
+                <label className="block text-xs text-slate-400 mb-1.5">Tanggal Transaksi</label>
                 <input
                   type="date"
                   required
@@ -871,26 +872,14 @@ export const FinancePage: React.FC = () => {
                   className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 />
               </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Nominal ({currency}) *</label>
-                <input
-                  type="number"
-                  min={1}
-                  required
-                  placeholder="mis. 500000"
-                  value={jrnForm.amount}
-                  onChange={(e) => setJrnForm({ ...jrnForm, amount: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
-                />
-              </div>
 
               {jrnForm.mode === 'by_code' ? (
                 <>
                   <div className="md:col-span-2">
-                    <label className="block text-xs text-slate-400 mb-1">
-                      Kode Transaksi * (ketik kode mis. BW, PSB, LSTR atau pilih)
+                    <label className="block text-xs text-slate-400 mb-1.5">
+                      Kode &amp; Jenis Transaksi * (ketik kode mis. BW, PSB, LSTR atau pilih dari daftar)
                     </label>
-                    <div className="flex gap-2">
+                    <div className="flex flex-col sm:flex-row gap-2">
                       <input
                         required
                         list="trx-code-datalist"
@@ -905,7 +894,7 @@ export const FinancePage: React.FC = () => {
                             description: prev.description || (found ? found.description_template : ''),
                           }));
                         }}
-                        className="w-40 px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono uppercase"
+                        className="w-full sm:w-32 shrink-0 px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono uppercase"
                       />
                       <select
                         value={matchedTrxType ? matchedTrxType.code : ''}
@@ -918,7 +907,7 @@ export const FinancePage: React.FC = () => {
                             description: found?.description_template || prev.description,
                           }));
                         }}
-                        className="flex-1 px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                       >
                         <option value="">-- Pilih Jenis Transaksi --</option>
                         {activeTransactionTypes.map((t) => (
@@ -935,41 +924,30 @@ export const FinancePage: React.FC = () => {
                     </datalist>
                   </div>
 
-                  <div>
-                    <label className="block text-xs text-slate-400 mb-1">Bukti Nota / Struk (PNG/JPG/PDF)</label>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,application/pdf"
-                      onChange={async (e) => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        try {
-                          const fn = await handleUploadAttachment(f);
-                          if (fn) setJrnForm((prev) => ({ ...prev, attachment_filename: fn }));
-                        } catch (err: unknown) {
-                          setErrMsg(err instanceof Error ? err.message : 'Upload nota gagal');
-                        }
-                      }}
-                      className="w-full text-xs text-slate-300 file:mr-2 file:px-2.5 file:py-1.5 file:rounded-xs file:border-0 file:bg-slate-800 file:text-slate-200"
-                    />
-                  </div>
-
-                  <div className="md:col-span-3 rounded-xs bg-slate-950 border border-slate-800 p-3 text-xs">
+                  <div className="md:col-span-2 rounded-xs bg-slate-950 border border-slate-800 p-3 text-xs">
                     {matchedTrxType ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span className="font-semibold text-white">[{matchedTrxType.code}] {matchedTrxType.name}</span>
-                          <span className="ml-2 px-1.5 py-0.5 rounded-xs bg-slate-800 text-slate-300 uppercase text-[10px]">
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                          <span className="font-semibold text-white">
+                            [{matchedTrxType.code}] {matchedTrxType.name}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded-xs bg-slate-800 text-slate-300 uppercase text-[10px] tracking-wide">
                             {matchedTrxType.category}
                           </span>
                         </div>
-                        <div className="font-mono space-x-3">
-                          <span className="text-emerald-400">
-                            DEBIT: {matchedTrxType.debit_account_code} {matchedTrxType.debit_account_name}
-                          </span>
-                          <span className="text-sky-400">
-                            KREDIT: {matchedTrxType.credit_account_code} {matchedTrxType.credit_account_name}
-                          </span>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 font-mono">
+                          <div className="rounded-xs bg-slate-900/90 border border-slate-800 px-2.5 py-2">
+                            <div className="text-[10px] uppercase text-slate-400 font-sans mb-0.5">Akun Debit</div>
+                            <div className="text-emerald-400">
+                              {matchedTrxType.debit_account_code} — {matchedTrxType.debit_account_name}
+                            </div>
+                          </div>
+                          <div className="rounded-xs bg-slate-900/90 border border-slate-800 px-2.5 py-2">
+                            <div className="text-[10px] uppercase text-slate-400 font-sans mb-0.5">Akun Kredit</div>
+                            <div className="text-sky-400">
+                              {matchedTrxType.credit_account_code} — {matchedTrxType.credit_account_name}
+                            </div>
+                          </div>
                         </div>
                       </div>
                     ) : (
@@ -982,7 +960,7 @@ export const FinancePage: React.FC = () => {
               ) : (
                 <>
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">
+                    <label className="block text-xs text-slate-400 mb-1.5">
                       {jrnForm.mode === 'cash_transfer' ? 'Dari Akun Kas/Bank (Sumber)' : 'Akun Kas / Bank'}
                     </label>
                     <select
@@ -1000,7 +978,7 @@ export const FinancePage: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">
+                    <label className="block text-xs text-slate-400 mb-1.5">
                       {jrnForm.mode === 'manual_income'
                         ? 'Kategori Pendapatan (COA)'
                         : jrnForm.mode === 'cash_transfer'
@@ -1025,30 +1003,50 @@ export const FinancePage: React.FC = () => {
                       ))}
                     </select>
                   </div>
-
-                  <div>
-                    <label className="block text-xs text-slate-400 mb-1">Bukti Nota / Struk (PNG/JPG/PDF)</label>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,application/pdf"
-                      onChange={async (e) => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        try {
-                          const fn = await handleUploadAttachment(f);
-                          if (fn) setJrnForm((prev) => ({ ...prev, attachment_filename: fn }));
-                        } catch (err: unknown) {
-                          setErrMsg(err instanceof Error ? err.message : 'Upload nota gagal');
-                        }
-                      }}
-                      className="w-full text-xs text-slate-300 file:mr-2 file:px-2.5 file:py-1.5 file:rounded-xs file:border-0 file:bg-slate-800 file:text-slate-200"
-                    />
-                  </div>
                 </>
               )}
 
-              <div className="md:col-span-3">
-                <label className="block text-xs text-slate-400 mb-1">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1.5">Nominal ({currency}) *</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  placeholder="mis. 500000"
+                  value={jrnForm.amount}
+                  onChange={(e) => setJrnForm({ ...jrnForm, amount: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1.5">Bukti Nota / Struk (PNG/JPG/PDF)</label>
+                <div className="flex items-center w-full px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700 min-h-[38px]">
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,application/pdf"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      try {
+                        const fn = await handleUploadAttachment(f);
+                        if (fn) setJrnForm((prev) => ({ ...prev, attachment_filename: fn }));
+                      } catch (err: unknown) {
+                        setErrMsg(err instanceof Error ? err.message : 'Upload nota gagal');
+                      }
+                    }}
+                    className="w-full min-w-0 text-xs text-slate-300 file:mr-2.5 file:px-2.5 file:py-1 file:rounded-xs file:border file:border-slate-700 file:bg-slate-800 file:text-slate-200 file:cursor-pointer hover:file:bg-slate-700"
+                  />
+                </div>
+                {jrnForm.attachment_filename && (
+                  <p className="mt-1 text-[11px] text-emerald-400 truncate">
+                    Terunggah: {jrnForm.attachment_filename}
+                  </p>
+                )}
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block text-xs text-slate-400 mb-1.5">
                   Keterangan / Uraian Transaksi {jrnForm.mode === 'by_code' ? '(opsional, otomatis dari template jika kosong)' : '*'}
                 </label>
                 <input
@@ -1060,7 +1058,7 @@ export const FinancePage: React.FC = () => {
                 />
               </div>
 
-              <div className="md:col-span-3 flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <div className="md:col-span-2 flex justify-end gap-2 pt-3 border-t border-slate-800">
                 <button type="button" onClick={() => setShowJrnForm(false)} className="px-4 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer">
                   Batal
                 </button>
