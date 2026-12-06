@@ -20,6 +20,7 @@ const emptySecretForm = {
   nama_pengguna: '',
   alamat: '',
   no_hp: '',
+  telegram_chat_id: '',
   lat: '',
   lang: '',
   is_free: false,
@@ -261,6 +262,7 @@ export const PppPage: React.FC = () => {
                   nama_pengguna: secretForm.nama_pengguna.trim() || null,
                   alamat: secretForm.alamat.trim() || null,
                   no_hp: secretForm.no_hp.trim() || null,
+                  telegram_chat_id: secretForm.telegram_chat_id.trim() || null,
                   lat: secretForm.lat.trim() === '' ? null : Number(secretForm.lat),
                   lang: secretForm.lang.trim() === '' ? null : Number(secretForm.lang),
                   is_free: secretForm.is_free,
@@ -401,7 +403,7 @@ export const PppPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">No. HP</label>
+                  <label className="block text-xs text-slate-400 mb-1">No. HP / WhatsApp</label>
                   <input
                     placeholder="08xxxxxxxxxx"
                     value={secretForm.no_hp}
@@ -409,7 +411,16 @@ export const PppPage: React.FC = () => {
                     className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                   />
                 </div>
-                <div className="sm:col-span-2">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Telegram Chat ID (Opsional)</label>
+                  <input
+                    placeholder="contoh: 5123456789"
+                    value={secretForm.telegram_chat_id}
+                    onChange={(e) => setSecretForm({ ...secretForm, telegram_chat_id: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono text-xs"
+                  />
+                </div>
+                <div>
                   <label className="block text-xs text-slate-400 mb-1">Alamat</label>
                   <input
                     placeholder="Alamat pemasangan"
@@ -703,6 +714,7 @@ export const PppPage: React.FC = () => {
                           nama_pengguna: r.nama_pengguna || '',
                           alamat: r.alamat || '',
                           no_hp: r.no_hp || '',
+                          telegram_chat_id: r.telegram_chat_id || '',
                           lat: r.lat != null ? String(r.lat) : '',
                           lang: r.lang != null ? String(r.lang) : '',
                           is_free: Boolean(r.is_free),
@@ -762,6 +774,7 @@ export const PppPage: React.FC = () => {
                   <td className="p-3 text-xs">
                     <div className="text-slate-200">{r.nama_pengguna || '—'}</div>
                     {r.no_hp && <div className="text-slate-400">{r.no_hp}</div>}
+                    {r.telegram_chat_id && <div className="text-sky-400 font-mono text-[11px]">TG: {r.telegram_chat_id}</div>}
                   </td>
                   <td className="p-3 text-xs">
                     <div className="text-slate-300">{r.alamat || '—'}</div>

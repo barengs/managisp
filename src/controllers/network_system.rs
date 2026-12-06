@@ -135,6 +135,7 @@ pub struct PppSecretPayload {
     pub nama_pengguna: Option<String>,
     pub alamat: Option<String>,
     pub no_hp: Option<String>,
+    pub telegram_chat_id: Option<String>,
     #[serde(default, deserialize_with = "deserialize_opt_f64")]
     pub lat: Option<f64>,
     #[serde(default, deserialize_with = "deserialize_opt_f64")]
@@ -402,6 +403,7 @@ async fn list_ppp_secrets(
                 "nama_pengguna": r.nama_pengguna,
                 "alamat": r.alamat,
                 "no_hp": r.no_hp,
+                "telegram_chat_id": r.telegram_chat_id,
                 "lat": r.lat,
                 "lang": r.lang,
                 "monthly_price": r.monthly_price,
@@ -471,6 +473,7 @@ async fn create_ppp_secret(
         nama_pengguna: Set(normalize_opt_str(body.nama_pengguna)),
         alamat: Set(normalize_opt_str(body.alamat)),
         no_hp: Set(normalize_opt_str(body.no_hp)),
+        telegram_chat_id: Set(normalize_opt_str(body.telegram_chat_id)),
         lat: Set(body.lat),
         lang: Set(body.lang),
         monthly_price: Set(body.monthly_price),
@@ -556,6 +559,7 @@ async fn update_ppp_secret(
     am.nama_pengguna = Set(normalize_opt_str(body.nama_pengguna));
     am.alamat = Set(normalize_opt_str(body.alamat));
     am.no_hp = Set(normalize_opt_str(body.no_hp));
+    am.telegram_chat_id = Set(normalize_opt_str(body.telegram_chat_id));
     am.lat = Set(body.lat);
     am.lang = Set(body.lang);
     am.monthly_price = Set(body.monthly_price);

@@ -63,6 +63,7 @@ const ICON_OPTIONS = [
   'Shield',
   'ShieldAlert',
   'BarChart3',
+  'MessageSquare',
 ];
 
 export const RbacPage: React.FC = () => {

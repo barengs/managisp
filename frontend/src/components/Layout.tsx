@@ -14,6 +14,7 @@ import {
   GitCompareArrows,
   Layers,
   LogOut,
+  MessageSquare,
   Network,
   PieChart,
   Printer,
@@ -52,6 +53,7 @@ const ICON_MAP: Record<string, React.ReactNode> = {
   Shield: <Shield className="w-4 h-4" />,
   ShieldAlert: <ShieldAlert className="w-4 h-4" />,
   BarChart3: <BarChart3 className="w-4 h-4" />,
+  MessageSquare: <MessageSquare className="w-4 h-4" />,
 };
 
 export const Layout: React.FC = () => {

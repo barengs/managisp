@@ -30,6 +30,7 @@ hex = "0.4"
 tracing = "0.1"
 tokio-rustls = "0.26"
 rustls-pki-types = "1"
+webpki-roots = "1.0"
 dotenvy = "0.15"
 
 [dev-dependencies]

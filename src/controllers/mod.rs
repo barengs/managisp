@@ -2,6 +2,7 @@ pub mod auth;
 pub mod finance;
 pub mod hotspot;
 pub mod network_system;
+pub mod notification;
 pub mod olt;
 pub mod quick_print;
 pub mod rbac;

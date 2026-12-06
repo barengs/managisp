@@ -692,6 +692,7 @@ async fn sync_inner(
                 nama_pengguna: Set(None),
                 alamat: Set(None),
                 no_hp: Set(None),
+                telegram_chat_id: Set(None),
                 lat: Set(None),
                 lang: Set(None),
                 monthly_price: Set(None),

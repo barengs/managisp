@@ -332,13 +332,14 @@ pub async fn isolate_secret(
     am.updated_at = Set(now);
     let updated = am.update(db).await?;
 
+    let prev_profile_log = prev_profile.clone();
     ppp_isolir_logs::ActiveModel {
         router_id: Set(router_id),
         ppp_secret_id: Set(Some(sid)),
         secret_name: Set(sname),
         action: Set("isolir".to_string()),
         reason: Set(reason.to_string()),
-        previous_profile: Set(Some(prev_profile)),
+        previous_profile: Set(Some(prev_profile_log)),
         new_profile: Set(Some(if use_disable {
             "[DISABLED]".to_string()
         } else {
@@ -349,6 +350,42 @@ pub async fn isolate_secret(
     }
     .insert(db)
     .await?;
+
+    {
+        let db_bg = db.clone();
+        let sec_bg = updated.clone();
+        let reason_bg = reason.to_string();
+        let pkg_bg = sec_bg.original_profile.clone().unwrap_or_else(|| prev_profile);
+        tokio::spawn(async move {
+            use crate::services::notification_service::{
+                dispatch_notification_for_event, effective_settings_for_router, render_template,
+                DEFAULT_TEMPLATE_ISOLIR,
+            };
+            if let Ok(cfg) = effective_settings_for_router(&db_bg, Some(router_id)).await {
+                let tpl = if cfg.template_isolir.trim().is_empty() {
+                    DEFAULT_TEMPLATE_ISOLIR
+                } else {
+                    cfg.template_isolir.as_str()
+                };
+                let cust_name = sec_bg
+                    .nama_pengguna
+                    .as_deref()
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or(&sec_bg.name);
+                let msg = render_template(
+                    tpl,
+                    &[
+                        ("nama", cust_name),
+                        ("username", &sec_bg.name),
+                        ("paket", &pkg_bg),
+                        ("aksi", "TERISOLIR (Dibatasi)"),
+                        ("alasan", &reason_bg),
+                    ],
+                );
+                dispatch_notification_for_event(&db_bg, Some(router_id), Some(&sec_bg), "isolir", &msg).await;
+            }
+        });
+    }
 
     Ok(updated)
 }
@@ -425,6 +462,41 @@ pub async fn unisolate_secret(
     }
     .insert(db)
     .await?;
+
+    {
+        let db_bg = db.clone();
+        let sec_bg = updated.clone();
+        let reason_bg = reason.to_string();
+        tokio::spawn(async move {
+            use crate::services::notification_service::{
+                dispatch_notification_for_event, effective_settings_for_router, render_template,
+                DEFAULT_TEMPLATE_ISOLIR,
+            };
+            if let Ok(cfg) = effective_settings_for_router(&db_bg, Some(router_id)).await {
+                let tpl = if cfg.template_isolir.trim().is_empty() {
+                    DEFAULT_TEMPLATE_ISOLIR
+                } else {
+                    cfg.template_isolir.as_str()
+                };
+                let cust_name = sec_bg
+                    .nama_pengguna
+                    .as_deref()
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or(&sec_bg.name);
+                let msg = render_template(
+                    tpl,
+                    &[
+                        ("nama", cust_name),
+                        ("username", &sec_bg.name),
+                        ("paket", &sec_bg.profile),
+                        ("aksi", "AKTIF KEMBALI (Unisolir)"),
+                        ("alasan", &reason_bg),
+                    ],
+                );
+                dispatch_notification_for_event(&db_bg, Some(router_id), Some(&sec_bg), "isolir", &msg).await;
+            }
+        });
+    }
 
     Ok(updated)
 }
@@ -626,6 +698,7 @@ mod tests {
             nama_pengguna: Some("Budi".into()),
             alamat: None,
             no_hp: None,
+            telegram_chat_id: None,
             lat: None,
             lang: None,
             monthly_price: Some(150_000),

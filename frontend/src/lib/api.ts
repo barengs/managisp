@@ -117,6 +117,7 @@ export interface PppSecret {
   nama_pengguna: string | null;
   alamat: string | null;
   no_hp: string | null;
+  telegram_chat_id: string | null;
   lat: number | null;
   lang: number | null;
   monthly_price: number | null;
@@ -741,4 +742,40 @@ export interface RoleMatrixResponse {
   roles: AppRoleItem[];
   menus: AppMenuItem[];
   permissions: RoleMenuPermissionCell[];
+}
+
+export interface NotificationSettingsDto {
+  id: number;
+  router_id: number | null;
+  telegram_enabled: boolean;
+  has_telegram_token: boolean;
+  telegram_default_chat_id: string;
+  telegram_parse_mode: string;
+  wa_enabled: boolean;
+  wa_provider: string;
+  wa_base_url: string;
+  wa_session_name: string;
+  has_wa_api_key: boolean;
+  wa_delay_sec: number;
+  notify_on_invoice: boolean;
+  notify_on_payment: boolean;
+  notify_on_isolir: boolean;
+  notify_on_olt_los: boolean;
+  template_invoice: string;
+  template_payment: string;
+  template_isolir: string;
+  updated_at: string;
+}
+
+export interface NotificationLogItem {
+  id: number;
+  router_id: number | null;
+  ppp_secret_id: number | null;
+  channel: string;
+  event_type: string;
+  recipient: string;
+  message: string;
+  status: string;
+  error_message: string | null;
+  sent_at: string;
 }

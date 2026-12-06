@@ -40,6 +40,7 @@ fn default_menus() -> &'static [(&'static str, &'static str, &'static str, &'sta
         ("vlans", "Monitoring VLAN", "Manajemen", "/vlans", "Network", 30),
         ("finance", "Transaksi Keuangan", "Manajemen", "/finance", "Wallet", 40),
         ("rbac", "User, Menu & Role Matrix", "Manajemen", "/rbac", "UserCog", 50),
+        ("notifications", "Setting WA & Telegram", "Manajemen", "/notifications", "MessageSquare", 55),
         ("settings", "Admin & Templates", "Manajemen", "/settings", "Settings", 60),
         ("finance_types", "Jenis Transaksi", "Master Data Keuangan", "/finance/master?tab=types", "Tags", 110),
         ("finance_coa", "Master COA (Akun)", "Master Data Keuangan", "/finance/master?tab=coa", "BookOpen", 120),

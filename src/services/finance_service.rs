@@ -878,6 +878,7 @@ pub async fn generate_invoices_for_router(
     let mut auto_paid_from_credit_count = 0usize;
     let mut total_credit_applied: i64 = 0;
     let mut settled_full_secrets: Vec<(ppp_secrets::Model, String)> = Vec::new();
+    let mut notify_invoices: Vec<(customer_invoices::Model, ppp_secrets::Model)> = Vec::new();
 
     for s in secrets {
         if s.is_free {
@@ -949,9 +950,10 @@ pub async fn generate_invoices_for_router(
             auto_paid_from_credit_count += 1;
             total_credit_applied += used;
             if inv_after.status == "paid" {
-                settled_full_secrets.push((secret_after, inv_after.invoice_number));
+                settled_full_secrets.push((secret_after.clone(), inv_after.invoice_number.clone()));
             }
         }
+        notify_invoices.push((inv_after, secret_after));
 
         generated_count += 1;
         total_billed += amount;
@@ -969,6 +971,71 @@ pub async fn generate_invoices_for_router(
             &format!("Lunas otomatis dari saldo ({inv_num})"),
         )
         .await;
+    }
+
+    if !notify_invoices.is_empty() {
+        let db_bg = db.clone();
+        tokio::spawn(async move {
+            use crate::services::notification_service::{
+                dispatch_notification_for_event, effective_settings_for_router, format_idr,
+                render_template, DEFAULT_TEMPLATE_INVOICE,
+            };
+            if let Ok(cfg) = effective_settings_for_router(&db_bg, Some(router_id)).await {
+                if cfg.notify_on_invoice && (cfg.telegram_enabled || cfg.wa_enabled) {
+                    let tpl = if cfg.template_invoice.trim().is_empty() {
+                        DEFAULT_TEMPLATE_INVOICE
+                    } else {
+                        cfg.template_invoice.as_str()
+                    };
+                    let delay_ms = if cfg.wa_enabled {
+                        (cfg.wa_delay_sec.clamp(1, 120) as u64) * 1000
+                    } else {
+                        150
+                    };
+                    for (idx, (inv, sec)) in notify_invoices.into_iter().enumerate() {
+                        if idx > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        }
+                        let cust_name = sec
+                            .nama_pengguna
+                            .as_deref()
+                            .filter(|v| !v.trim().is_empty())
+                            .unwrap_or(&sec.name);
+                        let nominal_str = if inv.status == "paid" {
+                            format!("{} (Lunas via Saldo)", format_idr(inv.amount))
+                        } else if inv.paid_amount > 0 {
+                            format!(
+                                "{} (Sisa {})",
+                                format_idr(inv.amount),
+                                format_idr((inv.amount - inv.paid_amount).max(0))
+                            )
+                        } else {
+                            format_idr(inv.amount)
+                        };
+                        let saldo_str = format_idr(sec.credit_balance);
+                        let paket_str = sec
+                            .original_profile
+                            .as_deref()
+                            .filter(|v| !v.trim().is_empty())
+                            .unwrap_or(&sec.profile);
+                        let msg = render_template(
+                            tpl,
+                            &[
+                                ("nama", cust_name),
+                                ("username", &sec.name),
+                                ("paket", paket_str),
+                                ("invoice", &inv.invoice_number),
+                                ("periode", &inv.period_key),
+                                ("nominal", &nominal_str),
+                                ("jatuh_tempo", &inv.due_date),
+                                ("saldo", &saldo_str),
+                            ],
+                        );
+                        dispatch_notification_for_event(&db_bg, Some(router_id), Some(&sec), "invoice", &msg).await;
+                    }
+                }
+            }
+        });
     }
 
     Ok(GenerateInvoicesReport {
@@ -1098,6 +1165,9 @@ pub async fn create_single_invoice_for_customer(
     .await?;
     txn.commit().await?;
 
+    let notify_inv = inv_after.clone();
+    let notify_sec = secret_after.clone();
+
     if credit_used > 0 && inv_after.status == "paid" {
         let _ = extend_paid_until_if_clear(
             db,
@@ -1108,6 +1178,59 @@ pub async fn create_single_invoice_for_customer(
             &format!("Lunas otomatis dari saldo ({})", inv_after.invoice_number),
         )
         .await;
+    }
+
+    {
+        let db_bg = db.clone();
+        tokio::spawn(async move {
+            use crate::services::notification_service::{
+                dispatch_notification_for_event, effective_settings_for_router, format_idr,
+                render_template, DEFAULT_TEMPLATE_INVOICE,
+            };
+            if let Ok(cfg) = effective_settings_for_router(&db_bg, Some(router_id)).await {
+                let tpl = if cfg.template_invoice.trim().is_empty() {
+                    DEFAULT_TEMPLATE_INVOICE
+                } else {
+                    cfg.template_invoice.as_str()
+                };
+                let cust_name = notify_sec
+                    .nama_pengguna
+                    .as_deref()
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or(&notify_sec.name);
+                let nominal_str = if notify_inv.status == "paid" {
+                    format!("{} (Lunas via Saldo)", format_idr(notify_inv.amount))
+                } else if notify_inv.paid_amount > 0 {
+                    format!(
+                        "{} (Sisa {})",
+                        format_idr(notify_inv.amount),
+                        format_idr((notify_inv.amount - notify_inv.paid_amount).max(0))
+                    )
+                } else {
+                    format_idr(notify_inv.amount)
+                };
+                let saldo_str = format_idr(notify_sec.credit_balance);
+                let paket_str = notify_sec
+                    .original_profile
+                    .as_deref()
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or(&notify_sec.profile);
+                let msg = render_template(
+                    tpl,
+                    &[
+                        ("nama", cust_name),
+                        ("username", &notify_sec.name),
+                        ("paket", paket_str),
+                        ("invoice", &notify_inv.invoice_number),
+                        ("periode", &notify_inv.period_key),
+                        ("nominal", &nominal_str),
+                        ("jatuh_tempo", &notify_inv.due_date),
+                        ("saldo", &saldo_str),
+                    ],
+                );
+                dispatch_notification_for_event(&db_bg, Some(router_id), Some(&notify_sec), "invoice", &msg).await;
+            }
+        });
     }
 
     Ok(inv_after)
@@ -1463,6 +1586,9 @@ pub async fn record_customer_payment(
 
     txn.commit().await?;
 
+    let notify_sec = updated_secret.clone();
+    let notify_pay = saved_pay.clone();
+
     let months = input.months.unwrap_or(fully_paid_count.max(1));
     let mut new_paid_until = updated_secret.paid_until;
     let mut unisolated = false;
@@ -1477,6 +1603,47 @@ pub async fn record_customer_payment(
             &format!("Lunas melalui pembayaran {pay_num}"),
         )
         .await?;
+    }
+
+    {
+        let db_bg = db.clone();
+        tokio::spawn(async move {
+            use crate::services::notification_service::{
+                dispatch_notification_for_event, effective_settings_for_router, format_idr,
+                render_template, DEFAULT_TEMPLATE_PAYMENT,
+            };
+            if let Ok(cfg) = effective_settings_for_router(&db_bg, Some(router_id)).await {
+                let tpl = if cfg.template_payment.trim().is_empty() {
+                    DEFAULT_TEMPLATE_PAYMENT
+                } else {
+                    cfg.template_payment.as_str()
+                };
+                let cust_name = notify_sec
+                    .nama_pengguna
+                    .as_deref()
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or(&notify_sec.name);
+                let nom = format_idr(notify_pay.amount);
+                let disc = format_idr(notify_pay.discount_amount);
+                let c_in = format_idr(notify_pay.credit_added);
+                let c_bal = format_idr(new_credit_balance);
+                let msg = render_template(
+                    tpl,
+                    &[
+                        ("nama", cust_name),
+                        ("username", &notify_sec.name),
+                        ("paket", &notify_sec.profile),
+                        ("no_bayar", &notify_pay.payment_number),
+                        ("nominal", &nom),
+                        ("diskon", &disc),
+                        ("saldo_masuk", &c_in),
+                        ("sisa_saldo", &c_bal),
+                        ("saldo", &c_bal),
+                    ],
+                );
+                dispatch_notification_for_event(&db_bg, Some(router_id), Some(&notify_sec), "payment", &msg).await;
+            }
+        });
     }
 
     Ok(RecordPaymentResult {

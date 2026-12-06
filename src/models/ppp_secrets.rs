@@ -18,6 +18,7 @@ pub struct Model {
     pub nama_pengguna: Option<String>,
     pub alamat: Option<String>,
     pub no_hp: Option<String>,
+    pub telegram_chat_id: Option<String>,
     pub lat: Option<f64>,
     pub lang: Option<f64>,
     pub monthly_price: Option<i64>,

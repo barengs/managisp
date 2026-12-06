@@ -8,6 +8,7 @@ import { HotspotProfilesPage } from './pages/HotspotProfilesPage';
 import { HotspotUsersPage } from './pages/HotspotUsersPage';
 import { LoginPage } from './pages/LoginPage';
 import { NetworkToolsPage } from './pages/NetworkToolsPage';
+import { NotificationsPage } from './pages/NotificationsPage';
 import { OltPage } from './pages/OltPage';
 import { PppPage } from './pages/PppPage';
 import { AutoIsolirPage } from './pages/AutoIsolirPage';
@@ -50,6 +51,7 @@ export function App() {
           <Route path="olts" element={<OltPage />} />
           <Route path="vlans" element={<VlanPage />} />
           <Route path="rbac" element={<RbacPage />} />
+          <Route path="notifications" element={<NotificationsPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="r/:routerId/dashboard" element={<DashboardPage />} />
           <Route path="r/:routerId/users" element={<HotspotUsersPage />} />
