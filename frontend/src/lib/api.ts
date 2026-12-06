@@ -670,6 +670,7 @@ export interface LiveVlanSnapshot {
 
 export interface EffectiveMenuPermission {
   menu_id: number;
+  parent_id: number | null;
   code: string;
   name: string;
   group_name: string;
@@ -715,6 +716,7 @@ export interface AppRoleItem {
 
 export interface AppMenuItem {
   id: number;
+  parent_id: number | null;
   code: string;
   name: string;
   group_name: string;

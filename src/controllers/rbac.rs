@@ -62,6 +62,7 @@ pub struct UpdateUserPayload {
 
 #[derive(Deserialize)]
 pub struct MenuPayload {
+    pub parent_id: Option<i32>,
     pub code: Option<String>,
     pub name: String,
     pub group_name: String,
@@ -69,6 +70,19 @@ pub struct MenuPayload {
     pub icon_name: Option<String>,
     pub sort_order: Option<i32>,
     pub is_active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct MenuOrderItem {
+    pub id: i32,
+    pub parent_id: Option<i32>,
+    pub sort_order: i32,
+    pub group_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ReorderMenusPayload {
+    pub items: Vec<MenuOrderItem>,
 }
 
 #[derive(Deserialize)]
@@ -312,8 +326,10 @@ async fn create_menu(
     {
         return bad_request("Kode menu sudah terdaftar");
     }
+    let parent_id = body.parent_id.filter(|&pid| pid > 0);
     let now = Utc::now().fixed_offset();
     let created = app_menus::ActiveModel {
+        parent_id: Set(parent_id),
         code: Set(code),
         name: Set(name),
         group_name: Set(body.group_name.trim().to_string()),
@@ -367,7 +383,31 @@ async fn update_menu(
 
     let is_sys = existing.is_system;
     let is_rbac_menu = existing.code == "rbac";
+    let menu_id = existing.id;
+
+    if let Some(pid) = body.parent_id.filter(|&v| v > 0) {
+        if pid == menu_id {
+            return bad_request("Menu tidak bisa menjadi induk dirinya sendiri");
+        }
+        let all_menus: HashMap<i32, Option<i32>> = app_menus::Entity::find()
+            .all(&ctx.db)
+            .await?
+            .into_iter()
+            .map(|m| (m.id, m.parent_id))
+            .collect();
+        let mut cursor = Some(pid);
+        let mut steps = 0;
+        while let Some(c) = cursor {
+            if c == menu_id || steps > 32 {
+                return bad_request("Hirarki menu melingkar tidak diperbolehkan");
+            }
+            cursor = all_menus.get(&c).copied().flatten();
+            steps += 1;
+        }
+    }
+
     let mut am: app_menus::ActiveModel = existing.into_active_model();
+    am.parent_id = Set(body.parent_id.filter(|&v| v > 0));
     am.name = Set(body.name.trim().to_string());
     am.group_name = Set(body.group_name.trim().to_string());
     if !is_sys {
@@ -410,8 +450,68 @@ async fn delete_menu(
         .filter(role_menu_permissions::Column::MenuId.eq(id))
         .exec(&ctx.db)
         .await?;
+    // Promote any children to top-level so they aren't orphaned
+    let children = app_menus::Entity::find()
+        .filter(app_menus::Column::ParentId.eq(id))
+        .all(&ctx.db)
+        .await?;
+    for ch in children {
+        let mut ch_am: app_menus::ActiveModel = ch.into_active_model();
+        ch_am.parent_id = Set(None);
+        ch_am.update(&ctx.db).await?;
+    }
     app_menus::Entity::delete_by_id(id).exec(&ctx.db).await?;
     format::json(serde_json::json!({ "deleted": true }))
+}
+
+pub fn validate_menu_hierarchy(links: &[(i32, Option<i32>)]) -> std::result::Result<(), String> {
+    let parent_map: HashMap<i32, Option<i32>> = links.iter().copied().collect();
+    for &(id, _) in links {
+        let mut cursor = parent_map.get(&id).copied().flatten();
+        let mut visited = std::collections::HashSet::from([id]);
+        while let Some(p) = cursor {
+            if !visited.insert(p) {
+                return Err("Hirarki melingkar (cyclic parent) pada daftar menu tidak diperbolehkan".into());
+            }
+            cursor = parent_map.get(&p).copied().flatten();
+        }
+    }
+    Ok(())
+}
+
+async fn reorder_menus(
+    auth: auth_ext::JWTWithUser<users::Model>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<ReorderMenusPayload>,
+) -> Result<Response> {
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let links: Vec<(i32, Option<i32>)> = body
+        .items
+        .iter()
+        .map(|i| (i.id, i.parent_id.filter(|&p| p > 0)))
+        .collect();
+    if let Err(e) = validate_menu_hierarchy(&links) {
+        return bad_request(e);
+    }
+
+    let now = Utc::now().fixed_offset();
+    let txn = ctx.db.begin().await?;
+    for item in body.items {
+        if let Some(existing) = app_menus::Entity::find_by_id(item.id).one(&txn).await? {
+            let mut am: app_menus::ActiveModel = existing.into_active_model();
+            am.parent_id = Set(item.parent_id.filter(|&p| p > 0));
+            am.sort_order = Set(item.sort_order);
+            if let Some(grp) = item.group_name.filter(|s| !s.trim().is_empty()) {
+                am.group_name = Set(grp);
+            }
+            am.updated_at = Set(now);
+            am.update(&txn).await?;
+        }
+    }
+    txn.commit().await?;
+    format::json(serde_json::json!({ "reordered": true }))
 }
 
 // ---- ROLE MANAGEMENT ----
@@ -648,8 +748,21 @@ pub fn routes() -> Routes {
         .add("/users", get(list_users).post(create_user))
         .add("/users/{id}", put(update_user).delete(delete_user))
         .add("/menus", get(list_menus).post(create_menu))
+        .add("/menus/reorder", put(reorder_menus))
         .add("/menus/{id}", put(update_menu).delete(delete_menu))
         .add("/roles", get(list_roles).post(create_role))
         .add("/roles/{id}", put(update_role).delete(delete_role))
         .add("/matrix", get(get_role_matrix).put(save_role_matrix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_cyclic_menu_parent_links() {
+        assert!(validate_menu_hierarchy(&[(1, None), (2, Some(1)), (3, Some(2))]).is_ok());
+        assert!(validate_menu_hierarchy(&[(1, Some(1))]).is_err());
+        assert!(validate_menu_hierarchy(&[(1, Some(2)), (2, Some(1))]).is_err());
+    }
 }

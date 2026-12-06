@@ -1,8 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
+  CornerDownRight,
   Edit3,
   Grid3X3,
+  GripVertical,
   ListChecks,
   Lock,
   Plus,
@@ -99,6 +107,7 @@ export const RbacPage: React.FC = () => {
   const [showMenuModal, setShowMenuModal] = useState(false);
   const [editMenuId, setEditMenuId] = useState<number | null>(null);
   const [menuForm, setMenuForm] = useState({
+    parent_id: '',
     code: '',
     name: '',
     group_name: 'Manajemen',
@@ -108,6 +117,16 @@ export const RbacPage: React.FC = () => {
     is_active: true,
     is_system: false,
   });
+
+  // Drag & Drop menu hierarchy state
+  const [dragMenuId, setDragMenuId] = useState<number | null>(null);
+  const [dragStartX, setDragStartX] = useState<number>(0);
+  const [dropTarget, setDropTarget] = useState<{
+    id: number;
+    mode: 'before' | 'after' | 'child';
+    outdent: boolean;
+  } | null>(null);
+  const [collapsedMenuNodes, setCollapsedMenuNodes] = useState<Record<number, boolean>>({});
 
   const cellKey = (roleId: number, menuId: number) => `${roleId}:${menuId}`;
 
@@ -205,10 +224,142 @@ export const RbacPage: React.FC = () => {
     }
   };
 
+  const buildMenuHierarchy = (list: AppMenuItem[]) => {
+    const idSet = new Set(list.map((m) => m.id));
+    const childrenMap = new Map<number | null, AppMenuItem[]>();
+    const sorted = [...list].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+    for (const m of sorted) {
+      const pid = m.parent_id && idSet.has(m.parent_id) && m.parent_id !== m.id ? m.parent_id : null;
+      const arr = childrenMap.get(pid) || [];
+      arr.push(m);
+      childrenMap.set(pid, arr);
+    }
+
+    const result: Array<{ menu: AppMenuItem; depth: number; hasChildren: boolean }> = [];
+    const visited = new Set<number>();
+    const walk = (parentId: number | null, depth: number) => {
+      const kids = childrenMap.get(parentId) || [];
+      for (const m of kids) {
+        if (visited.has(m.id)) continue;
+        visited.add(m.id);
+        const subKids = childrenMap.get(m.id) || [];
+        result.push({ menu: m, depth, hasChildren: subKids.length > 0 });
+        walk(m.id, depth + 1);
+      }
+    };
+    walk(null, 0);
+    // Append any leftover disconnected nodes defensively
+    for (const m of sorted) {
+      if (!visited.has(m.id)) {
+        result.push({ menu: m, depth: 0, hasChildren: false });
+      }
+    }
+    return result;
+  };
+
+  const isDescendant = (list: AppMenuItem[], candidateId: number, ancestorId: number): boolean => {
+    const byId = new Map(list.map((m) => [m.id, m]));
+    let cur: number | null = candidateId;
+    let steps = 0;
+    while (cur != null && steps < 32) {
+      if (cur === ancestorId) return true;
+      cur = byId.get(cur)?.parent_id ?? null;
+      steps++;
+    }
+    return false;
+  };
+
+  const persistMenuOrder = async (nextMenus: AppMenuItem[], feedbackMsg?: string) => {
+    const ordered = buildMenuHierarchy(nextMenus).map((row, idx) => ({
+      id: row.menu.id,
+      parent_id: row.menu.parent_id,
+      sort_order: (idx + 1) * 10,
+      group_name: row.menu.group_name,
+    }));
+    const sortMap = new Map(ordered.map((o) => [o.id, o]));
+    setMenus(
+      nextMenus
+        .map((m) => {
+          const upd = sortMap.get(m.id);
+          return upd ? { ...m, sort_order: upd.sort_order } : m;
+        })
+        .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
+    );
+    try {
+      await api('/api/rbac/menus/reorder', {
+        method: 'PUT',
+        body: JSON.stringify({ items: ordered }),
+      });
+      if (feedbackMsg) setMsg(feedbackMsg);
+      dispatch(fetchMyAuth());
+    } catch (err: unknown) {
+      setErrMsg(err instanceof Error ? err.message : 'Gagal menyimpan urutan menu');
+      await loadAll();
+    }
+  };
+
+  const handleDropOnMenu = async (
+    sourceId: number,
+    target: AppMenuItem,
+    mode: 'before' | 'after' | 'child',
+    outdent: boolean,
+  ) => {
+    if (sourceId === target.id || isDescendant(menus, target.id, sourceId)) return;
+    const flat = buildMenuHierarchy(menus).map((r) => r.menu);
+    const source = flat.find((m) => m.id === sourceId);
+    if (!source) return;
+
+    const rest = flat.filter((m) => m.id !== sourceId);
+    const tIdx = rest.findIndex((m) => m.id === target.id);
+    if (tIdx < 0) return;
+
+    const nextParentId =
+      mode === 'child'
+        ? target.id
+        : outdent
+        ? null
+        : target.parent_id ?? null;
+
+    const updatedSource: AppMenuItem = {
+      ...source,
+      parent_id: nextParentId,
+      group_name: target.group_name,
+    };
+
+    // Move source and keep any direct children aligned in group_name
+    let insertAt = tIdx;
+    if (mode === 'after' || mode === 'child') {
+      insertAt = tIdx + 1;
+      while (insertAt < rest.length && isDescendant(menus, rest[insertAt].id, target.id)) {
+        insertAt++;
+      }
+    }
+
+    const reorderedList = [...rest.slice(0, insertAt), updatedSource, ...rest.slice(insertAt)].map((m) => {
+      if (isDescendant(menus, m.id, sourceId) && m.id !== sourceId) {
+        return { ...m, group_name: target.group_name };
+      }
+      return m;
+    });
+
+    const withSequentialOrder = reorderedList.map((m, idx) => ({
+      ...m,
+      sort_order: (idx + 1) * 10,
+    }));
+
+    const label =
+      mode === 'child'
+        ? `"${source.name}" dijadikan sub-menu dari "${target.name}".`
+        : `"${source.name}" dipindahkan.`;
+    await persistMenuOrder(withSequentialOrder, label);
+  };
+
   const groupedMenus = useMemo(() => {
-    const groups = new Map<string, AppMenuItem[]>();
+    const groups = new Map<string, Array<{ menu: AppMenuItem; depth: number; hasChildren: boolean }>>();
     const q = search.trim().toLowerCase();
-    for (const m of menus) {
+    const tree = buildMenuHierarchy(menus);
+    for (const row of tree) {
+      const m = row.menu;
       if (
         q &&
         !m.name.toLowerCase().includes(q) &&
@@ -218,7 +369,7 @@ export const RbacPage: React.FC = () => {
         continue;
       }
       const list = groups.get(m.group_name) || [];
-      list.push(m);
+      list.push(row);
       groups.set(m.group_name, list);
     }
     return Array.from(groups.entries());
@@ -235,18 +386,6 @@ export const RbacPage: React.FC = () => {
         u.phone.toLowerCase().includes(q),
     );
   }, [users, search]);
-
-  const filteredMenus = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return menus;
-    return menus.filter(
-      (m) =>
-        m.name.toLowerCase().includes(q) ||
-        m.code.toLowerCase().includes(q) ||
-        m.group_name.toLowerCase().includes(q) ||
-        m.path_pattern.toLowerCase().includes(q),
-    );
-  }, [menus, search]);
 
   const selectedRole = roles.find((r) => r.id === selectedRoleId) || roles[0];
 
@@ -426,112 +565,6 @@ export const RbacPage: React.FC = () => {
     },
   ];
 
-  const menuColumns: DataColumn<AppMenuItem>[] = [
-    {
-      key: 'actions',
-      header: 'Aksi',
-      render: (m) => (
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setEditMenuId(m.id);
-              setMenuForm({
-                code: m.code,
-                name: m.name,
-                group_name: m.group_name,
-                path_pattern: m.path_pattern,
-                icon_name: m.icon_name,
-                sort_order: String(m.sort_order),
-                is_active: m.is_active,
-                is_system: m.is_system,
-              });
-              setShowMenuModal(true);
-            }}
-            className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-400 cursor-pointer"
-          >
-            <Edit3 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            title={m.is_active ? 'Nonaktifkan Menu' : 'Aktifkan Menu'}
-            onClick={async () => {
-              setErrMsg(null);
-              try {
-                await api(`/api/rbac/menus/${m.id}`, {
-                  method: 'PUT',
-                  body: JSON.stringify({
-                    name: m.name,
-                    group_name: m.group_name,
-                    path_pattern: m.path_pattern,
-                    is_active: !m.is_active,
-                  }),
-                });
-                await loadAll();
-                dispatch(fetchMyAuth());
-              } catch (err: unknown) {
-                setErrMsg(err instanceof Error ? err.message : 'Gagal update menu');
-              }
-            }}
-            className={`p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer ${
-              m.is_active ? 'text-emerald-400' : 'text-amber-400'
-            }`}
-          >
-            {m.is_active ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-          </button>
-          {!m.is_system && (
-            <button
-              type="button"
-              onClick={async () => {
-                if (!confirm(`Hapus menu "${m.name}"?`)) return;
-                await api(`/api/rbac/menus/${m.id}`, { method: 'DELETE' });
-                await loadAll();
-                dispatch(fetchMyAuth());
-              }}
-              className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-rose-400 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      ),
-    },
-    {
-      key: 'order',
-      header: 'Urutan',
-      render: (m) => <span className="font-mono text-slate-400">{m.sort_order}</span>,
-    },
-    {
-      key: 'name',
-      header: 'Nama Menu & Kode',
-      render: (m) => (
-        <div>
-          <div className="font-semibold text-white flex items-center gap-1.5">
-            <span>{m.name}</span>
-            {m.is_system && <Badge tone="neutral">Built-in</Badge>}
-          </div>
-          <div className="font-mono text-[11px] text-sky-400">{m.code}</div>
-        </div>
-      ),
-    },
-    {
-      key: 'group',
-      header: 'Grup Menu',
-      render: (m) => <Badge tone="info">{m.group_name}</Badge>,
-    },
-    {
-      key: 'path',
-      header: 'Route Path',
-      render: (m) => <span className="font-mono text-[11px] text-slate-300">{m.path_pattern}</span>,
-    },
-    {
-      key: 'active',
-      header: 'Status',
-      render: (m) =>
-        m.is_active ? <Badge tone="success">Tampil</Badge> : <Badge tone="warning">Tersembunyi</Badge>,
-    },
-  ];
-
   return (
     <div className="space-y-5">
       <PageHeader
@@ -595,6 +628,7 @@ export const RbacPage: React.FC = () => {
                 onClick={() => {
                   setEditMenuId(null);
                   setMenuForm({
+                    parent_id: '',
                     code: '',
                     name: '',
                     group_name: 'Manajemen',
@@ -723,11 +757,16 @@ export const RbacPage: React.FC = () => {
                       Grup: {group}
                     </td>
                   </tr>
-                  {list.map((m) => (
+                  {list.map(({ menu: m, depth }) => (
                     <tr key={m.id} className={`hover:bg-slate-800/30 ${!m.is_active ? 'opacity-50' : ''}`}>
                       <td className="p-3">
-                        <div className="font-medium text-white">{m.name}</div>
-                        <div className="text-[10px] font-mono text-slate-400">{m.code} • {m.path_pattern}</div>
+                        <div style={{ paddingLeft: `${depth * 20}px` }} className="flex items-center gap-1.5">
+                          {depth > 0 && <CornerDownRight className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+                          <div>
+                            <div className="font-medium text-white">{m.name}</div>
+                            <div className="text-[10px] font-mono text-slate-400">{m.code} • {m.path_pattern}</div>
+                          </div>
+                        </div>
                       </td>
                       {roles.map((r) => {
                         const cell = getCell(r.id, m.id);
@@ -784,7 +823,7 @@ export const RbacPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  for (const m of menus) {
+                  for (const { menu: m } of groupedMenus.flatMap(([, list]) => list)) {
                     setCell(selectedRole.id, m.id, {
                       can_view: true,
                       can_create: true,
@@ -837,7 +876,7 @@ export const RbacPage: React.FC = () => {
                       Grup: {group}
                     </td>
                   </tr>
-                  {list.map((m) => {
+                  {list.map(({ menu: m, depth }) => {
                     const cell = getCell(selectedRole.id, m.id);
                     const locked =
                       selectedRole.slug === 'admin' && (m.code === 'rbac' || m.code === 'settings');
@@ -846,8 +885,13 @@ export const RbacPage: React.FC = () => {
                     return (
                       <tr key={m.id} className="hover:bg-slate-800/30">
                         <td className="p-3">
-                          <div className="font-medium text-white">{m.name}</div>
-                          <div className="text-[10px] font-mono text-slate-400">{m.code} • {m.path_pattern}</div>
+                          <div style={{ paddingLeft: `${depth * 20}px` }} className="flex items-center gap-1.5">
+                            {depth > 0 && <CornerDownRight className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+                            <div>
+                              <div className="font-medium text-white">{m.name}</div>
+                              <div className="text-[10px] font-mono text-slate-400">{m.code} • {m.path_pattern}</div>
+                            </div>
+                          </div>
                         </td>
                         <td className="p-3 text-center">
                           <input
@@ -939,15 +983,266 @@ export const RbacPage: React.FC = () => {
         />
       )}
 
-      {/* TAB 4: MENU MANAGEMENT */}
+      {/* TAB 4: MENU MANAGEMENT (DRAG & DROP HIRARKI + ANAK PANAH) */}
       {tab === 'menus' && (
-        <DataTable
-          columns={menuColumns}
-          data={filteredMenus}
-          rowKey={(m) => m.id}
-          defaultPageSize={25}
-          emptyMessage="Belum ada data menu."
-        />
+        <div className="space-y-4">
+          <div className="p-3 rounded-xs bg-slate-900 border border-sky-900/60 text-xs text-sky-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <strong>Panduan Drag &amp; Drop Menu:</strong> Seret baris <strong>ke atas / bawah</strong> untuk mengubah urutan, atau seret{' '}
+              <strong>ke samping kanan</strong> di atas menu target untuk menjadikannya <strong>Sub-Menu (↳)</strong> (atau geser ke kiri / klik tombol panah{' '}
+              <span className="font-mono bg-slate-800 px-1 rounded-xs">↑ ↓ ← →</span>).
+            </div>
+            <span className="text-[11px] text-slate-400">Perubahan langsung tersimpan &amp; tampil di Sidebar</span>
+          </div>
+
+          {groupedMenus.map(([group, rows]) => {
+            const visibleRows = rows.filter((r) => {
+              if (!r.menu.parent_id) return true;
+              return !collapsedMenuNodes[r.menu.parent_id];
+            });
+
+            return (
+              <div key={group} className="bg-slate-900 border border-slate-800 rounded-xs overflow-hidden">
+                <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
+                    Grup: {group} ({rows.length} menu)
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-800">
+                  {visibleRows.map(({ menu: m, depth, hasChildren }, rowIdx) => {
+                    const isDragged = dragMenuId === m.id;
+                    const activeDrop = dropTarget?.id === m.id ? dropTarget : null;
+                    const isCollapsed = collapsedMenuNodes[m.id] ?? false;
+
+                    // Neighbor menu at top-level above for quick "Indent -> Sub-Menu" button
+                    const prevSameGroupRow = rowIdx > 0 ? visibleRows[rowIdx - 1].menu : null;
+
+                    return (
+                      <div
+                        key={m.id}
+                        draggable
+                        onDragStart={(e) => {
+                          setDragMenuId(m.id);
+                          setDragStartX(e.clientX);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', String(m.id));
+                        }}
+                        onDragEnd={() => {
+                          setDragMenuId(null);
+                          setDropTarget(null);
+                        }}
+                        onDragOver={(e) => {
+                          if (!dragMenuId || dragMenuId === m.id || isDescendant(menus, m.id, dragMenuId)) {
+                            return;
+                          }
+                          e.preventDefault();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const dx = e.clientX - dragStartX;
+                          if (dx >= 34) {
+                            setDropTarget({ id: m.id, mode: 'child', outdent: false });
+                          } else if (e.clientY < rect.top + rect.height / 2) {
+                            setDropTarget({ id: m.id, mode: 'before', outdent: dx <= -34 });
+                          } else {
+                            setDropTarget({ id: m.id, mode: 'after', outdent: dx <= -34 });
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (dragMenuId && dropTarget && dropTarget.id === m.id) {
+                            handleDropOnMenu(dragMenuId, m, dropTarget.mode, dropTarget.outdent);
+                          }
+                          setDragMenuId(null);
+                          setDropTarget(null);
+                        }}
+                        style={{ paddingLeft: `${12 + depth * 28}px` }}
+                        className={`pr-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs transition-all select-none ${
+                          isDragged ? 'opacity-40 bg-slate-800' : 'hover:bg-slate-800/40'
+                        } ${!m.is_active ? 'opacity-60' : ''} ${
+                          activeDrop?.mode === 'before'
+                            ? 'border-t-2 border-t-sky-400'
+                            : activeDrop?.mode === 'after'
+                            ? 'border-b-2 border-b-sky-400'
+                            : activeDrop?.mode === 'child'
+                            ? 'bg-cyan-950/60 ring-1 ring-inset ring-cyan-500 pl-10'
+                            : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <GripVertical className="w-4 h-4 text-slate-500 cursor-grab active:cursor-grabbing shrink-0" />
+                          {hasChildren ? (
+                            <button
+                              type="button"
+                              title={isCollapsed ? 'Tampilkan Sub-Menu' : 'Sembunyikan Sub-Menu'}
+                              onClick={() =>
+                                setCollapsedMenuNodes((prev) => ({ ...prev, [m.id]: !isCollapsed }))
+                              }
+                              className="p-0.5 rounded-xs hover:bg-slate-700 text-sky-400 cursor-pointer"
+                            >
+                              {isCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                            </button>
+                          ) : depth > 0 ? (
+                            <CornerDownRight className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                          ) : (
+                            <span className="w-4 shrink-0" />
+                          )}
+
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-white">{m.name}</span>
+                              {depth > 0 && <Badge tone="info">Sub-Menu</Badge>}
+                              {hasChildren && (
+                                <span className="px-1.5 py-0.5 rounded-xs text-[10px] bg-slate-800 text-sky-300">
+                                  Parent (▼)
+                                </span>
+                              )}
+                              {m.is_system && <Badge tone="neutral">Built-in</Badge>}
+                              {!m.is_active && <Badge tone="warning">Tersembunyi</Badge>}
+                            </div>
+                            <div className="font-mono text-[10px] text-slate-400 truncate">
+                              {m.code} • {m.path_pattern} • order: {m.sort_order}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          {activeDrop?.mode === 'child' && (
+                            <span className="px-2 py-0.5 rounded-xs bg-cyan-600 text-white text-[10px] font-semibold mr-2">
+                              ↳ Lepas untuk jadi Sub-Menu
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            title="Geser ke Atas"
+                            disabled={rowIdx === 0}
+                            onClick={() => {
+                              if (prevSameGroupRow) {
+                                handleDropOnMenu(m.id, prevSameGroupRow, 'before', false);
+                              }
+                            }}
+                            className="p-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Geser ke Bawah"
+                            disabled={rowIdx >= visibleRows.length - 1}
+                            onClick={() => {
+                              const nextMenu = visibleRows[rowIdx + 1]?.menu;
+                              if (nextMenu) {
+                                handleDropOnMenu(m.id, nextMenu, 'after', false);
+                              }
+                            }}
+                            className="p-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Keluarkan dari Sub-Menu (geser ke kiri)"
+                            disabled={!m.parent_id}
+                            onClick={() => {
+                              const nextList = menus.map((item) =>
+                                item.id === m.id ? { ...item, parent_id: null } : item,
+                              );
+                              persistMenuOrder(nextList, `"${m.name}" dikembalikan ke Menu Utama.`);
+                            }}
+                            className="p-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-amber-300 disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowLeft className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Jadikan Sub-Menu dari menu di atasnya (geser ke kanan)"
+                            disabled={!prevSameGroupRow || prevSameGroupRow.id === m.id}
+                            onClick={() => {
+                              if (prevSameGroupRow) {
+                                const targetParent = prevSameGroupRow.parent_id || prevSameGroupRow.id;
+                                const nextList = menus.map((item) =>
+                                  item.id === m.id ? { ...item, parent_id: targetParent } : item,
+                                );
+                                persistMenuOrder(nextList, `"${m.name}" dijadikan Sub-Menu.`);
+                              }
+                            }}
+                            className="p-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-cyan-300 disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Edit Menu"
+                            onClick={() => {
+                              setEditMenuId(m.id);
+                              setMenuForm({
+                                parent_id: m.parent_id ? String(m.parent_id) : '',
+                                code: m.code,
+                                name: m.name,
+                                group_name: m.group_name,
+                                path_pattern: m.path_pattern,
+                                icon_name: m.icon_name,
+                                sort_order: String(m.sort_order),
+                                is_active: m.is_active,
+                                is_system: m.is_system,
+                              });
+                              setShowMenuModal(true);
+                            }}
+                            className="p-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-400 cursor-pointer ml-1"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title={m.is_active ? 'Sembunyikan Menu' : 'Tampilkan Menu'}
+                            onClick={async () => {
+                              setErrMsg(null);
+                              try {
+                                await api(`/api/rbac/menus/${m.id}`, {
+                                  method: 'PUT',
+                                  body: JSON.stringify({
+                                    parent_id: m.parent_id,
+                                    name: m.name,
+                                    group_name: m.group_name,
+                                    path_pattern: m.path_pattern,
+                                    is_active: !m.is_active,
+                                  }),
+                                });
+                                await loadAll();
+                                dispatch(fetchMyAuth());
+                              } catch (err: unknown) {
+                                setErrMsg(err instanceof Error ? err.message : 'Gagal update menu');
+                              }
+                            }}
+                            className={`p-1 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer ${
+                              m.is_active ? 'text-emerald-400' : 'text-amber-400'
+                            }`}
+                          >
+                            {m.is_active ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                          </button>
+                          {!m.is_system && (
+                            <button
+                              type="button"
+                              title="Hapus Menu"
+                              onClick={async () => {
+                                if (!confirm(`Hapus menu "${m.name}"?`)) return;
+                                await api(`/api/rbac/menus/${m.id}`, { method: 'DELETE' });
+                                await loadAll();
+                                dispatch(fetchMyAuth());
+                              }}
+                              className="p-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-rose-400 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       )}
 
       {/* MODAL TAMBAH / EDIT USER */}
@@ -1149,6 +1444,7 @@ export const RbacPage: React.FC = () => {
             setErrMsg(null);
             try {
               const payload = {
+                parent_id: menuForm.parent_id ? Number(menuForm.parent_id) : null,
                 code: menuForm.code,
                 name: menuForm.name,
                 group_name: menuForm.group_name,
@@ -1189,6 +1485,23 @@ export const RbacPage: React.FC = () => {
               />
             </div>
           )}
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Menu Induk / Parent (untuk Sub-Menu)</label>
+            <select
+              value={menuForm.parent_id}
+              onChange={(e) => setMenuForm({ ...menuForm, parent_id: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            >
+              <option value="">-- Menu Utama (Top Level) --</option>
+              {menus
+                .filter((cand) => cand.id !== editMenuId && cand.group_name === menuForm.group_name)
+                .map((cand) => (
+                  <option key={cand.id} value={cand.id}>
+                    {cand.name} ({cand.code})
+                  </option>
+                ))}
+            </select>
+          </div>
           <div>
             <label className="block text-xs text-slate-400 mb-1">Nama Tampilan Menu *</label>
             <input

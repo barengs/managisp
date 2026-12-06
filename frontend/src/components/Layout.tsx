@@ -5,7 +5,10 @@ import {
   BarChart3,
   BookOpen,
   Cable,
+  ChevronDown,
+  ChevronRight,
   Clock,
+  CornerDownRight,
   Cpu,
   FileText,
   GitCompareArrows,
@@ -59,11 +62,28 @@ export const Layout: React.FC = () => {
   const routers = useAppSelector((s) => s.routers.items);
   const authProfile = useAppSelector((s) => s.auth.profile);
   const [idleLeft, setIdleLeft] = useState<number | null>(null);
+  const [expandedMenus, setExpandedMenus] = useState<Record<number, boolean>>({});
 
   useEffect(() => {
     dispatch(fetchRouters());
     dispatch(fetchMyAuth());
   }, [dispatch, location.pathname]);
+
+  // Auto-expand any parent menu whose sub-menu matches the current URL
+  useEffect(() => {
+    const perms = authProfile?.permissions || [];
+    if (perms.length === 0) return;
+    const normalizedPath = routerId
+      ? location.pathname.replace(`/r/${routerId}`, '/r/:routerId')
+      : location.pathname;
+    const fullNormalized = `${normalizedPath}${location.search}`;
+    const activeItem =
+      perms.find((m) => m.path_pattern === fullNormalized) ||
+      perms.find((m) => m.path_pattern.split('?')[0] === normalizedPath);
+    if (activeItem?.parent_id) {
+      setExpandedMenus((prev) => ({ ...prev, [activeItem.parent_id!]: true }));
+    }
+  }, [authProfile, location.pathname, location.search, routerId]);
 
   const currentRouter = routers.find((r) => String(r.id) === routerId);
 
@@ -150,14 +170,102 @@ export const Layout: React.FC = () => {
             const visibleMenus: EffectiveMenuPermission[] = (authProfile?.permissions || []).filter(
               (m) => m.can_view,
             );
-            const renderMenuItem = (m: EffectiveMenuPermission) => {
+            const visibleIds = new Set(visibleMenus.map((m) => m.menu_id));
+            const childrenByParent = new Map<number, EffectiveMenuPermission[]>();
+            for (const m of visibleMenus) {
+              if (m.parent_id && visibleIds.has(m.parent_id)) {
+                const list = childrenByParent.get(m.parent_id) || [];
+                list.push(m);
+                childrenByParent.set(m.parent_id, list);
+              }
+            }
+
+            const isPathActive = (to: string) => {
+              const [toPath, toSearch] = to.split('?');
+              return toSearch
+                ? location.pathname === toPath &&
+                    (location.search === `?${toSearch}` || (!location.search && toSearch === 'tab=types'))
+                : location.pathname === toPath;
+            };
+
+            const renderMenuNode = (m: EffectiveMenuPermission, depth = 0): React.ReactNode => {
               const targetPath = m.path_pattern.replace(':routerId', routerId || '');
+              const kids = childrenByParent.get(m.menu_id) || [];
+              const hasKids = kids.length > 0;
+              const isOpen = expandedMenus[m.menu_id] ?? false;
+              const active = isPathActive(targetPath);
+
+              if (!hasKids) {
+                if (depth === 0) {
+                  return (
+                    <React.Fragment key={m.code}>
+                      {navLink(targetPath, m.name, ICON_MAP[m.icon_name] || <Layers className="w-4 h-4" />)}
+                    </React.Fragment>
+                  );
+                }
+                return (
+                  <Link
+                    key={m.code}
+                    to={targetPath}
+                    style={{ paddingLeft: `${16 + depth * 18}px` }}
+                    className={`flex items-center gap-2 w-full pr-4 py-2 text-xs font-medium transition-colors border-l border-slate-800 ${
+                      active
+                        ? 'bg-sky-600/90 text-white'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <CornerDownRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                    <span className="truncate">{m.name}</span>
+                  </Link>
+                );
+              }
+
               return (
-                <React.Fragment key={m.code}>
-                  {navLink(targetPath, m.name, ICON_MAP[m.icon_name] || <Layers className="w-4 h-4" />)}
-                </React.Fragment>
+                <div key={m.code}>
+                  <div
+                    style={depth > 0 ? { paddingLeft: `${12 + depth * 14}px` } : undefined}
+                    className={`flex items-center justify-between w-full transition-colors ${
+                      active
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <Link
+                      to={targetPath}
+                      onClick={() => setExpandedMenus((p) => ({ ...p, [m.menu_id]: true }))}
+                      className={`flex items-center gap-2.5 flex-1 py-2.5 text-sm font-medium ${
+                        depth === 0 ? 'pl-4' : 'pl-2 text-xs'
+                      }`}
+                    >
+                      {ICON_MAP[m.icon_name] || <Layers className="w-4 h-4" />}
+                      <span className="truncate">{m.name}</span>
+                    </Link>
+                    <button
+                      type="button"
+                      title={isOpen ? 'Tutup sub-menu' : 'Buka sub-menu'}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setExpandedMenus((prev) => ({ ...prev, [m.menu_id]: !isOpen }));
+                      }}
+                      className="px-3 py-2.5 text-slate-300 hover:text-white cursor-pointer"
+                    >
+                      {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {isOpen && (
+                    <div className="bg-slate-950/40">
+                      {kids.map((kid) => renderMenuNode(kid, depth + 1))}
+                    </div>
+                  )}
+                </div>
               );
             };
+
+            const renderGroupRoots = (groupList: EffectiveMenuPermission[]) =>
+              groupList
+                .filter((m) => !m.parent_id || !visibleIds.has(m.parent_id))
+                .map((m) => renderMenuNode(m, 0));
 
             if (!authProfile) {
               return (
@@ -198,7 +306,7 @@ export const Layout: React.FC = () => {
                     <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-1 pb-1.5">
                       Manajemen
                     </div>
-                    {mgmtMenus.map(renderMenuItem)}
+                    {renderGroupRoots(mgmtMenus)}
                   </>
                 )}
                 {masterMenus.length > 0 && (
@@ -206,7 +314,7 @@ export const Layout: React.FC = () => {
                     <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
                       Master Data Keuangan
                     </div>
-                    {masterMenus.map(renderMenuItem)}
+                    {renderGroupRoots(masterMenus)}
                   </>
                 )}
                 {customGroups.map((grp) => (
@@ -214,7 +322,7 @@ export const Layout: React.FC = () => {
                     <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
                       {grp}
                     </div>
-                    {visibleMenus.filter((m) => m.group_name === grp).map(renderMenuItem)}
+                    {renderGroupRoots(visibleMenus.filter((m) => m.group_name === grp))}
                   </React.Fragment>
                 ))}
                 {routerId && routerMenus.length > 0 && (
@@ -222,7 +330,7 @@ export const Layout: React.FC = () => {
                     <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
                       Router: {currentRouter?.session_name || `#${routerId}`}
                     </div>
-                    {routerMenus.map(renderMenuItem)}
+                    {renderGroupRoots(routerMenus)}
                   </>
                 )}
               </>

@@ -11,6 +11,7 @@ use crate::models::{app_menus, app_roles, role_menu_permissions, users};
 #[derive(Debug, Clone, Serialize)]
 pub struct EffectiveMenuPermission {
     pub menu_id: i32,
+    pub parent_id: Option<i32>,
     pub code: String,
     pub name: String,
     pub group_name: String,
@@ -120,6 +121,7 @@ pub async fn ensure_default_rbac(db: &DatabaseConnection) -> Result<()> {
     for &(code, name, group, path, icon, order) in default_menus() {
         if !menu_map.contains_key(code) {
             let inserted = app_menus::ActiveModel {
+                parent_id: Set(None),
                 code: Set(code.into()),
                 name: Set(name.into()),
                 group_name: Set(group.into()),
@@ -210,6 +212,7 @@ pub async fn get_effective_menu_permissions(
             let safety_admin = is_admin && (m.code == "rbac" || m.code == "settings");
             EffectiveMenuPermission {
                 menu_id: m.id,
+                parent_id: m.parent_id,
                 code: m.code,
                 name: m.name,
                 group_name: m.group_name,

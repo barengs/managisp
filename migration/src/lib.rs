@@ -14,6 +14,7 @@ mod m20261206_000011_add_customer_credit_balance;
 mod m20261206_000012_create_olt_tables;
 mod m20261206_000013_create_network_vlans_table;
 mod m20261206_000014_create_rbac_tables;
+mod m20261206_000015_add_parent_id_to_app_menus;
 
 pub struct Migrator;
 
@@ -35,6 +36,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261206_000012_create_olt_tables::Migration),
             Box::new(m20261206_000013_create_network_vlans_table::Migration),
             Box::new(m20261206_000014_create_rbac_tables::Migration),
+            Box::new(m20261206_000015_add_parent_id_to_app_menus::Migration),
         ]
     }
 }
