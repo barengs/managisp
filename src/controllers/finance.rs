@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     models::{
         accounting_periods, customer_invoices, customer_payments, finance_accounts,
-        journal_entries, journal_lines, ppp_secrets, transaction_types, users,
+        journal_entries, journal_lines, ppp_profiles, ppp_secrets, transaction_types, users,
     },
     services::finance_service::{
         ensure_default_coa, ensure_default_transaction_types, generate_invoices_for_router,
@@ -844,6 +844,71 @@ async fn update_customer_tariff(
     format::json(serde_json::json!({ "id": updated.id, "monthly_price": updated.monthly_price }))
 }
 
+async fn list_finance_packages(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    let profiles = ppp_profiles::Entity::find()
+        .filter(ppp_profiles::Column::RouterId.eq(router_id))
+        .filter(ppp_profiles::Column::SyncStatus.ne("pending_delete"))
+        .order_by_asc(ppp_profiles::Column::Name)
+        .all(&ctx.db)
+        .await?;
+    let secrets = ppp_secrets::Entity::find()
+        .filter(ppp_secrets::Column::RouterId.eq(router_id))
+        .filter(ppp_secrets::Column::SyncStatus.ne("pending_delete"))
+        .all(&ctx.db)
+        .await?;
+
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for s in secrets {
+        let pkg = if s.is_isolated {
+            s.original_profile.unwrap_or(s.profile)
+        } else {
+            s.profile
+        };
+        *counts.entry(pkg).or_default() += 1;
+    }
+
+    let out: Vec<serde_json::Value> = profiles
+        .into_iter()
+        .map(|p| {
+            let subscriber_count = counts.get(&p.name).copied().unwrap_or(0);
+            serde_json::json!({
+                "id": p.id,
+                "name": p.name,
+                "rate_limit": p.rate_limit,
+                "monthly_price": p.monthly_price,
+                "subscriber_count": subscriber_count,
+            })
+        })
+        .collect();
+    format::json(out)
+}
+
+async fn update_package_price(
+    _auth: auth_ext::JWTWithUser<users::Model>,
+    Path((router_id, profile_id)): Path<(i32, i32)>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<UpdateTariffPayload>,
+) -> Result<Response> {
+    let existing = ppp_profiles::Entity::find_by_id(profile_id)
+        .filter(ppp_profiles::Column::RouterId.eq(router_id))
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let mut am: ppp_profiles::ActiveModel = existing.into_active_model();
+    am.monthly_price = Set(body.monthly_price.filter(|&p| p > 0));
+    am.updated_at = Set(Utc::now().fixed_offset());
+    let updated = am.update(&ctx.db).await?;
+    format::json(serde_json::json!({
+        "id": updated.id,
+        "name": updated.name,
+        "monthly_price": updated.monthly_price,
+    }))
+}
+
 async fn list_invoices(
     _auth: auth_ext::JWTWithUser<users::Model>,
     Path(router_id): Path<i32>,
@@ -958,6 +1023,8 @@ pub fn routes() -> Routes {
         .add("/finance/reports/ledger", get(report_ledger))
         .add("/routers/{router_id}/finance/customers", get(list_finance_customers))
         .add("/routers/{router_id}/finance/customers/{secret_id}/tariff", put(update_customer_tariff))
+        .add("/routers/{router_id}/finance/packages", get(list_finance_packages))
+        .add("/routers/{router_id}/finance/packages/{profile_id}/price", put(update_package_price))
         .add("/routers/{router_id}/finance/invoices", get(list_invoices))
         .add("/routers/{router_id}/finance/invoices/generate", post(generate_invoices))
         .add("/routers/{router_id}/finance/invoices/{id}/void", post(void_invoice_handler))

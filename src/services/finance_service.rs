@@ -11,8 +11,8 @@ use uuid::Uuid;
 use crate::{
     models::{
         accounting_periods, customer_invoices, customer_payments, finance_accounts,
-        journal_entries, journal_lines, ppp_isolir_settings, ppp_secrets, sales_records,
-        transaction_types,
+        journal_entries, journal_lines, ppp_isolir_settings, ppp_profiles, ppp_secrets,
+        sales_records, transaction_types,
     },
     services::isolir_service::{
         compute_next_paid_until, evaluate_billing_status, get_or_create_isolir_settings,
@@ -546,6 +546,44 @@ fn default_due_date_for_period(
         .to_string()
 }
 
+async fn load_profile_price_map(
+    db: &DatabaseConnection,
+    router_id: i32,
+) -> Result<HashMap<String, i64>> {
+    let profiles = ppp_profiles::Entity::find()
+        .filter(ppp_profiles::Column::RouterId.eq(router_id))
+        .filter(ppp_profiles::Column::SyncStatus.ne("pending_delete"))
+        .all(db)
+        .await?;
+    Ok(profiles
+        .into_iter()
+        .filter_map(|p| p.monthly_price.filter(|&v| v > 0).map(|v| (p.name, v)))
+        .collect())
+}
+
+/// Resolves customer tariff cleanly: custom override > package price > optional fallback.
+/// Returns `(effective_tariff, package_price, custom_price)`.
+pub fn resolve_customer_monthly_tariff(
+    secret_monthly_price: Option<i64>,
+    profile_name: &str,
+    original_profile: Option<&str>,
+    is_isolated: bool,
+    profile_prices: &HashMap<String, i64>,
+    fallback_default: Option<i64>,
+) -> (Option<i64>, Option<i64>, Option<i64>) {
+    let pkg_name = if is_isolated {
+        original_profile.filter(|s| !s.trim().is_empty()).unwrap_or(profile_name)
+    } else {
+        profile_name
+    };
+    let package_price = profile_prices.get(pkg_name).copied().filter(|&p| p > 0);
+    let custom_price = secret_monthly_price.filter(|&p| p > 0);
+    let effective = custom_price
+        .or(package_price)
+        .or_else(|| fallback_default.filter(|&p| p > 0));
+    (effective, package_price, custom_price)
+}
+
 pub async fn generate_invoices_for_router(
     db: &DatabaseConnection,
     router_id: i32,
@@ -555,6 +593,7 @@ pub async fn generate_invoices_for_router(
 ) -> Result<GenerateInvoicesReport> {
     ensure_default_coa(db).await?;
     let settings = get_or_create_isolir_settings(db, router_id).await?;
+    let profile_prices = load_profile_price_map(db, router_id).await?;
     let now_wib = today_wib();
     let period_key = period_key_opt
         .filter(|s| s.trim().len() == 7)
@@ -599,11 +638,24 @@ pub async fn generate_invoices_for_router(
             skipped_existing += 1;
             continue;
         }
-        let amount = s.monthly_price.or(default_amount_opt).unwrap_or(0);
+        let (amount_opt, _, _) = resolve_customer_monthly_tariff(
+            s.monthly_price,
+            &s.profile,
+            s.original_profile.as_deref(),
+            s.is_isolated,
+            &profile_prices,
+            default_amount_opt,
+        );
+        let amount = amount_opt.unwrap_or(0);
         if amount <= 0 {
             skipped_no_price += 1;
             continue;
         }
+        let pkg_label = if s.is_isolated {
+            s.original_profile.as_deref().unwrap_or(&s.profile)
+        } else {
+            &s.profile
+        };
 
         inv_count += 1;
         let inv_num = unique_doc_number("INV", &period_key, inv_count);
@@ -628,7 +680,7 @@ pub async fn generate_invoices_for_router(
             } else {
                 "unpaid".to_string()
             }),
-            notes: Set(format!("Tagihan PPPoE {display_name} ({}) periode {period_key}", s.profile)),
+            notes: Set(format!("Tagihan PPPoE {display_name} ({pkg_label}) periode {period_key}")),
             journal_entry_id: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
@@ -1084,6 +1136,8 @@ pub struct CustomerFinanceRow {
     pub alamat: Option<String>,
     pub profile: String,
     pub monthly_price: Option<i64>,
+    pub package_price: Option<i64>,
+    pub custom_monthly_price: Option<i64>,
     pub paid_until: Option<DateTime<FixedOffset>>,
     pub is_isolated: bool,
     pub auto_isolir_exempt: bool,
@@ -1102,6 +1156,7 @@ pub async fn get_customer_billing_overview(
 ) -> Result<Vec<CustomerFinanceRow>> {
     let _ = refresh_overdue_invoices(db, router_id).await;
     let settings = get_or_create_isolir_settings(db, router_id).await?;
+    let profile_prices = load_profile_price_map(db, router_id).await?;
     let now = Utc::now().fixed_offset();
 
     let secrets = ppp_secrets::Entity::find()
@@ -1165,14 +1220,30 @@ pub async fn get_customer_billing_overview(
             }
             .to_string();
 
+            let (effective_price, package_price, custom_price) = resolve_customer_monthly_tariff(
+                s.monthly_price,
+                &s.profile,
+                s.original_profile.as_deref(),
+                s.is_isolated,
+                &profile_prices,
+                None,
+            );
+            let display_profile = if s.is_isolated {
+                s.original_profile.unwrap_or(s.profile)
+            } else {
+                s.profile
+            };
+
             CustomerFinanceRow {
                 secret_id: s.id,
                 secret_name: s.name,
                 nama_pengguna: s.nama_pengguna,
                 no_hp: s.no_hp,
                 alamat: s.alamat,
-                profile: s.profile,
-                monthly_price: s.monthly_price,
+                profile: display_profile,
+                monthly_price: effective_price,
+                package_price,
+                custom_monthly_price: custom_price,
                 paid_until: s.paid_until,
                 is_isolated: s.is_isolated,
                 auto_isolir_exempt: s.auto_isolir_exempt,
@@ -1610,5 +1681,28 @@ mod tests {
         assert_eq!(assets, 1_120_000); // Cash 1,070,000 + AR 50,000
         assert_eq!(rev - exp, 120_000);
         assert_eq!(assets, equity + (rev - exp));
+    }
+
+    #[test]
+    fn resolves_package_price_and_customer_override_correctly() {
+        let mut prices = HashMap::new();
+        prices.insert("5Mb".to_string(), 100_000);
+        prices.insert("10Mb".to_string(), 150_000);
+
+        // Uses package price when customer has no custom price
+        assert_eq!(
+            resolve_customer_monthly_tariff(None, "5Mb", None, false, &prices, None),
+            (Some(100_000), Some(100_000), None)
+        );
+        // Uses original package price when customer is isolated
+        assert_eq!(
+            resolve_customer_monthly_tariff(None, "ISOLIR", Some("5Mb"), true, &prices, None),
+            (Some(100_000), Some(100_000), None)
+        );
+        // Custom override takes precedence over package price
+        assert_eq!(
+            resolve_customer_monthly_tariff(Some(85_000), "10Mb", None, false, &prices, None),
+            (Some(85_000), Some(150_000), Some(85_000))
+        );
     }
 }

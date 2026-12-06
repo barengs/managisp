@@ -12,6 +12,7 @@ pub struct Model {
     pub local_address: String,
     pub remote_address: String,
     pub rate_limit: String,
+    pub monthly_price: Option<i64>,
     pub sync_status: String,
     pub last_synced_at: Option<DateTimeWithTimeZone>,
     pub updated_at: DateTimeWithTimeZone,

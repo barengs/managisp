@@ -620,6 +620,7 @@ async fn sync_inner(
                 local_address: Set(local_address),
                 remote_address: Set(remote_address),
                 rate_limit: Set(rate_limit),
+                monthly_price: Set(None),
                 sync_status: Set("synced".to_string()),
                 last_synced_at: Set(Some(now)),
                 updated_at: Set(now),

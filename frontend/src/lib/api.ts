@@ -84,7 +84,16 @@ export interface PppProfile {
   local_address: string;
   remote_address: string;
   rate_limit: string;
+  monthly_price: number | null;
   sync_status: string;
+}
+
+export interface FinancePackageRow {
+  id: number;
+  name: string;
+  rate_limit: string;
+  monthly_price: number | null;
+  subscriber_count: number;
 }
 
 export type PppBillingStatus =
@@ -283,6 +292,8 @@ export interface CustomerFinanceRow {
   alamat: string | null;
   profile: string;
   monthly_price: number | null;
+  package_price?: number | null;
+  custom_monthly_price?: number | null;
   paid_until: string | null;
   is_isolated: boolean;
   auto_isolir_exempt: boolean;

@@ -8,6 +8,7 @@ import {
   CustomerInvoice,
   CustomerPayment,
   FinanceAccount,
+  FinancePackageRow,
   JournalEntryDto,
   ProfitAndLossReport,
   TransactionTypeDto,
@@ -22,6 +23,7 @@ interface FinanceState {
   pnlReport: ProfitAndLossReport | null;
   balanceReport: BalanceSheetReport | null;
   customers: CustomerFinanceRow[];
+  packages: FinancePackageRow[];
   invoices: CustomerInvoice[];
   payments: CustomerPayment[];
   loadingMaster: boolean;
@@ -38,6 +40,7 @@ const initialState: FinanceState = {
   pnlReport: null,
   balanceReport: null,
   customers: [],
+  packages: [],
   invoices: [],
   payments: [],
   loadingMaster: false,
@@ -77,6 +80,7 @@ export const fetchFinanceOverview = createAsyncThunk<
     pnlReport: ProfitAndLossReport;
     balanceReport: BalanceSheetReport;
     customers: CustomerFinanceRow[];
+    packages: FinancePackageRow[];
     invoices: CustomerInvoice[];
     payments: CustomerPayment[];
   },
@@ -96,11 +100,13 @@ export const fetchFinanceOverview = createAsyncThunk<
       ]);
 
     let customers: CustomerFinanceRow[] = [];
+    let packages: FinancePackageRow[] = [];
     let invoices: CustomerInvoice[] = [];
     let payments: CustomerPayment[] = [];
     if (routerId) {
-      [customers, invoices, payments] = await Promise.all([
+      [customers, packages, invoices, payments] = await Promise.all([
         api<CustomerFinanceRow[]>(`/api/routers/${routerId}/finance/customers`),
+        api<FinancePackageRow[]>(`/api/routers/${routerId}/finance/packages`),
         api<CustomerInvoice[]>(`/api/routers/${routerId}/finance/invoices`),
         api<CustomerPayment[]>(`/api/routers/${routerId}/finance/payments`),
       ]);
@@ -115,6 +121,7 @@ export const fetchFinanceOverview = createAsyncThunk<
       pnlReport,
       balanceReport,
       customers,
+      packages,
       invoices,
       payments,
     };
@@ -160,6 +167,7 @@ const financeSlice = createSlice({
         state.pnlReport = action.payload.pnlReport;
         state.balanceReport = action.payload.balanceReport;
         state.customers = action.payload.customers;
+        state.packages = action.payload.packages;
         state.invoices = action.payload.invoices;
         state.payments = action.payload.payments;
       })

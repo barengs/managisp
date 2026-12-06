@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Edit3, Lock, Plus, RefreshCw, ShieldAlert, Trash2, Unlock, UserX, X } from 'lucide-react';
-import { api, PppProfile, PppSecret, RouterItem, SyncReport } from '../lib/api';
+import { api, formatCurrency, PppProfile, PppSecret, RouterItem, SyncReport } from '../lib/api';
 import { MapPicker } from '../components/MapPicker';
 import { Modal } from '../components/Modal';
+import { RupiahInput } from '../components/RupiahInput';
 import { TablePagination, usePagination } from '../components/TablePagination';
 
 type PppTab = 'secrets' | 'profiles' | 'active';
@@ -41,7 +42,13 @@ export const PppPage: React.FC = () => {
   > | null>(null);
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [secretForm, setSecretForm] = useState(emptySecretForm);
-  const [profForm, setProfForm] = useState({ name: '', local_address: '', remote_address: '', rate_limit: '' });
+  const [profForm, setProfForm] = useState({
+    name: '',
+    local_address: '',
+    remote_address: '',
+    rate_limit: '',
+    monthly_price: '',
+  });
 
   const load = async () => {
     const [r, profs] = await Promise.all([
@@ -152,7 +159,13 @@ export const PppPage: React.FC = () => {
                   ...emptySecretForm,
                   profile: profiles[0]?.name || 'default',
                 });
-                setProfForm({ name: '', local_address: '', remote_address: '', rate_limit: '' });
+                setProfForm({
+                  name: '',
+                  local_address: '',
+                  remote_address: '',
+                  rate_limit: '',
+                  monthly_price: '',
+                });
                 setShowAdd((v) => !v);
               }}
               className="flex items-center gap-1 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-sm font-semibold cursor-pointer"
@@ -401,15 +414,22 @@ export const PppPage: React.FC = () => {
         <form
           onSubmit={async (e) => {
             e.preventDefault();
+            const payload = {
+              name: profForm.name,
+              local_address: profForm.local_address,
+              remote_address: profForm.remote_address,
+              rate_limit: profForm.rate_limit,
+              monthly_price: profForm.monthly_price ? Number(profForm.monthly_price) : null,
+            };
             if (editingProfileId) {
               await api(`/api/routers/${rid}/ppp/profiles/${encodeURIComponent(editingProfileId)}`, {
                 method: 'PUT',
-                body: JSON.stringify(profForm),
+                body: JSON.stringify(payload),
               });
             } else {
               await api(`/api/routers/${rid}/ppp/profiles`, {
                 method: 'POST',
-                body: JSON.stringify(profForm),
+                body: JSON.stringify(payload),
               });
             }
             setShowAdd(false);
@@ -453,6 +473,17 @@ export const PppPage: React.FC = () => {
               value={profForm.rate_limit}
               onChange={(e) => setProfForm({ ...profForm, rate_limit: e.target.value })}
               className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block text-xs text-slate-400 mb-1">
+              Harga Paket Bulanan (Rp) — otomatis dipakai saat generate tagihan &amp; pembayaran
+            </label>
+            <RupiahInput
+              min={0}
+              placeholder="mis. 100.000"
+              value={profForm.monthly_price}
+              onChange={(digits) => setProfForm({ ...profForm, monthly_price: digits })}
             />
           </div>
           <div className="col-span-full flex justify-end gap-2 pt-2 border-t border-slate-800">
@@ -611,6 +642,7 @@ export const PppPage: React.FC = () => {
                 <th className="p-3">Local Address</th>
                 <th className="p-3">Remote Address</th>
                 <th className="p-3">Rate Limit</th>
+                <th className="p-3 text-right">Harga Paket / Bulan</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
@@ -626,6 +658,7 @@ export const PppPage: React.FC = () => {
                           local_address: r.local_address || '',
                           remote_address: r.remote_address || '',
                           rate_limit: r.rate_limit || '',
+                          monthly_price: r.monthly_price ? String(r.monthly_price) : '',
                         });
                         setShowAdd(true);
                       }}
@@ -660,6 +693,9 @@ export const PppPage: React.FC = () => {
                   <td className="p-3">{r.local_address || '—'}</td>
                   <td className="p-3">{r.remote_address || '—'}</td>
                   <td className="p-3">{r.rate_limit || '—'}</td>
+                  <td className="p-3 text-right font-mono text-emerald-300">
+                    {r.monthly_price ? formatCurrency(r.monthly_price) : <span className="text-slate-500">Belum diatur</span>}
+                  </td>
                 </tr>
               ))}
             </tbody>

@@ -14,6 +14,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Settings,
   ShieldAlert,
   Ticket,
   Unlock,
@@ -89,6 +90,7 @@ export const FinancePage: React.FC = () => {
     accounts,
     transactionTypes,
     customers,
+    packages,
     invoices,
     payments,
     journals,
@@ -130,6 +132,11 @@ export const FinancePage: React.FC = () => {
   // Tariff modal
   const [tariffTarget, setTariffTarget] = useState<CustomerFinanceRow | null>(null);
   const [tariffAmount, setTariffAmount] = useState('');
+
+  // Package price settings modal
+  const [showPkgModal, setShowPkgModal] = useState(false);
+  const [pkgDrafts, setPkgDrafts] = useState<Record<number, string>>({});
+  const [savingPkg, setSavingPkg] = useState(false);
 
   // Journal form
   const [showJrnForm, setShowJrnForm] = useState(false);
@@ -385,6 +392,20 @@ export const FinancePage: React.FC = () => {
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <button
+                type="button"
+                onClick={() => {
+                  const init: Record<number, string> = {};
+                  for (const p of packages) {
+                    init[p.id] = p.monthly_price ? String(p.monthly_price) : '';
+                  }
+                  setPkgDrafts(init);
+                  setShowPkgModal(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-300 font-medium cursor-pointer"
+              >
+                <Settings className="w-4 h-4" /> Harga Paket PPP ({packages.length})
+              </button>
+              <button
                 onClick={async () => {
                   if (!selectedRid) return;
                   setErrMsg(null);
@@ -476,17 +497,22 @@ export const FinancePage: React.FC = () => {
                       {c.alamat && <div className="text-[11px] text-slate-500">{c.alamat}</div>}
                     </td>
                     <td className="p-3 text-xs">
-                      <div className="text-slate-200">{c.profile}</div>
+                      <div className="text-slate-200 font-medium">{c.profile}</div>
                       <button
                         type="button"
                         onClick={() => {
                           setTariffTarget(c);
-                          setTariffAmount(c.monthly_price ? String(c.monthly_price) : '');
+                          setTariffAmount(c.custom_monthly_price ? String(c.custom_monthly_price) : '');
                         }}
-                        className="text-sky-400 hover:underline cursor-pointer"
+                        className="text-sky-400 hover:underline cursor-pointer text-left"
                       >
                         {c.monthly_price ? formatCurrency(c.monthly_price, currency) : 'Set tarif bulanan'}
                       </button>
+                      {c.custom_monthly_price ? (
+                        <div className="text-[10px] text-amber-300">Tarif khusus pelanggan</div>
+                      ) : c.package_price ? (
+                        <div className="text-[10px] text-slate-400">Sesuai harga paket</div>
+                      ) : null}
                     </td>
                     <td className="p-3 text-xs space-y-1">
                       <div>{paymentStatusBadge(c.payment_status)}</div>
@@ -1508,7 +1534,9 @@ export const FinancePage: React.FC = () => {
               <div>
                 <h2 className="text-lg font-bold">Catat Pembayaran Pelanggan</h2>
                 <p className="text-xs text-slate-400">
-                  {payTarget.nama_pengguna || payTarget.secret_name} ({payTarget.secret_name}) • Tunggakan:{' '}
+                  {payTarget.nama_pengguna || payTarget.secret_name} ({payTarget.secret_name}) • Paket:{' '}
+                  <strong className="text-slate-200">{payTarget.profile}</strong>{' '}
+                  ({payTarget.monthly_price ? `${formatCurrency(payTarget.monthly_price, currency)}/bln` : 'Tarif belum diatur'}) • Tunggakan:{' '}
                   <strong className="text-rose-400">{formatCurrency(payTarget.total_arrears, currency)}</strong>
                 </p>
               </div>
@@ -1535,7 +1563,17 @@ export const FinancePage: React.FC = () => {
                   min={1}
                   max={24}
                   value={payForm.months}
-                  onChange={(e) => setPayForm({ ...payForm, months: Number(e.target.value) })}
+                  onChange={(e) => {
+                    const nextMonths = Math.max(1, Number(e.target.value) || 1);
+                    setPayForm((prev) => ({
+                      ...prev,
+                      months: nextMonths,
+                      amount:
+                        payTarget.total_arrears === 0 && payTarget.monthly_price
+                          ? String(payTarget.monthly_price * nextMonths)
+                          : prev.amount,
+                    }));
+                  }}
                   className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 />
               </div>
@@ -1656,11 +1694,11 @@ export const FinancePage: React.FC = () => {
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">
-                Tarif Default Opsional (dipakai jika pelanggan belum punya tarif khusus)
+                Tarif Default Opsional (hanya dipakai jika pelanggan &amp; paket PPP belum punya harga)
               </label>
               <RupiahInput
                 min={0}
-                placeholder="150.000"
+                placeholder="100.000"
                 value={genForm.default_amount}
                 onChange={(digits) => setGenForm({ ...genForm, default_amount: digits })}
               />
@@ -1677,14 +1715,103 @@ export const FinancePage: React.FC = () => {
         </div>
       )}
 
+      {/* MODAL PENGATURAN HARGA PAKET PPP */}
+      <Modal
+        open={showPkgModal}
+        onClose={() => setShowPkgModal(false)}
+        title="Pengaturan Harga Paket PPPoE"
+        subtitle="Hubungkan harga bulanan tiap profile/paket MikroTik (mis. 5Mb = Rp 100.000) agar otomatis masuk ke tagihan & pembayaran."
+        maxWidthClass="max-w-2xl"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSavingPkg(true);
+            setErrMsg(null);
+            try {
+              for (const p of packages) {
+                const raw = pkgDrafts[p.id] ?? '';
+                const nextVal = raw ? Number(raw) : null;
+                const prevVal = p.monthly_price || null;
+                if (nextVal !== prevVal) {
+                  await api(`/api/routers/${selectedRid}/finance/packages/${p.id}/price`, {
+                    method: 'PUT',
+                    body: JSON.stringify({ monthly_price: nextVal }),
+                  });
+                }
+              }
+              setShowPkgModal(false);
+              setMsg('Pengaturan harga paket PPPoE tersimpan dan terhubung ke billing pelanggan.');
+              await load();
+            } catch (err: unknown) {
+              setErrMsg(err instanceof Error ? err.message : 'Gagal menyimpan harga paket');
+            } finally {
+              setSavingPkg(false);
+            }
+          }}
+          className="space-y-4 text-sm"
+        >
+          <div className="border border-slate-800 rounded-xs overflow-x-auto max-h-96 overflow-y-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-950 text-slate-400 border-b border-slate-800 sticky top-0">
+                <tr>
+                  <th className="p-2.5">Nama Paket / Profile</th>
+                  <th className="p-2.5">Rate Limit</th>
+                  <th className="p-2.5 text-center">Pelanggan</th>
+                  <th className="p-2.5 w-52">Harga Bulanan (Rp)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {packages.map((p) => (
+                  <tr key={p.id}>
+                    <td className="p-2.5 font-semibold text-white">{p.name}</td>
+                    <td className="p-2.5 font-mono text-slate-400">{p.rate_limit || '—'}</td>
+                    <td className="p-2.5 text-center">{p.subscriber_count}</td>
+                    <td className="p-2.5">
+                      <RupiahInput
+                        min={0}
+                        placeholder="100.000"
+                        value={pkgDrafts[p.id] ?? ''}
+                        onChange={(digits) => setPkgDrafts((prev) => ({ ...prev, [p.id]: digits }))}
+                      />
+                    </td>
+                  </tr>
+                ))}
+                {packages.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="p-6 text-center text-slate-500">
+                      Belum ada PPP Profile pada router ini. Silakan sync dari menu PPP terlebih dahulu.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button type="button" onClick={() => setShowPkgModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={savingPkg || packages.length === 0}
+              className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 disabled:opacity-50 font-semibold cursor-pointer"
+            >
+              {savingPkg ? 'Menyimpan...' : 'Simpan Harga Paket'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
       {/* MODAL ATUR TARIF BULANAN PELANGGAN */}
       <Modal
         open={Boolean(tariffTarget)}
         onClose={() => setTariffTarget(null)}
-        title="Atur Tarif Bulanan Pelanggan"
+        title="Atur Tarif Khusus Pelanggan"
         subtitle={
           tariffTarget
-            ? `${tariffTarget.nama_pengguna || tariffTarget.secret_name} (${tariffTarget.secret_name})`
+            ? `${tariffTarget.nama_pengguna || tariffTarget.secret_name} (${tariffTarget.secret_name}) • Paket: ${tariffTarget.profile} (${
+                tariffTarget.package_price ? formatCurrency(tariffTarget.package_price) : 'Harga paket belum diatur'
+              })`
             : undefined
         }
         maxWidthClass="max-w-md"
@@ -1702,8 +1829,8 @@ export const FinancePage: React.FC = () => {
               });
               setMsg(
                 num > 0
-                  ? `Tarif bulanan ${tariffTarget.secret_name} diatur ke ${formatCurrency(num)}.`
-                  : `Tarif khusus ${tariffTarget.secret_name} dikosongkan.`,
+                  ? `Tarif khusus ${tariffTarget.secret_name} diatur ke ${formatCurrency(num)}.`
+                  : `Tarif ${tariffTarget.secret_name} dikembalikan mengikuti harga paket.`,
               );
               setTariffTarget(null);
               await load();
@@ -1714,10 +1841,16 @@ export const FinancePage: React.FC = () => {
           className="space-y-4 text-sm"
         >
           <div>
-            <label className="block text-xs text-slate-400 mb-1.5">Tarif Bulanan ({currency})</label>
+            <label className="block text-xs text-slate-400 mb-1.5">
+              Tarif Khusus Bulanan ({currency}) — kosongkan untuk mengikuti harga paket
+            </label>
             <RupiahInput
               min={0}
-              placeholder="150.000 (kosongkan untuk hapus tarif)"
+              placeholder={
+                tariffTarget?.package_price
+                  ? `${tariffTarget.package_price.toLocaleString('id-ID')} (kosong = ikut paket)`
+                  : '100.000'
+              }
               value={tariffAmount}
               onChange={(digits) => setTariffAmount(digits)}
             />

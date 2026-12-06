@@ -213,6 +213,7 @@ pub struct PppProfilePayload {
     pub local_address: Option<String>,
     pub remote_address: Option<String>,
     pub rate_limit: Option<String>,
+    pub monthly_price: Option<i64>,
 }
 
 async fn find_local_ppp_profile(
@@ -673,6 +674,7 @@ async fn list_ppp_profiles(
                 "local_address": r.local_address,
                 "remote_address": r.remote_address,
                 "rate_limit": r.rate_limit,
+                "monthly_price": r.monthly_price,
                 "sync_status": r.sync_status,
             })
         })
@@ -689,6 +691,7 @@ async fn create_ppp_profile(
     let local = body.local_address.unwrap_or_default();
     let remote = body.remote_address.unwrap_or_default();
     let rate = body.rate_limit.unwrap_or_default();
+    let monthly_price = body.monthly_price.filter(|&p| p > 0);
 
     let mut mikrotik_id = None;
     let mut sync_status = "pending_push".to_string();
@@ -722,6 +725,7 @@ async fn create_ppp_profile(
         local_address: Set(local),
         remote_address: Set(remote),
         rate_limit: Set(rate),
+        monthly_price: Set(monthly_price),
         sync_status: Set(sync_status.clone()),
         last_synced_at: Set(last_synced),
         updated_at: Set(now),
@@ -745,6 +749,7 @@ async fn update_ppp_profile(
     let local = body.local_address.unwrap_or_default();
     let remote = body.remote_address.unwrap_or_default();
     let rate = body.rate_limit.unwrap_or_default();
+    let next_price = body.monthly_price.filter(|&p| p > 0);
 
     let mut sync_status = "pending_push".to_string();
     let mut last_synced = existing.last_synced_at;
@@ -782,6 +787,7 @@ async fn update_ppp_profile(
     am.local_address = Set(local);
     am.remote_address = Set(remote);
     am.rate_limit = Set(rate);
+    am.monthly_price = Set(next_price);
     am.sync_status = Set(sync_status.clone());
     am.last_synced_at = Set(last_synced);
     am.updated_at = Set(now);
