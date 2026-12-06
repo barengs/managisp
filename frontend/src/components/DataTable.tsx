@@ -30,15 +30,16 @@ export function DataTable<T>({
   rowKey,
   rowClassName,
   emptyMessage = 'Belum ada data.',
-  defaultPageSize = 25,
+  defaultPageSize = 10,
   textSizeClass = 'text-xs',
-  containerClassName = 'bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto',
+  containerClassName = 'bg-slate-900 border border-slate-800 rounded-xs overflow-hidden',
 }: DataTableProps<T>) {
   const pg = usePagination(data, defaultPageSize);
 
   return (
     <div className={containerClassName}>
-      <table className={`w-full ${textSizeClass} text-left`}>
+      <div className="overflow-x-auto">
+        <table className={`w-full ${textSizeClass} text-left`}>
         <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
           <tr>
             {columns.map((col) => (
@@ -77,6 +78,7 @@ export function DataTable<T>({
           )}
         </tbody>
       </table>
+      </div>
       <TablePagination
         page={pg.page}
         pageSize={pg.pageSize}

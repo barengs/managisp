@@ -15,7 +15,7 @@ export interface PaginationState<T> {
   setPageSize: (size: number) => void;
 }
 
-export function usePagination<T>(items: T[], defaultPageSize = 25): PaginationState<T> {
+export function usePagination<T>(items: T[], defaultPageSize = 10): PaginationState<T> {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSizeState] = useState(defaultPageSize);
 

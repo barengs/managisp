@@ -161,9 +161,9 @@ export const FinanceMasterPage: React.FC = () => {
     return result;
   }, [accounts, collapsedIds, searchQuery, accountTypeFilter]);
 
-  const typesPagination = usePagination(filteredTypes, 25);
-  const coaPagination = usePagination(hierarchicalCoaRows, 50);
-  const mappingPagination = usePagination(filteredTypes, 25);
+  const typesPagination = usePagination(filteredTypes, 10);
+  const coaPagination = usePagination(hierarchicalCoaRows, 25);
+  const mappingPagination = usePagination(filteredTypes, 10);
 
   const openCreateTrx = () => {
     setEditingTrxId(null);

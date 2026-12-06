@@ -200,8 +200,8 @@ export const AutoIsolirPage: React.FC = () => {
     });
   }, [secrets, searchText, statusFilter]);
 
-  const secretsPagination = usePagination(filteredSecrets, 25);
-  const logsPagination = usePagination(logs, 25);
+  const secretsPagination = usePagination(filteredSecrets, 10);
+  const logsPagination = usePagination(logs, 10);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -229,11 +229,11 @@ export const FinancePage: React.FC = () => {
     });
   }, [customers, searchText, custFilter]);
 
-  const customersPagination = usePagination(filteredCustomers, 25);
-  const invoicesPagination = usePagination(invoices, 25);
-  const paymentsPagination = usePagination(payments, 25);
-  const journalsPagination = usePagination(journals, 25);
-  const ledgerPagination = usePagination(ledgerRows, 25);
+  const customersPagination = usePagination(filteredCustomers, 10);
+  const invoicesPagination = usePagination(invoices, 10);
+  const paymentsPagination = usePagination(payments, 10);
+  const journalsPagination = usePagination(journals, 10);
+  const ledgerPagination = usePagination(ledgerRows, 10);
 
   const handleUploadAttachment = async (file: File): Promise<string | null> => {
     const fd = new FormData();
@@ -416,8 +416,9 @@ export const FinancePage: React.FC = () => {
             </div>
           </div>
 
-          <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
-            <table className="w-full text-sm text-left">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
               <thead className="bg-slate-950 text-slate-400 border-b border-slate-800 text-xs">
                 <tr>
                   <th className="p-3">Aksi</th>
@@ -529,6 +530,7 @@ export const FinancePage: React.FC = () => {
                 )}
               </tbody>
             </table>
+            </div>
             <TablePagination
               page={customersPagination.page}
               pageSize={customersPagination.pageSize}
@@ -1055,8 +1057,15 @@ export const FinancePage: React.FC = () => {
           </Modal>
 
           {/* Tabel Jurnal Umum */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
-            <table className="w-full text-xs text-left">
+          <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-hidden">
+            <div className="p-3.5 border-b border-slate-800 flex items-center justify-between text-xs">
+              <span className="font-semibold text-sm text-white">Daftar Jurnal Transaksi Keuangan ({journals.length})</span>
+              <span className="text-slate-400">
+                Halaman {journalsPagination.page} / {journalsPagination.totalPages} ({journalsPagination.pageSize} baris/hal)
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
               <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
                 <tr>
                   <th className="p-3">No. Jurnal &amp; Tanggal</th>
@@ -1157,6 +1166,7 @@ export const FinancePage: React.FC = () => {
                 )}
               </tbody>
             </table>
+            </div>
             <TablePagination
               page={journalsPagination.page}
               pageSize={journalsPagination.pageSize}
@@ -1349,7 +1359,8 @@ export const FinancePage: React.FC = () => {
                   ))}
                 </select>
               </div>
-              <div className="overflow-x-auto border border-slate-800 rounded-xs">
+              <div className="border border-slate-800 rounded-xs overflow-hidden">
+                <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
                     <tr>
@@ -1383,6 +1394,7 @@ export const FinancePage: React.FC = () => {
                     )}
                   </tbody>
                 </table>
+                </div>
                 <TablePagination
                   page={ledgerPagination.page}
                   pageSize={ledgerPagination.pageSize}
