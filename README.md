@@ -3,6 +3,7 @@
 Penulisan ulang **MIKHMON v3 (MikroTik Hotspot Monitor)** ke arsitektur modern **Rust (Loco.rs + Axum + SeaORM + Tokio WebSocket)** dan **React (Vite + TypeScript + Tailwind CSS)** dalam satu repositori monorepo.
 
 ## Fitur Utama & Peningkatan dari MIKHMON v3
+
 - **Database Relasional (SQLite / PostgreSQL via SeaORM):** Menggantikan flat-file `config.php` dan penyimpanan laporan sementara di `/system/script` MikroTik.
 - **Konfigurasi `.env` Ala Laravel:** Mendukung variabel `APP_ENV`, `APP_KEY`, `APP_URL`, `APP_PORT`, `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` (otomatis dipetakan ke `DATABASE_URL`, `LOCO_ENV`, `JWT_SECRET`, dan `MANAGISP_MASTER_KEY`).
 - **Keamanan Modern:** Password admin di-hash dengan **Argon2id**, autentikasi **JWT**, password API MikroTik dienkripsi **AES-256-GCM**, serta template voucher deklaratif bebas RCE.
@@ -40,11 +41,14 @@ Lihat [PHASES.md](./PHASES.md) untuk daftar fase pengerjaan dan status implement
    cargo run -p migration -- fresh  # Reset & migrasi ulang semua tabel
    cargo run -p migration -- down   # Rollback migrasi terakhir
    ```
+
    > **Catatan PostgreSQL 15+:** Jika muncul error `permission denied for schema public`, pastikan user `DB_USERNAME` menjadi pemilik database atau diberi hak akses schema `public`:
+   >
    > ```sql
    > ALTER DATABASE managisp OWNER TO <db_username>;
    > GRANT ALL ON SCHEMA public TO <db_username>;
    > ```
+   >
 
 ## Menjalankan Development
 
@@ -57,6 +61,7 @@ cd frontend && npm install && npm run dev
 ```
 
 ## Build Produksi
+
 ```bash
 cd frontend && npm run build
 cd .. && cargo build --release
