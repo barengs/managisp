@@ -1,6 +1,6 @@
 use axum::{extract::Query, http::StatusCode};
 use chrono::Utc;
-use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
+use loco_rs::prelude::*;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder,
     QuerySelect, Set,
@@ -9,12 +9,13 @@ use serde::Deserialize;
 
 use crate::{
     crypto::{decrypt_secret, encrypt_secret},
-    models::{notification_logs, notification_settings, ppp_secrets, users},
+    models::{notification_logs, notification_settings, ppp_secrets},
     services::notification_service::{
-        effective_settings_for_router, get_or_create_global_settings, html_to_plain_text,
-        send_telegram_direct, send_whatsapp_direct, test_telegram_connection,
+        effective_settings_for_tenant, get_or_create_global_settings_for_tenant,
+        html_to_plain_text, send_telegram_direct, send_whatsapp_direct, test_telegram_connection,
         DEFAULT_TEMPLATE_INVOICE, DEFAULT_TEMPLATE_ISOLIR, DEFAULT_TEMPLATE_PAYMENT,
     },
+    tenant_ctx::TenantAuth,
 };
 
 fn bad_request(msg: impl Into<String>) -> Result<Response> {
@@ -81,11 +82,15 @@ pub struct SendManualPayload {
 }
 
 async fn get_settings(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Query(q): Query<NotificationQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let s = effective_settings_for_router(&ctx.db, q.router_id).await?;
+    auth.require_module("notifications")?;
+    if let Some(rid) = q.router_id.filter(|&r| r > 0) {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
+    let s = effective_settings_for_tenant(&ctx.db, auth.tenant_id(), q.router_id).await?;
     format::json(serde_json::json!({
         "id": s.id,
         "router_id": s.router_id,
@@ -111,18 +116,24 @@ async fn get_settings(
 }
 
 async fn save_settings(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<SaveNotificationSettingsPayload>,
 ) -> Result<Response> {
+    auth.require_module("notifications")?;
+    let tid = auth.tenant_id();
     let target_rid = body.router_id.filter(|&r| r > 0);
+    if let Some(rid) = target_rid {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
     let existing = if let Some(rid) = target_rid {
         notification_settings::Entity::find()
+            .filter(notification_settings::Column::TenantId.eq(tid))
             .filter(notification_settings::Column::RouterId.eq(rid))
             .one(&ctx.db)
             .await?
     } else {
-        Some(get_or_create_global_settings(&ctx.db).await?)
+        Some(get_or_create_global_settings_for_tenant(&ctx.db, tid).await?)
     };
 
     let now = Utc::now().fixed_offset();
@@ -189,6 +200,7 @@ async fn save_settings(
         let key_enc = encrypt_secret(body.wa_api_key.as_deref().unwrap_or("").trim())
             .map_err(|_| Error::InternalServerError)?;
         notification_settings::ActiveModel {
+            tenant_id: Set(tid),
             router_id: Set(target_rid),
             telegram_enabled: Set(body.telegram_enabled),
             telegram_bot_token_enc: Set(tok_enc),
@@ -223,11 +235,16 @@ async fn save_settings(
 }
 
 async fn test_telegram_handler(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<TestTelegramPayload>,
 ) -> Result<Response> {
-    let saved = effective_settings_for_router(&ctx.db, body.router_id).await?;
+    auth.require_module("notifications")?;
+    let tid = auth.tenant_id();
+    if let Some(rid) = body.router_id.filter(|&r| r > 0) {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
+    let saved = effective_settings_for_tenant(&ctx.db, tid, body.router_id).await?;
     let token = body
         .bot_token
         .as_deref()
@@ -251,6 +268,7 @@ async fn test_telegram_handler(
 
     if res.message_sent || !res.ok {
         let _ = notification_logs::ActiveModel {
+            tenant_id: Set(tid),
             router_id: Set(body.router_id.filter(|&r| r > 0)),
             ppp_secret_id: Set(None),
             channel: Set("telegram".into()),
@@ -270,11 +288,16 @@ async fn test_telegram_handler(
 }
 
 async fn test_whatsapp_handler(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<TestWhatsappPayload>,
 ) -> Result<Response> {
-    let saved = effective_settings_for_router(&ctx.db, body.router_id).await?;
+    auth.require_module("notifications")?;
+    let tid = auth.tenant_id();
+    if let Some(rid) = body.router_id.filter(|&r| r > 0) {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
+    let saved = effective_settings_for_tenant(&ctx.db, tid, body.router_id).await?;
     let provider = body.provider.unwrap_or(saved.wa_provider);
     let base_url = body.base_url.unwrap_or(saved.wa_base_url);
     let session = body.session_name.unwrap_or(saved.wa_session_name);
@@ -292,6 +315,7 @@ async fn test_whatsapp_handler(
 
     let res = send_whatsapp_direct(&provider, &base_url, &session, &api_key, &body.target_phone, &text).await;
     let _ = notification_logs::ActiveModel {
+        tenant_id: Set(tid),
         router_id: Set(body.router_id.filter(|&r| r > 0)),
         ppp_secret_id: Set(None),
         channel: Set("whatsapp".into()),
@@ -313,14 +337,19 @@ async fn test_whatsapp_handler(
 }
 
 async fn send_manual_notification(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<SendManualPayload>,
 ) -> Result<Response> {
+    auth.require_module("notifications")?;
+    let tid = auth.tenant_id();
+    if let Some(rid) = body.router_id.filter(|&r| r > 0) {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
     if body.message.trim().is_empty() {
         return bad_request("Isi pesan tidak boleh kosong");
     }
-    let cfg = effective_settings_for_router(&ctx.db, body.router_id).await?;
+    let cfg = effective_settings_for_tenant(&ctx.db, tid, body.router_id).await?;
     let secret = if let Some(sid) = body.ppp_secret_id {
         ppp_secrets::Entity::find_by_id(sid).one(&ctx.db).await?
     } else {
@@ -341,6 +370,7 @@ async fn send_manual_notification(
         let token = decrypt_secret(&cfg.telegram_bot_token_enc).unwrap_or_default();
         let res = send_telegram_direct(&token, cid, &body.message, &cfg.telegram_parse_mode).await;
         let _ = notification_logs::ActiveModel {
+            tenant_id: Set(tid),
             router_id: Set(body.router_id),
             ppp_secret_id: Set(body.ppp_secret_id),
             channel: Set("telegram".into()),
@@ -379,6 +409,7 @@ async fn send_manual_notification(
         )
         .await;
         let _ = notification_logs::ActiveModel {
+            tenant_id: Set(tid),
             router_id: Set(body.router_id),
             ppp_secret_id: Set(body.ppp_secret_id),
             channel: Set("whatsapp".into()),
@@ -410,11 +441,13 @@ async fn send_manual_notification(
 }
 
 async fn list_logs(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Query(q): Query<NotificationQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("notifications")?;
     let mut sel = notification_logs::Entity::find()
+        .filter(notification_logs::Column::TenantId.eq(auth.tenant_id()))
         .order_by_desc(notification_logs::Column::Id)
         .limit(200);
     if let Some(rid) = q.router_id.filter(|&r| r > 0) {

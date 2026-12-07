@@ -8,7 +8,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     mikrotik::client::RouterosClient,
-    models::{ppp_isolir_logs, ppp_isolir_settings, ppp_secrets},
+    models::{ppp_isolir_logs, ppp_isolir_settings, ppp_secrets, routers, tenants},
     services::router_conn::connect_router,
 };
 
@@ -631,6 +631,13 @@ pub fn spawn_auto_isolir_loop(db: DatabaseConnection) {
                 };
                 if !due {
                     continue;
+                }
+                if let Ok(Some(r)) = routers::Entity::find_by_id(st.router_id).one(&db).await {
+                    if let Ok(Some(t)) = tenants::Entity::find_by_id(r.tenant_id).one(&db).await {
+                        if t.status == "suspended" && t.id != 1 {
+                            continue;
+                        }
+                    }
                 }
                 let db_clone = db.clone();
                 let rid = st.router_id;

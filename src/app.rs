@@ -17,7 +17,8 @@ use crate::{
     controllers, seed,
     services::{
         finance_service::spawn_auto_invoice_loop, isolir_service::spawn_auto_isolir_loop,
-        sync_service::spawn_auto_sync_loop, telemetry::TelemetryHub,
+        saas_service::spawn_saas_subscription_loop, sync_service::spawn_auto_sync_loop,
+        telemetry::TelemetryHub,
     },
 };
 
@@ -59,6 +60,7 @@ impl Hooks for App {
             .add_route(controllers::vlan::routes())
             .add_route(controllers::rbac::routes())
             .add_route(controllers::notification::routes())
+            .add_route(controllers::saas::routes())
             .add_route(controllers::ws::routes())
     }
 
@@ -72,6 +74,7 @@ impl Hooks for App {
         spawn_auto_sync_loop(ctx.db.clone());
         spawn_auto_isolir_loop(ctx.db.clone());
         spawn_auto_invoice_loop(ctx.db.clone());
+        spawn_saas_subscription_loop(ctx.db.clone());
         Ok(())
     }
 

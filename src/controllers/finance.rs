@@ -1,6 +1,6 @@
 use axum::{extract::Multipart, http::StatusCode};
 use chrono::Utc;
-use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
+use loco_rs::prelude::*;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
     QueryOrder, Set,
@@ -12,15 +12,17 @@ use uuid::Uuid;
 use crate::{
     models::{
         accounting_periods, customer_invoices, customer_payments, finance_accounts,
-        journal_entries, journal_lines, ppp_profiles, ppp_secrets, transaction_types, users,
+        journal_entries, journal_lines, ppp_profiles, ppp_secrets, transaction_types,
     },
     services::finance_service::{
-        create_single_invoice_for_customer, ensure_default_coa, ensure_default_transaction_types,
-        generate_invoices_for_router, get_balance_sheet, get_cash_summary,
-        get_customer_billing_overview, get_general_ledger, get_profit_and_loss, post_journal,
-        post_journal_by_code, record_customer_payment, sync_hotspot_sales_to_ledger, today_wib,
-        void_invoice, void_journal, JournalLineInput, PostJournalRequest, RecordPaymentInput,
+        create_single_invoice_for_customer, ensure_default_coa_for_tenant,
+        ensure_default_transaction_types_for_tenant, generate_invoices_for_router,
+        get_balance_sheet, get_cash_summary, get_customer_billing_overview, get_general_ledger,
+        get_profit_and_loss, post_journal, post_journal_by_code, record_customer_payment,
+        sync_hotspot_sales_to_ledger, today_wib, void_invoice, void_journal, JournalLineInput,
+        PostJournalRequest, RecordPaymentInput,
     },
+    tenant_ctx::TenantAuth,
 };
 
 fn bad_request(msg: impl Into<String>) -> Result<Response> {
@@ -134,12 +136,12 @@ pub struct UpdateTariffPayload {
     pub monthly_price: Option<i64>,
 }
 
-async fn list_accounts(
-    _auth: auth_ext::JWTWithUser<users::Model>,
-    State(ctx): State<AppContext>,
-) -> Result<Response> {
-    ensure_default_coa(&ctx.db).await?;
+async fn list_accounts(auth: TenantAuth, State(ctx): State<AppContext>) -> Result<Response> {
+    auth.require_module("finance")?;
+    let tid = auth.tenant_id();
+    ensure_default_coa_for_tenant(&ctx.db, tid).await?;
     let rows = finance_accounts::Entity::find()
+        .filter(finance_accounts::Column::TenantId.eq(tid))
         .order_by_asc(finance_accounts::Column::Code)
         .all(&ctx.db)
         .await?;
@@ -147,10 +149,12 @@ async fn list_accounts(
 }
 
 async fn create_account(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<CreateAccountPayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let tid = auth.tenant_id();
     let code = body.code.trim().to_string();
     let name = body.name.trim().to_string();
     if code.is_empty() || name.is_empty() {
@@ -166,6 +170,7 @@ async fn create_account(
     let is_header = body.is_header.unwrap_or(false);
     let level = if let Some(pid) = body.parent_id {
         let parent = finance_accounts::Entity::find_by_id(pid)
+            .filter(finance_accounts::Column::TenantId.eq(tid))
             .one(&ctx.db)
             .await?
             .ok_or_else(|| Error::BadRequest("Akun induk (parent COA) tidak ditemukan".into()))?;
@@ -178,6 +183,7 @@ async fn create_account(
     };
 
     let created = finance_accounts::ActiveModel {
+        tenant_id: Set(tid),
         parent_id: Set(body.parent_id),
         level: Set(level),
         code: Set(code),
@@ -198,12 +204,15 @@ async fn create_account(
 }
 
 async fn update_account(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<CreateAccountPayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let tid = auth.tenant_id();
     let existing = finance_accounts::Entity::find_by_id(id)
+        .filter(finance_accounts::Column::TenantId.eq(tid))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -235,6 +244,7 @@ async fn update_account(
                 return bad_request("Akun tidak boleh menjadi induk bagi dirinya sendiri");
             }
             let all_accs: HashMap<i32, finance_accounts::Model> = finance_accounts::Entity::find()
+                .filter(finance_accounts::Column::TenantId.eq(tid))
                 .all(&ctx.db)
                 .await?
                 .into_iter()
@@ -286,11 +296,14 @@ async fn update_account(
 }
 
 async fn delete_account(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let tid = auth.tenant_id();
     let existing = finance_accounts::Entity::find_by_id(id)
+        .filter(finance_accounts::Column::TenantId.eq(tid))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -298,6 +311,7 @@ async fn delete_account(
         return bad_request("Akun sistem bawaan tidak boleh dihapus");
     }
     let child_count = finance_accounts::Entity::find()
+        .filter(finance_accounts::Column::TenantId.eq(tid))
         .filter(finance_accounts::Column::ParentId.eq(id))
         .count(&ctx.db)
         .await?;
@@ -312,6 +326,7 @@ async fn delete_account(
         return bad_request("Akun sudah dipakai pada jurnal; nonaktifkan saja jika tidak dipakai lagi");
     }
     let used_in_trx = transaction_types::Entity::find()
+        .filter(transaction_types::Column::TenantId.eq(tid))
         .filter(
             sea_orm::Condition::any()
                 .add(transaction_types::Column::DebitAccountId.eq(id))
@@ -327,15 +342,19 @@ async fn delete_account(
 }
 
 async fn list_transaction_types(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    ensure_default_transaction_types(&ctx.db).await?;
+    auth.require_module("finance")?;
+    let tid = auth.tenant_id();
+    ensure_default_transaction_types_for_tenant(&ctx.db, tid).await?;
     let types = transaction_types::Entity::find()
+        .filter(transaction_types::Column::TenantId.eq(tid))
         .order_by_asc(transaction_types::Column::Code)
         .all(&ctx.db)
         .await?;
     let accs: HashMap<i32, finance_accounts::Model> = finance_accounts::Entity::find()
+        .filter(finance_accounts::Column::TenantId.eq(tid))
         .all(&ctx.db)
         .await?
         .into_iter()
@@ -367,10 +386,12 @@ async fn list_transaction_types(
 }
 
 async fn create_transaction_type(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<TransactionTypePayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let tid = auth.tenant_id();
     let code = body.code.trim().to_uppercase();
     let name = body.name.trim().to_string();
     if code.is_empty() || name.is_empty() {
@@ -380,10 +401,12 @@ async fn create_transaction_type(
         return bad_request("Akun COA Debit dan Kredit tidak boleh sama");
     }
     let deb_acc = finance_accounts::Entity::find_by_id(body.debit_account_id)
+        .filter(finance_accounts::Column::TenantId.eq(tid))
         .one(&ctx.db)
         .await?
         .ok_or_else(|| Error::BadRequest("Akun COA Debit tidak ditemukan".into()))?;
     let cred_acc = finance_accounts::Entity::find_by_id(body.credit_account_id)
+        .filter(finance_accounts::Column::TenantId.eq(tid))
         .one(&ctx.db)
         .await?
         .ok_or_else(|| Error::BadRequest("Akun COA Kredit tidak ditemukan".into()))?;
@@ -397,6 +420,7 @@ async fn create_transaction_type(
     };
     let now = Utc::now().fixed_offset();
     let created = transaction_types::ActiveModel {
+        tenant_id: Set(tid),
         code: Set(code),
         name: Set(name),
         category: Set(category),
@@ -415,12 +439,15 @@ async fn create_transaction_type(
 }
 
 async fn update_transaction_type(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<TransactionTypePayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let tid = auth.tenant_id();
     let existing = transaction_types::Entity::find_by_id(id)
+        .filter(transaction_types::Column::TenantId.eq(tid))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -433,10 +460,12 @@ async fn update_transaction_type(
         return bad_request("Akun COA Debit dan Kredit tidak boleh sama");
     }
     let deb_acc = finance_accounts::Entity::find_by_id(body.debit_account_id)
+        .filter(finance_accounts::Column::TenantId.eq(tid))
         .one(&ctx.db)
         .await?
         .ok_or_else(|| Error::BadRequest("Akun COA Debit tidak ditemukan".into()))?;
     let cred_acc = finance_accounts::Entity::find_by_id(body.credit_account_id)
+        .filter(finance_accounts::Column::TenantId.eq(tid))
         .one(&ctx.db)
         .await?
         .ok_or_else(|| Error::BadRequest("Akun COA Kredit tidak ditemukan".into()))?;
@@ -466,25 +495,35 @@ async fn update_transaction_type(
 }
 
 async fn delete_transaction_type(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _existing = transaction_types::Entity::find_by_id(id)
+        .filter(transaction_types::Column::TenantId.eq(auth.tenant_id()))
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
     transaction_types::Entity::delete_by_id(id).exec(&ctx.db).await?;
     format::json(serde_json::json!({ "deleted": true }))
 }
 
 async fn list_journals(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Query(q): Query<ReportFilterQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    ensure_default_coa(&ctx.db).await?;
+    auth.require_module("finance")?;
+    let tid = auth.tenant_id();
+    ensure_default_coa_for_tenant(&ctx.db, tid).await?;
     let mut query = journal_entries::Entity::find()
+        .filter(journal_entries::Column::TenantId.eq(tid))
         .order_by_desc(journal_entries::Column::EntryDate)
         .order_by_desc(journal_entries::Column::Id);
 
     if let Some(rid) = q.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
         query = query.filter(journal_entries::Column::RouterId.eq(rid));
     }
     if let Some(ref sd) = q.start_date.filter(|s| !s.is_empty()) {
@@ -499,6 +538,7 @@ async fn list_journals(
 
     let entries = query.all(&ctx.db).await?;
     let accounts: HashMap<i32, finance_accounts::Model> = finance_accounts::Entity::find()
+        .filter(finance_accounts::Column::TenantId.eq(tid))
         .all(&ctx.db)
         .await?
         .into_iter()
@@ -556,10 +596,15 @@ async fn list_journals(
 }
 
 async fn create_journal(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<CreateJournalPayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let tid = auth.tenant_id();
+    if let Some(rid) = body.router_id.filter(|&r| r > 0) {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
     let mode = body.mode.unwrap_or_else(|| {
         if body.transaction_code.as_deref().is_some_and(|c| !c.trim().is_empty()) {
             "by_code".into()
@@ -577,6 +622,7 @@ async fn create_journal(
         let desc = body.description.unwrap_or_default();
         let entry = post_journal_by_code(
             &ctx.db,
+            tid,
             body.router_id,
             body.entry_date,
             &trx_code,
@@ -663,6 +709,7 @@ async fn create_journal(
     let entry = post_journal(
         &ctx.db,
         PostJournalRequest {
+            tenant_id: tid,
             router_id: body.router_id,
             entry_date: body.entry_date,
             description,
@@ -680,20 +727,22 @@ async fn create_journal(
 }
 
 async fn void_journal_handler(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<VoidPayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
     let reason = body.reason.unwrap_or_else(|| "Koreksi admin".to_string());
-    let rev = void_journal(&ctx.db, id, &auth.user.username, &reason).await?;
+    let rev = void_journal(&ctx.db, auth.tenant_id(), id, &auth.user.username, &reason).await?;
     format::json(rev)
 }
 
 async fn upload_attachment(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     mut multipart: Multipart,
 ) -> Result<Response> {
+    auth.require_active()?;
     while let Some(field) = multipart
         .next_field()
         .await
@@ -735,11 +784,10 @@ async fn upload_attachment(
     bad_request("Field multipart 'file' tidak ditemukan")
 }
 
-async fn list_periods(
-    _auth: auth_ext::JWTWithUser<users::Model>,
-    State(ctx): State<AppContext>,
-) -> Result<Response> {
+async fn list_periods(auth: TenantAuth, State(ctx): State<AppContext>) -> Result<Response> {
+    auth.require_module("finance")?;
     let rows = accounting_periods::Entity::find()
+        .filter(accounting_periods::Column::TenantId.eq(auth.tenant_id()))
         .order_by_desc(accounting_periods::Column::PeriodKey)
         .all(&ctx.db)
         .await?;
@@ -747,15 +795,18 @@ async fn list_periods(
 }
 
 async fn toggle_close_period(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(period_key): Path<String>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
     if period_key.len() != 7 {
         return bad_request("Format periode harus YYYY-MM");
     }
+    let tid = auth.tenant_id();
     let now = Utc::now().fixed_offset();
     if let Some(existing) = accounting_periods::Entity::find()
+        .filter(accounting_periods::Column::TenantId.eq(tid))
         .filter(accounting_periods::Column::PeriodKey.eq(&period_key))
         .one(&ctx.db)
         .await?
@@ -769,6 +820,7 @@ async fn toggle_close_period(
         format::json(updated)
     } else {
         let created = accounting_periods::ActiveModel {
+            tenant_id: Set(tid),
             period_key: Set(period_key),
             is_closed: Set(true),
             closed_by: Set(Some(auth.user.username)),
@@ -782,10 +834,14 @@ async fn toggle_close_period(
 }
 
 async fn report_pnl(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Query(q): Query<ReportFilterQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    if let Some(rid) = q.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
     let wib = today_wib();
     let start = q
         .start_date
@@ -795,59 +851,75 @@ async fn report_pnl(
         .end_date
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| wib.format("%Y-%m-%d").to_string());
-    let report = get_profit_and_loss(&ctx.db, q.router_id, start, end).await?;
+    let report = get_profit_and_loss(&ctx.db, auth.tenant_id(), q.router_id, start, end).await?;
     format::json(report)
 }
 
 async fn report_balance_sheet(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Query(q): Query<ReportFilterQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    if let Some(rid) = q.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
     let as_of = q
         .as_of_date
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| today_wib().format("%Y-%m-%d").to_string());
-    let report = get_balance_sheet(&ctx.db, q.router_id, as_of).await?;
+    let report = get_balance_sheet(&ctx.db, auth.tenant_id(), q.router_id, as_of).await?;
     format::json(report)
 }
 
 async fn report_cashflow(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Query(q): Query<ReportFilterQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let report = get_cash_summary(&ctx.db, q.router_id, q.start_date, q.end_date).await?;
+    auth.require_module("finance")?;
+    if let Some(rid) = q.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
+    let report = get_cash_summary(&ctx.db, auth.tenant_id(), q.router_id, q.start_date, q.end_date).await?;
     format::json(report)
 }
 
 async fn report_ledger(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Query(q): Query<ReportFilterQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    if let Some(rid) = q.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
     let acc_id = q
         .account_id
         .ok_or_else(|| Error::BadRequest("account_id wajib dipilih".into()))?;
-    let rows = get_general_ledger(&ctx.db, acc_id, q.router_id, q.start_date, q.end_date).await?;
+    let rows = get_general_ledger(&ctx.db, auth.tenant_id(), acc_id, q.router_id, q.start_date, q.end_date).await?;
     format::json(rows)
 }
 
 async fn list_finance_customers(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let rows = get_customer_billing_overview(&ctx.db, router_id).await?;
     format::json(rows)
 }
 
 async fn update_customer_tariff(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, secret_id)): Path<(i32, i32)>,
     State(ctx): State<AppContext>,
     Json(body): Json<UpdateTariffPayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = ppp_secrets::Entity::find_by_id(secret_id)
         .filter(ppp_secrets::Column::RouterId.eq(router_id))
         .one(&ctx.db)
@@ -861,11 +933,13 @@ async fn update_customer_tariff(
 }
 
 async fn update_customer_free_status(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, secret_id)): Path<(i32, i32)>,
     State(ctx): State<AppContext>,
     Json(body): Json<ToggleFreePayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = ppp_secrets::Entity::find_by_id(secret_id)
         .filter(ppp_secrets::Column::RouterId.eq(router_id))
         .one(&ctx.db)
@@ -886,10 +960,12 @@ async fn update_customer_free_status(
 }
 
 async fn list_finance_packages(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let profiles = ppp_profiles::Entity::find()
         .filter(ppp_profiles::Column::RouterId.eq(router_id))
         .filter(ppp_profiles::Column::SyncStatus.ne("pending_delete"))
@@ -929,11 +1005,13 @@ async fn list_finance_packages(
 }
 
 async fn update_package_price(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, profile_id)): Path<(i32, i32)>,
     State(ctx): State<AppContext>,
     Json(body): Json<UpdateTariffPayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = ppp_profiles::Entity::find_by_id(profile_id)
         .filter(ppp_profiles::Column::RouterId.eq(router_id))
         .one(&ctx.db)
@@ -951,10 +1029,12 @@ async fn update_package_price(
 }
 
 async fn list_invoices(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let rows = customer_invoices::Entity::find()
         .filter(customer_invoices::Column::RouterId.eq(router_id))
         .order_by_desc(customer_invoices::Column::PeriodKey)
@@ -1002,11 +1082,13 @@ async fn list_invoices(
 }
 
 async fn create_single_invoice(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<CreateSingleInvoicePayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let inv = create_single_invoice_for_customer(
         &ctx.db,
         router_id,
@@ -1022,11 +1104,13 @@ async fn create_single_invoice(
 }
 
 async fn generate_invoices(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<GenerateInvoicesPayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let res = generate_invoices_for_router(
         &ctx.db,
         router_id,
@@ -1039,21 +1123,25 @@ async fn generate_invoices(
 }
 
 async fn void_invoice_handler(
-    auth: auth_ext::JWTWithUser<users::Model>,
-    Path((_router_id, invoice_id)): Path<(i32, i32)>,
+    auth: TenantAuth,
+    Path((router_id, invoice_id)): Path<(i32, i32)>,
     State(ctx): State<AppContext>,
     Json(body): Json<VoidPayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let reason = body.reason.unwrap_or_else(|| "Pembatalan tagihan".to_string());
-    void_invoice(&ctx.db, invoice_id, &auth.user.username, &reason).await?;
+    void_invoice(&ctx.db, auth.tenant_id(), invoice_id, &auth.user.username, &reason).await?;
     format::json(serde_json::json!({ "voided": true }))
 }
 
 async fn list_payments(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let rows = customer_payments::Entity::find()
         .filter(customer_payments::Column::RouterId.eq(router_id))
         .order_by_desc(customer_payments::Column::PaidAt)
@@ -1063,11 +1151,13 @@ async fn list_payments(
 }
 
 async fn create_payment(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<RecordPaymentPayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let res = record_customer_payment(
         &ctx.db,
         router_id,
@@ -1090,11 +1180,13 @@ async fn create_payment(
 }
 
 async fn sync_hotspot_finance(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<SyncHotspotFinancePayload>,
 ) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let res = sync_hotspot_sales_to_ledger(
         &ctx.db,
         router_id,

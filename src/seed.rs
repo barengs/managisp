@@ -96,6 +96,8 @@ pub async fn ensure_initial_data(db: &DatabaseConnection) -> Result<()> {
         let default_pass = std::env::var("MANAGISP_ADMIN_PASS").unwrap_or_else(|_| "1234".to_string());
         let password_hash = hash::hash_password(&default_pass)?;
         users::ActiveModel {
+            tenant_id: Set(1),
+            is_platform_admin: Set(true),
             pid: Set(Uuid::new_v4().to_string()),
             username: Set(default_user),
             password_hash: Set(password_hash),
@@ -114,11 +116,13 @@ pub async fn ensure_initial_data(db: &DatabaseConnection) -> Result<()> {
     // Seed default app settings
     for (k, v) in [("theme", "dark"), ("lang", "id"), ("qr_bt", "disable")] {
         let exists = app_settings::Entity::find()
+            .filter(app_settings::Column::TenantId.eq(1))
             .filter(app_settings::Column::Key.eq(k))
             .one(db)
             .await?;
         if exists.is_none() {
             app_settings::ActiveModel {
+                tenant_id: Set(1),
                 key: Set(k.to_string()),
                 value: Set(v.to_string()),
                 updated_at: Set(now),
@@ -137,11 +141,13 @@ pub async fn ensure_initial_data(db: &DatabaseConnection) -> Result<()> {
     ];
     for (slug, name, html, css) in defaults {
         let exists = voucher_templates::Entity::find()
+            .filter(voucher_templates::Column::TenantId.eq(1))
             .filter(voucher_templates::Column::Slug.eq(slug))
             .one(db)
             .await?;
         if exists.is_none() {
             voucher_templates::ActiveModel {
+                tenant_id: Set(1),
                 slug: Set(slug.to_string()),
                 name: Set(name.to_string()),
                 html_body: Set(html.to_string()),

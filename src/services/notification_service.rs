@@ -13,7 +13,7 @@ use tokio_rustls::TlsConnector;
 
 use crate::{
     crypto::decrypt_secret,
-    models::{notification_logs, notification_settings, ppp_secrets},
+    models::{notification_logs, notification_settings, ppp_secrets, routers},
 };
 
 pub const DEFAULT_TEMPLATE_INVOICE: &str =
@@ -174,7 +174,15 @@ pub async fn http_post_json(
 pub async fn get_or_create_global_settings(
     db: &DatabaseConnection,
 ) -> Result<notification_settings::Model> {
+    get_or_create_global_settings_for_tenant(db, 1).await
+}
+
+pub async fn get_or_create_global_settings_for_tenant(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+) -> Result<notification_settings::Model> {
     if let Some(existing) = notification_settings::Entity::find()
+        .filter(notification_settings::Column::TenantId.eq(tenant_id))
         .filter(notification_settings::Column::RouterId.is_null())
         .one(db)
         .await?
@@ -183,6 +191,7 @@ pub async fn get_or_create_global_settings(
     }
 
     let created = notification_settings::ActiveModel {
+        tenant_id: Set(tenant_id),
         router_id: Set(None),
         telegram_enabled: Set(false),
         telegram_bot_token_enc: Set(String::new()),
@@ -214,8 +223,13 @@ pub async fn effective_settings_for_router(
     db: &DatabaseConnection,
     router_id: Option<i32>,
 ) -> Result<notification_settings::Model> {
+    let mut tenant_id = 1;
     if let Some(rid) = router_id.filter(|&r| r > 0) {
+        if let Some(r) = routers::Entity::find_by_id(rid).one(db).await? {
+            tenant_id = r.tenant_id;
+        }
         if let Some(s) = notification_settings::Entity::find()
+            .filter(notification_settings::Column::TenantId.eq(tenant_id))
             .filter(notification_settings::Column::RouterId.eq(rid))
             .one(db)
             .await?
@@ -223,7 +237,25 @@ pub async fn effective_settings_for_router(
             return Ok(s);
         }
     }
-    get_or_create_global_settings(db).await
+    get_or_create_global_settings_for_tenant(db, tenant_id).await
+}
+
+pub async fn effective_settings_for_tenant(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    router_id: Option<i32>,
+) -> Result<notification_settings::Model> {
+    if let Some(rid) = router_id.filter(|&r| r > 0) {
+        if let Some(s) = notification_settings::Entity::find()
+            .filter(notification_settings::Column::TenantId.eq(tenant_id))
+            .filter(notification_settings::Column::RouterId.eq(rid))
+            .one(db)
+            .await?
+        {
+            return Ok(s);
+        }
+    }
+    get_or_create_global_settings_for_tenant(db, tenant_id).await
 }
 
 #[derive(Debug, Serialize)]
@@ -432,6 +464,7 @@ pub async fn send_whatsapp_direct(
 
 async fn write_log(
     db: &DatabaseConnection,
+    tenant_id: i32,
     router_id: Option<i32>,
     ppp_secret_id: Option<i32>,
     channel: &str,
@@ -441,6 +474,7 @@ async fn write_log(
     res: &std::result::Result<(), String>,
 ) {
     let _ = notification_logs::ActiveModel {
+        tenant_id: Set(tenant_id),
         router_id: Set(router_id),
         ppp_secret_id: Set(ppp_secret_id),
         channel: Set(channel.to_string()),
@@ -506,7 +540,7 @@ pub async fn dispatch_notification_for_event(
 
         for cid in targets {
             let res = send_telegram_direct(&token, &cid, message, &cfg.telegram_parse_mode).await;
-            write_log(db, router_id, secret_id, "telegram", event_type, &cid, message, &res).await;
+            write_log(db, cfg.tenant_id, router_id, secret_id, "telegram", event_type, &cid, message, &res).await;
         }
     }
 
@@ -527,7 +561,7 @@ pub async fn dispatch_notification_for_event(
                 &wa_text,
             )
             .await;
-            write_log(db, router_id, secret_id, "whatsapp", event_type, phone, &wa_text, &res).await;
+            write_log(db, cfg.tenant_id, router_id, secret_id, "whatsapp", event_type, phone, &wa_text, &res).await;
         }
     }
 }

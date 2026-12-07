@@ -1,12 +1,12 @@
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set};
+use loco_rs::prelude::*;
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Set};
 use serde::Deserialize;
 use std::collections::HashMap;
 
 use crate::{
     mikrotik::format::format_dtm,
-    models::{ppp_isolir_logs, ppp_isolir_settings, ppp_profiles, ppp_secrets, users},
+    models::{ppp_isolir_logs, ppp_isolir_settings, ppp_profiles, ppp_secrets},
     services::{
         isolir_service::{
             compute_next_paid_until, evaluate_billing_status, get_or_create_isolir_settings,
@@ -15,6 +15,7 @@ use crate::{
         router_conn::connect_router,
         sync_service::sync_router,
     },
+    tenant_ctx::TenantAuth,
 };
 
 #[derive(Deserialize)]
@@ -263,10 +264,12 @@ async fn find_local_ppp_secret(
 }
 
 async fn list_dhcp_leases(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let rows = cli
         .comm("/ip/dhcp-server/lease/print", &[])
@@ -276,10 +279,12 @@ async fn list_dhcp_leases(
 }
 
 async fn list_interfaces(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let rows = cli
         .comm("/interface/print", &[])
@@ -289,10 +294,12 @@ async fn list_interfaces(
 }
 
 async fn list_schedulers(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let rows = cli
         .comm("/system/scheduler/print", &[])
@@ -318,11 +325,13 @@ async fn list_schedulers(
 }
 
 async fn toggle_scheduler(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, sch_id)): Path<(i32, String)>,
     Query(q): Query<HashMap<String, String>>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let disabled = if q.get("disabled").is_some_and(|v| v == "true") {
         "yes"
@@ -336,10 +345,12 @@ async fn toggle_scheduler(
 }
 
 async fn delete_scheduler(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, sch_id)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     cli.comm("/system/scheduler/remove", &[(".id", &sch_id)])
         .await
@@ -348,20 +359,24 @@ async fn delete_scheduler(
 }
 
 async fn reboot_router(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let _ = cli.comm("/system/reboot", &[]).await;
     format::json(serde_json::json!({ "rebooting": true }))
 }
 
 async fn shutdown_router(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let _ = cli.comm("/system/shutdown", &[]).await;
     format::json(serde_json::json!({ "shutting_down": true }))
@@ -369,11 +384,13 @@ async fn shutdown_router(
 
 // --- PPP Module (DB-first cache + write-through + auto-sync) ---
 async fn list_ppp_secrets(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     Query(q): Query<RefreshQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("pppoe")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     if q.refresh.unwrap_or(false) {
         let _ = sync_router(&ctx.db, router_id).await;
     }
@@ -424,11 +441,14 @@ async fn list_ppp_secrets(
 }
 
 async fn create_ppp_secret(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<PppSecretPayload>,
 ) -> Result<Response> {
+    auth.require_module("pppoe")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
+    auth.check_quota(&ctx.db, "ppp").await?;
     let svc = body.service.unwrap_or_else(|| "pppoe".into());
     let comment = body.comment.unwrap_or_default();
     let remote = body.remote_address.unwrap_or_default();
@@ -497,11 +517,13 @@ async fn create_ppp_secret(
 }
 
 async fn update_ppp_secret(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, id_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
     Json(body): Json<PppSecretPayload>,
 ) -> Result<Response> {
+    auth.require_module("pppoe")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_ppp_secret(&ctx.db, router_id, &id_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -576,11 +598,13 @@ async fn update_ppp_secret(
 }
 
 async fn toggle_ppp_secret(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, id_key)): Path<(i32, String)>,
     Query(q): Query<HashMap<String, String>>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("pppoe")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_ppp_secret(&ctx.db, router_id, &id_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -623,10 +647,12 @@ async fn toggle_ppp_secret(
 }
 
 async fn delete_ppp_secret(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, id_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("pppoe")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_ppp_secret(&ctx.db, router_id, &id_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -660,11 +686,13 @@ async fn delete_ppp_secret(
 }
 
 async fn list_ppp_profiles(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     Query(q): Query<RefreshQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("pppoe")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     if q.refresh.unwrap_or(false) {
         let _ = sync_router(&ctx.db, router_id).await;
     }
@@ -694,11 +722,13 @@ async fn list_ppp_profiles(
 }
 
 async fn create_ppp_profile(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<PppProfilePayload>,
 ) -> Result<Response> {
+    auth.require_module("pppoe")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let local = body.local_address.unwrap_or_default();
     let remote = body.remote_address.unwrap_or_default();
     let rate = body.rate_limit.unwrap_or_default();
@@ -749,11 +779,13 @@ async fn create_ppp_profile(
 }
 
 async fn update_ppp_profile(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, id_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
     Json(body): Json<PppProfilePayload>,
 ) -> Result<Response> {
+    auth.require_module("pppoe")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_ppp_profile(&ctx.db, router_id, &id_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -808,10 +840,12 @@ async fn update_ppp_profile(
 }
 
 async fn delete_ppp_profile(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, id_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("pppoe")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_ppp_profile(&ctx.db, router_id, &id_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -845,20 +879,24 @@ async fn delete_ppp_profile(
 }
 
 async fn list_ppp_active(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("pppoe")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let rows = cli.comm("/ppp/active/print", &[]).await.map_err(|e| Error::BadRequest(e.to_string()))?;
     format::json(rows)
 }
 
 async fn remove_ppp_active(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, id)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("pppoe")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     cli.comm("/ppp/active/remove", &[(".id", &id)])
         .await
@@ -868,20 +906,24 @@ async fn remove_ppp_active(
 
 // --- PPPoE Auto-Isolir & Billing Period Endpoints ---
 async fn get_isolir_settings(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("auto_isolir")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let settings = get_or_create_isolir_settings(&ctx.db, router_id).await?;
     format::json(settings)
 }
 
 async fn update_isolir_settings(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<IsolirSettingsPayload>,
 ) -> Result<Response> {
+    auth.require_module("auto_isolir")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = get_or_create_isolir_settings(&ctx.db, router_id).await?;
     let cycle_type = match body.billing_cycle_type.as_str() {
         "fixed_date" => "fixed_date".to_string(),
@@ -925,21 +967,25 @@ async fn update_isolir_settings(
 }
 
 async fn run_isolir_now(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     Query(q): Query<HashMap<String, String>>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("auto_isolir")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let dry_run = q.get("dry_run").is_some_and(|v| v == "true");
     let report = run_auto_isolir_for_router(&ctx.db, router_id, dry_run).await?;
     format::json(report)
 }
 
 async fn list_isolir_logs(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("auto_isolir")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let logs = ppp_isolir_logs::Entity::find()
         .filter(ppp_isolir_logs::Column::RouterId.eq(router_id))
         .order_by_desc(ppp_isolir_logs::Column::CreatedAt)
@@ -950,11 +996,13 @@ async fn list_isolir_logs(
 }
 
 async fn pay_ppp_secret(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, id_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
     Json(body): Json<PaySecretPayload>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_ppp_secret(&ctx.db, router_id, &id_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -1018,11 +1066,13 @@ async fn pay_ppp_secret(
 }
 
 async fn manual_isolir_secret(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, id_key)): Path<(i32, String)>,
     Query(q): Query<HashMap<String, String>>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("auto_isolir")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_ppp_secret(&ctx.db, router_id, &id_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -1055,11 +1105,13 @@ async fn manual_isolir_secret(
 }
 
 async fn bulk_set_ppp_period(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<BulkPeriodPayload>,
 ) -> Result<Response> {
+    auth.require_module("auto_isolir")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let settings = get_or_create_isolir_settings(&ctx.db, router_id).await?;
     let now = Utc::now().fixed_offset();
     let explicit = parse_opt_paid_until(body.paid_until)?;

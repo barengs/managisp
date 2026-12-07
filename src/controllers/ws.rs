@@ -9,10 +9,14 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use loco_rs::{auth::jwt::JWT, prelude::*};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::services::telemetry::TelemetryHub;
+use crate::{
+    models::{routers, users},
+    services::telemetry::TelemetryHub,
+};
 
 #[derive(Deserialize)]
 pub struct WsQuery {
@@ -44,10 +48,23 @@ async fn monitor_router(
         .and_then(|a| a.jwt.as_ref())
         .ok_or(Error::InternalServerError)?;
 
-    JWT::new(&jwt_cfg.secret)
+    let claims = JWT::new(&jwt_cfg.secret)
         .validate(token)
         .map_err(|_| Error::Unauthorized("Invalid or expired token".to_string()))?;
 
+    let user = users::Entity::find()
+        .filter(users::Column::Pid.eq(claims.claims.pid))
+        .one(&ctx.db)
+        .await?
+        .ok_or_else(|| Error::Unauthorized("User not found".to_string()))?;
+
+    let router = routers::Entity::find_by_id(router_id)
+        .filter(routers::Column::TenantId.eq(user.tenant_id))
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    let _ = router;
     Ok(ws.on_upgrade(move |socket| handle_socket(socket, router_id, ctx.db.clone(), hub)))
 }
 

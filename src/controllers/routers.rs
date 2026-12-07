@@ -1,15 +1,16 @@
 use axum::extract::Multipart;
 use chrono::Utc;
-use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use loco_rs::prelude::*;
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Set};
 use serde::Deserialize;
 use std::path::PathBuf;
 
 use crate::{
     crypto::{decrypt_secret, encrypt_secret},
     mikrotik::RouterosClient,
-    models::{routers, users},
+    models::routers,
     services::sync_service::sync_router,
+    tenant_ctx::TenantAuth,
 };
 
 #[derive(Deserialize)]
@@ -47,10 +48,11 @@ fn sanitize_session_name(raw: &str) -> Result<String> {
 }
 
 async fn list_routers(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
     let items = routers::Entity::find()
+        .filter(routers::Column::TenantId.eq(auth.tenant_id()))
         .order_by_asc(routers::Column::Id)
         .all(&ctx.db)
         .await?;
@@ -58,24 +60,23 @@ async fn list_routers(
 }
 
 async fn get_one(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let item = routers::Entity::find_by_id(id)
-        .one(&ctx.db)
-        .await?
-        .ok_or(Error::NotFound)?;
+    let item = auth.find_router(&ctx.db, id).await?;
     format::json(item)
 }
 
 async fn create_router(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<RouterPayload>,
 ) -> Result<Response> {
+    auth.check_quota(&ctx.db, "router").await?;
     let session_name = sanitize_session_name(&body.session_name)?;
     if routers::Entity::find()
+        .filter(routers::Column::TenantId.eq(auth.tenant_id()))
         .filter(routers::Column::SessionName.eq(&session_name))
         .one(&ctx.db)
         .await?
@@ -90,6 +91,7 @@ async fn create_router(
     let reload = body.auto_reload_sec.unwrap_or(10).max(10);
 
     let created = routers::ActiveModel {
+        tenant_id: Set(auth.tenant_id()),
         session_name: Set(session_name),
         host: Set(body.host.trim().to_string()),
         port: Set(body.port.unwrap_or(8728)),
@@ -126,15 +128,13 @@ async fn create_router(
 }
 
 async fn update_router(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<RouterPayload>,
 ) -> Result<Response> {
-    let existing = routers::Entity::find_by_id(id)
-        .one(&ctx.db)
-        .await?
-        .ok_or(Error::NotFound)?;
+    auth.require_active()?;
+    let existing = auth.find_router(&ctx.db, id).await?;
 
     let session_name = sanitize_session_name(&body.session_name)?;
     let mut am: routers::ActiveModel = existing.into_active_model();
@@ -183,10 +183,12 @@ async fn update_router(
 }
 
 async fn delete_router(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _existing = auth.find_router(&ctx.db, id).await?;
     let res = routers::Entity::delete_by_id(id).exec(&ctx.db).await?;
     if res.rows_affected == 0 {
         return not_found();
@@ -195,14 +197,11 @@ async fn delete_router(
 }
 
 async fn ping_router(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let router = routers::Entity::find_by_id(id)
-        .one(&ctx.db)
-        .await?
-        .ok_or(Error::NotFound)?;
+    let router = auth.find_router(&ctx.db, id).await?;
 
     match RouterosClient::ping_tcp(&router.host, router.port as u16, 8).await {
         Ok(ms) => format::json(serde_json::json!({
@@ -221,14 +220,12 @@ async fn ping_router(
 }
 
 async fn test_connect(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let router = routers::Entity::find_by_id(id)
-        .one(&ctx.db)
-        .await?
-        .ok_or(Error::NotFound)?;
+    auth.require_active()?;
+    let router = auth.find_router(&ctx.db, id).await?;
     let password = decrypt_secret(&router.api_password_enc).map_err(|_| Error::InternalServerError)?;
 
     match RouterosClient::connect(&router.host, router.port as u16, router.use_ssl, &router.api_user, &password).await {
@@ -265,28 +262,24 @@ async fn test_connect(
 }
 
 async fn trigger_sync(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let _router = routers::Entity::find_by_id(id)
-        .one(&ctx.db)
-        .await?
-        .ok_or(Error::NotFound)?;
+    auth.require_active()?;
+    let _router = auth.find_router(&ctx.db, id).await?;
     let report = sync_router(&ctx.db, id).await;
     format::json(report)
 }
 
 async fn upload_logo(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
     mut multipart: Multipart,
 ) -> Result<Response> {
-    let router = routers::Entity::find_by_id(id)
-        .one(&ctx.db)
-        .await?
-        .ok_or(Error::NotFound)?;
+    auth.require_active()?;
+    let router = auth.find_router(&ctx.db, id).await?;
 
     while let Some(field) = multipart
         .next_field()
