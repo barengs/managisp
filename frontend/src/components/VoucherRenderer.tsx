@@ -1,4 +1,5 @@
 import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { QRCodeSVG } from 'qrcode.react';
 
 export interface VoucherRenderData {
@@ -50,6 +51,10 @@ export const VoucherCard: React.FC<{
     (_, block) => (data.show_qr ? block : ''),
   );
 
+  const qrMarkup = data.show_qr
+    ? renderToStaticMarkup(<QRCodeSVG value={loginUrl} size={64} level="L" marginSize={1} />)
+    : '';
+
   const replacements: Record<string, string> = {
     '{{num}}': String(data.num),
     '{{username}}': escapeHtml(data.username),
@@ -63,30 +68,17 @@ export const VoucherCard: React.FC<{
     '{{hotspot_name}}': escapeHtml(data.hotspot_name),
     '{{dns_name}}': escapeHtml(data.dns_name),
     '{{logo_url}}': escapeHtml(data.logo_url || ''),
+    '{{qrcode}}': qrMarkup,
   };
 
   for (const [k, v] of Object.entries(replacements)) {
     processed = processed.split(k).join(v);
   }
 
-  const [beforeQr, afterQr] = processed.split('{{qrcode}}');
-
   return (
     <div className="inline-block align-top">
       <style>{cssBody}</style>
-      {afterQr !== undefined ? (
-        <div className="inline-block">
-          <div dangerouslySetInnerHTML={{ __html: beforeQr }} />
-          {data.show_qr && (
-            <div className="inline-flex items-center justify-center p-1 bg-white">
-              <QRCodeSVG value={loginUrl} size={68} />
-            </div>
-          )}
-          <div dangerouslySetInnerHTML={{ __html: afterQr }} />
-        </div>
-      ) : (
-        <div dangerouslySetInnerHTML={{ __html: processed }} />
-      )}
+      <div dangerouslySetInnerHTML={{ __html: processed }} />
     </div>
   );
 };

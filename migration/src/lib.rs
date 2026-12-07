@@ -16,6 +16,7 @@ mod m20261206_000013_create_network_vlans_table;
 mod m20261206_000014_create_rbac_tables;
 mod m20261206_000015_add_parent_id_to_app_menus;
 mod m20261206_000016_create_notification_tables;
+mod m20261207_000017_compact_voucher_templates;
 
 pub struct Migrator;
 
@@ -39,6 +40,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261206_000014_create_rbac_tables::Migration),
             Box::new(m20261206_000015_add_parent_id_to_app_menus::Migration),
             Box::new(m20261206_000016_create_notification_tables::Migration),
+            Box::new(m20261207_000017_compact_voucher_templates::Migration),
         ]
     }
 }
