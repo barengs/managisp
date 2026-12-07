@@ -4,12 +4,16 @@ import {
   Building2,
   CheckCircle2,
   CreditCard,
+  Edit3,
   Globe,
   Lock,
+  Plus,
   QrCode,
   Receipt,
   RefreshCw,
   Save,
+  ShieldCheck,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import {
@@ -19,6 +23,7 @@ import {
   DataTable,
   Modal,
   PageHeader,
+  PlanFormModal,
   StatCard,
 } from '../components';
 import {
@@ -27,6 +32,8 @@ import {
   SubscriptionInvoiceDto,
   SubscriptionPlanDto,
 } from '../lib/api';
+import { useAppDispatch, useAppSelector } from '../store';
+import { fetchMyAuth } from '../store/authSlice';
 
 type SubTab = 'plans' | 'invoices' | 'profile';
 
@@ -34,13 +41,22 @@ const fmtIdr = (n: number) => `Rp ${n.toLocaleString('id-ID')}`;
 const fmtQuota = (val: number | undefined) => (val === undefined ? '—' : val < 0 ? 'Unlimited' : String(val));
 
 export const SubscriptionPage: React.FC = () => {
+  const dispatch = useAppDispatch();
+  const authProfile = useAppSelector((s) => s.auth.profile);
+  const isSuperAdmin = Boolean(authProfile?.is_platform_admin);
+
   const [tab, setTab] = useState<SubTab>('plans');
   const [data, setData] = useState<MySubscriptionResponse | null>(null);
   const [publicPlans, setPublicPlans] = useState<SubscriptionPlanDto[]>([]);
+  const [platformPlans, setPlatformPlans] = useState<SubscriptionPlanDto[] | null>(null);
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('monthly');
   const [paymentMethod, setPaymentMethod] = useState<'mix' | 'qris' | 'transfer'>('mix');
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState<{ variant: 'error' | 'success' | 'info' | 'warning'; text: string } | null>(null);
+
+  // Superadmin Plan CRUD modal
+  const [showPlanModal, setShowPlanModal] = useState(false);
+  const [editingPlan, setEditingPlan] = useState<SubscriptionPlanDto | null>(null);
 
   // Payment modal
   const [payingInvoice, setPayingInvoice] = useState<SubscriptionInvoiceDto | null>(null);
@@ -69,6 +85,17 @@ export const SubscriptionPage: React.FC = () => {
       setData(mine);
       setPublicPlans(catalog.plans);
 
+      if (isSuperAdmin) {
+        try {
+          const platCatalog = await api<{ plans: SubscriptionPlanDto[] }>('/api/platform/plans');
+          setPlatformPlans(platCatalog.plans);
+        } catch {
+          setPlatformPlans(null);
+        }
+      } else {
+        setPlatformPlans(null);
+      }
+
       setCompanyName(mine.tenant.company_name || '');
       setOwnerName(mine.tenant.owner_name || '');
       setEmail(mine.tenant.email || '');
@@ -84,11 +111,29 @@ export const SubscriptionPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isSuperAdmin]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const handleDeletePlan = async (plan: SubscriptionPlanDto) => {
+    if (!confirm(`Hapus paket "${plan.name}" (${plan.code})?`)) return;
+    setBanner(null);
+    try {
+      await api(`/api/platform/plans/${plan.id}`, { method: 'DELETE' });
+      setBanner({ variant: 'success', text: `Paket "${plan.name}" berhasil dihapus.` });
+      await loadAll();
+      dispatch(fetchMyAuth());
+    } catch (err: unknown) {
+      setBanner({
+        variant: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menghapus paket',
+      });
+    }
+  };
+
+  const displayedPlans = isSuperAdmin && platformPlans ? platformPlans : publicPlans;
 
   const handleCheckout = async (plan: SubscriptionPlanDto) => {
     setBanner(null);
@@ -452,8 +497,31 @@ export const SubscriptionPage: React.FC = () => {
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-slate-200">Daftar Paket Langganan</h2>
+              {isSuperAdmin && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-sky-950/60 border border-sky-700/60 text-[11px] text-sky-300">
+                  <ShieldCheck className="w-3.5 h-3.5" /> Mode Tata Kelola Super Admin
+                </span>
+              )}
+            </div>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingPlan(null);
+                  setShowPlanModal(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xs bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white cursor-pointer"
+              >
+                <Plus className="w-4 h-4" /> Tambah Paket
+              </button>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {publicPlans.map((p) => {
+            {displayedPlans.map((p) => {
               const price = billingCycle === 'yearly' ? p.price_yearly : p.price_monthly;
               const isCurrent = data?.plan?.id === p.id;
               return (
@@ -464,9 +532,43 @@ export const SubscriptionPage: React.FC = () => {
                   }`}
                 >
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-base font-bold text-white">{p.name}</h3>
-                      {isCurrent && <Badge tone="info">Paket Anda</Badge>}
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="text-base font-bold text-white">{p.name}</h3>
+                        {isSuperAdmin && (
+                          <div className="flex flex-wrap items-center gap-1 mt-1">
+                            <span className="text-[11px] font-mono text-sky-400">{p.code}</span>
+                            {p.is_active === false && <Badge tone="danger">Nonaktif</Badge>}
+                            {p.is_public === false && <Badge tone="warning">Privat</Badge>}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isCurrent && <Badge tone="info">Paket Anda</Badge>}
+                        {isSuperAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              title="Edit Paket"
+                              onClick={() => {
+                                setEditingPlan(p);
+                                setShowPlanModal(true);
+                              }}
+                              className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Hapus Paket"
+                              onClick={() => handleDeletePlan(p)}
+                              className="p-1.5 rounded-xs bg-slate-800 hover:bg-rose-900/70 text-rose-400 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                     <div className="text-2xl font-bold text-emerald-300">
                       {fmtIdr(price)}
@@ -748,6 +850,20 @@ export const SubscriptionPage: React.FC = () => {
           </form>
         )}
       </Modal>
+
+      {isSuperAdmin && (
+        <PlanFormModal
+          open={showPlanModal}
+          onClose={() => setShowPlanModal(false)}
+          editingPlan={editingPlan}
+          allModules={data?.all_modules || []}
+          onSaved={async (message) => {
+            setBanner({ variant: 'success', text: message });
+            await loadAll();
+            dispatch(fetchMyAuth());
+          }}
+        />
+      )}
     </div>
   );
 };

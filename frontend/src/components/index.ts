@@ -13,6 +13,7 @@ export {
   validatePasswordWithConfirmError,
 } from './PasswordInput';
 export type { PasswordChecks, PasswordStrengthResult } from './PasswordInput';
+export { PlanFormModal } from './PlanFormModal';
 export { formatRupiahDigits, RupiahInput } from './RupiahInput';
 export { StatCard } from './StatCard';
 export { PAGE_SIZE_OPTIONS, TablePagination, usePagination } from './TablePagination';

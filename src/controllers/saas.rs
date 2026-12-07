@@ -583,7 +583,11 @@ async fn platform_create_plan(
     State(ctx): State<AppContext>,
     Json(body): Json<PlanPayload>,
 ) -> Result<Response> {
-    let code = normalize_company_code(body.code.as_deref().unwrap_or(&body.name))?;
+    let name = body.name.trim().to_string();
+    if name.is_empty() {
+        return bad_request("Nama paket wajib diisi");
+    }
+    let code = normalize_company_code(body.code.as_deref().unwrap_or(&name))?;
     if subscription_plans::Entity::find()
         .filter(subscription_plans::Column::Code.eq(&code))
         .one(&ctx.db)
@@ -596,7 +600,7 @@ async fn platform_create_plan(
     let now = Utc::now().fixed_offset();
     let created = subscription_plans::ActiveModel {
         code: Set(code),
-        name: Set(body.name.trim().to_string()),
+        name: Set(name),
         description: Set(body.description.unwrap_or_default()),
         price_monthly: Set(body.price_monthly.max(0)),
         price_yearly: Set(body.price_yearly.max(0)),
@@ -625,13 +629,17 @@ async fn platform_update_plan(
     State(ctx): State<AppContext>,
     Json(body): Json<PlanPayload>,
 ) -> Result<Response> {
+    let name = body.name.trim().to_string();
+    if name.is_empty() {
+        return bad_request("Nama paket wajib diisi");
+    }
     let existing = subscription_plans::Entity::find_by_id(id)
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
     let mods_json = serde_json::to_string(&body.enabled_modules).unwrap_or_else(|_| "[]".into());
     let mut am: subscription_plans::ActiveModel = existing.into_active_model();
-    am.name = Set(body.name.trim().to_string());
+    am.name = Set(name);
     if let Some(d) = body.description {
         am.description = Set(d);
     }
@@ -664,12 +672,18 @@ async fn platform_delete_plan(
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let used = tenant_subscriptions::Entity::find()
+    let used_sub = tenant_subscriptions::Entity::find()
         .filter(tenant_subscriptions::Column::PlanId.eq(id))
         .count(&ctx.db)
         .await?;
-    if used > 0 {
-        return bad_request("Paket masih dipakai oleh tenant; nonaktifkan saja jika tidak ingin dijual lagi");
+    let used_inv = subscription_invoices::Entity::find()
+        .filter(subscription_invoices::Column::PlanId.eq(id))
+        .count(&ctx.db)
+        .await?;
+    if used_sub > 0 || used_inv > 0 {
+        return bad_request(
+            "Paket masih dipakai oleh langganan atau riwayat tagihan tenant; nonaktifkan saja jika tidak ingin dijual lagi",
+        );
     }
     subscription_plans::Entity::delete_by_id(id).exec(&ctx.db).await?;
     format::json(serde_json::json!({ "deleted": true }))

@@ -10,6 +10,7 @@ import {
   Save,
   Settings,
   ShieldCheck,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import {
@@ -20,6 +21,7 @@ import {
   Modal,
   PageHeader,
   PasswordWithConfirm,
+  PlanFormModal,
   StatCard,
   validatePasswordWithConfirmError,
 } from '../components';
@@ -86,23 +88,7 @@ export const PlatformSaasPage: React.FC = () => {
 
   // Plan Modal
   const [showPlanModal, setShowPlanModal] = useState(false);
-  const [editingPlanId, setEditingPlanId] = useState<number | null>(null);
-  const [planForm, setPlanForm] = useState({
-    code: '',
-    name: '',
-    description: '',
-    price_monthly: 100000,
-    price_yearly: 1000000,
-    trial_days: 14,
-    max_routers: 2,
-    max_ppp_secrets: 200,
-    max_olts: 2,
-    max_staff_users: 5,
-    enabled_modules: ['hotspot', 'pppoe', 'auto_isolir', 'notifications', 'rbac'] as string[],
-    is_active: true,
-    is_public: true,
-    sort_order: 20,
-  });
+  const [editingPlan, setEditingPlan] = useState<SubscriptionPlanDto | null>(null);
 
   // Platform settings upload QRIS image
   const [qrisFile, setQrisFile] = useState<File | null>(null);
@@ -196,39 +182,16 @@ export const PlatformSaasPage: React.FC = () => {
     }
   };
 
-  const handleSavePlan = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleDeletePlan = async (p: SubscriptionPlanDto) => {
+    if (!confirm(`Hapus paket "${p.name}" (${p.code})?`)) return;
     try {
-      const payload = {
-        ...planForm,
-        price_monthly: Number(planForm.price_monthly),
-        price_yearly: Number(planForm.price_yearly),
-        trial_days: Number(planForm.trial_days),
-        max_routers: Number(planForm.max_routers),
-        max_ppp_secrets: Number(planForm.max_ppp_secrets),
-        max_olts: Number(planForm.max_olts),
-        max_staff_users: Number(planForm.max_staff_users),
-        sort_order: Number(planForm.sort_order),
-      };
-      if (editingPlanId) {
-        await api(`/api/platform/plans/${editingPlanId}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        });
-      } else {
-        await api('/api/platform/plans', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-      }
-      setShowPlanModal(false);
-      setEditingPlanId(null);
-      setBanner({ variant: 'success', text: 'Paket langganan & modul berhasil disimpan.' });
+      await api(`/api/platform/plans/${p.id}`, { method: 'DELETE' });
+      setBanner({ variant: 'success', text: `Paket "${p.name}" berhasil dihapus.` });
       await loadAll();
     } catch (err: unknown) {
       setBanner({
         variant: 'error',
-        text: err instanceof Error ? err.message : 'Gagal menyimpan paket',
+        text: err instanceof Error ? err.message : 'Gagal menghapus paket',
       });
     }
   };
@@ -598,23 +561,7 @@ export const PlatformSaasPage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                setEditingPlanId(null);
-                setPlanForm({
-                  code: '',
-                  name: '',
-                  description: '',
-                  price_monthly: 100000,
-                  price_yearly: 1000000,
-                  trial_days: 14,
-                  max_routers: 2,
-                  max_ppp_secrets: 200,
-                  max_olts: 2,
-                  max_staff_users: 5,
-                  enabled_modules: ['hotspot', 'pppoe', 'auto_isolir', 'notifications', 'rbac'],
-                  is_active: true,
-                  is_public: true,
-                  sort_order: 25,
-                });
+                setEditingPlan(null);
                 setShowPlanModal(true);
               }}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-sm font-medium cursor-pointer"
@@ -625,38 +572,38 @@ export const PlatformSaasPage: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {plans.map((p) => (
               <div key={p.id} className="bg-slate-900 border border-slate-800 rounded-xs p-4 space-y-3 text-sm">
-                <div className="flex items-center justify-between">
+                <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="font-bold text-white">{p.name}</div>
-                    <div className="text-[11px] font-mono text-sky-400">{p.code}</div>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                      <span className="text-[11px] font-mono text-sky-400">{p.code}</span>
+                      {p.is_active === false ? <Badge tone="danger">Nonaktif</Badge> : <Badge tone="success">Aktif</Badge>}
+                      {p.is_public === false && <Badge tone="warning">Privat</Badge>}
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingPlanId(p.id);
-                      setPlanForm({
-                        code: p.code,
-                        name: p.name,
-                        description: p.description,
-                        price_monthly: p.price_monthly,
-                        price_yearly: p.price_yearly,
-                        trial_days: p.trial_days || 14,
-                        max_routers: p.max_routers,
-                        max_ppp_secrets: p.max_ppp_secrets,
-                        max_olts: p.max_olts,
-                        max_staff_users: p.max_staff_users,
-                        enabled_modules: p.enabled_modules,
-                        is_active: p.is_active ?? true,
-                        is_public: p.is_public ?? true,
-                        sort_order: p.sort_order ?? 10,
-                      });
-                      setShowPlanModal(true);
-                    }}
-                    className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
-                  >
-                    <Edit3 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      title="Edit Paket"
+                      onClick={() => {
+                        setEditingPlan(p);
+                        setShowPlanModal(true);
+                      }}
+                      className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Hapus Paket"
+                      onClick={() => handleDeletePlan(p)}
+                      className="p-1.5 rounded-xs bg-slate-800 hover:bg-rose-900/70 text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
+                {p.description && <p className="text-xs text-slate-400">{p.description}</p>}
                 <div className="text-xs text-emerald-300 font-semibold">
                   {fmtIdr(p.price_monthly)}/bln • {fmtIdr(p.price_yearly)}/thn
                 </div>
@@ -1026,138 +973,16 @@ export const PlatformSaasPage: React.FC = () => {
       </Modal>
 
       {/* Modal Modul Paket */}
-      <Modal
+      <PlanFormModal
         open={showPlanModal}
         onClose={() => setShowPlanModal(false)}
-        title={editingPlanId ? 'Edit Modul Paket Langganan' : 'Buat Paket Langganan Baru'}
-        maxWidthClass="max-w-2xl"
-      >
-        <form onSubmit={handleSavePlan} className="space-y-3 text-sm">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Kode Paket</label>
-              <input
-                disabled={Boolean(editingPlanId)}
-                required
-                value={planForm.code}
-                onChange={(e) => setPlanForm({ ...planForm, code: e.target.value })}
-                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Nama Paket *</label>
-              <input
-                required
-                value={planForm.name}
-                onChange={(e) => setPlanForm({ ...planForm, name: e.target.value })}
-                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Harga Bulanan (Rp)</label>
-              <input
-                type="number"
-                value={planForm.price_monthly}
-                onChange={(e) => setPlanForm({ ...planForm, price_monthly: Number(e.target.value) || 0 })}
-                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Harga Tahunan (Rp)</label>
-              <input
-                type="number"
-                value={planForm.price_yearly}
-                onChange={(e) => setPlanForm({ ...planForm, price_yearly: Number(e.target.value) || 0 })}
-                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-            <div>
-              <label className="block text-slate-400 mb-1">Max Router (-1=∞)</label>
-              <input
-                type="number"
-                value={planForm.max_routers}
-                onChange={(e) => setPlanForm({ ...planForm, max_routers: Number(e.target.value) })}
-                className="w-full px-2 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-400 mb-1">Max PPPoE (-1=∞)</label>
-              <input
-                type="number"
-                value={planForm.max_ppp_secrets}
-                onChange={(e) => setPlanForm({ ...planForm, max_ppp_secrets: Number(e.target.value) })}
-                className="w-full px-2 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-400 mb-1">Max OLT (-1=∞)</label>
-              <input
-                type="number"
-                value={planForm.max_olts}
-                onChange={(e) => setPlanForm({ ...planForm, max_olts: Number(e.target.value) })}
-                className="w-full px-2 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-400 mb-1">Max Staf (-1=∞)</label>
-              <input
-                type="number"
-                value={planForm.max_staff_users}
-                onChange={(e) => setPlanForm({ ...planForm, max_staff_users: Number(e.target.value) })}
-                className="w-full px-2 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs text-slate-400 mb-1.5">Modul Fitur yang Diizinkan pada Paket Ini:</label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              {allModules.map((m) => {
-                const checked = planForm.enabled_modules.includes(m.code);
-                return (
-                  <label
-                    key={m.code}
-                    className="flex items-start gap-2 p-2 rounded-xs bg-slate-950 border border-slate-800 cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={(e) => {
-                        const next = e.target.checked
-                          ? [...planForm.enabled_modules, m.code]
-                          : planForm.enabled_modules.filter((x) => x !== m.code);
-                        setPlanForm({ ...planForm, enabled_modules: next });
-                      }}
-                      className="accent-sky-500 mt-0.5"
-                    />
-                    <div>
-                      <div className="font-medium text-slate-200">{m.label}</div>
-                      <div className="text-[10px] text-slate-400">{m.description}</div>
-                    </div>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-
-          {newTenantErr && (
-            <div className="p-2.5 rounded-xs bg-rose-950/60 border border-rose-800 text-rose-200 text-xs">
-              {newTenantErr}
-            </div>
-          )}
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
-            <button type="button" onClick={() => setShowPlanModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
-              Batal
-            </button>
-            <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
-              Simpan Paket
-            </button>
-          </div>
-        </form>
-      </Modal>
+        editingPlan={editingPlan}
+        allModules={allModules}
+        onSaved={async (message) => {
+          setBanner({ variant: 'success', text: message });
+          await loadAll();
+        }}
+      />
     </div>
   );
 };
