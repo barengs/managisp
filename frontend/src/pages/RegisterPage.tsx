@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Building2, CheckCircle2, Router, ShieldCheck } from 'lucide-react';
 import { api, PlanModuleMeta, setToken, SubscriptionPlanDto } from '../lib/api';
+import { PasswordWithConfirm, validatePasswordWithConfirmError } from '../components';
 
 const fmtIdr = (n: number) => `Rp ${n.toLocaleString('id-ID')}`;
 
@@ -18,6 +19,7 @@ export const RegisterPage: React.FC = () => {
   const [phone, setPhone] = useState('');
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -41,6 +43,11 @@ export const RegisterPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    const pwErr = validatePasswordWithConfirmError(password, confirmPassword, true);
+    if (pwErr) {
+      setError(pwErr);
+      return;
+    }
     setLoading(true);
     try {
       const res = await api<{ token: string }>('/api/auth/register', {
@@ -54,6 +61,7 @@ export const RegisterPage: React.FC = () => {
           phone,
           username,
           password,
+          confirm_password: confirmPassword,
           plan_id: selectedPlanId,
         }),
       });
@@ -220,7 +228,7 @@ export const RegisterPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="border-t border-slate-800 pt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="border-t border-slate-800 pt-3 space-y-3">
               <div>
                 <label className="block text-xs text-slate-400 mb-1">Username Admin *</label>
                 <input
@@ -231,17 +239,16 @@ export const RegisterPage: React.FC = () => {
                   className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 />
               </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Password Admin *</label>
-                <input
-                  type="password"
-                  required
-                  minLength={4}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
-                />
-              </div>
+              <PasswordWithConfirm
+                password={password}
+                onPasswordChange={setPassword}
+                confirmPassword={confirmPassword}
+                onConfirmPasswordChange={setConfirmPassword}
+                passwordLabel="Password Admin *"
+                confirmLabel="Konfirmasi Password Admin *"
+                required
+                layout="grid"
+              />
             </div>
 
             {error && (

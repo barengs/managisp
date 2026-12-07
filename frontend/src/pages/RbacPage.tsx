@@ -36,7 +36,9 @@ import {
   DataTable,
   Modal,
   PageHeader,
+  PasswordWithConfirm,
   StatCard,
+  validatePasswordWithConfirmError,
 } from '../components';
 import { useAppDispatch } from '../store';
 import { fetchMyAuth } from '../store/authSlice';
@@ -95,7 +97,9 @@ export const RbacPage: React.FC = () => {
     role: 'kasir',
     active: true,
     password: '',
+    confirm_password: '',
   });
+  const [userModalErr, setUserModalErr] = useState<string | null>(null);
 
   // Role modal
   const [showRoleModal, setShowRoleModal] = useState(false);
@@ -410,7 +414,9 @@ export const RbacPage: React.FC = () => {
                 role: u.role,
                 active: u.active,
                 password: '',
+                confirm_password: '',
               });
+              setUserModalErr(null);
               setShowUserModal(true);
             }}
             className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-400 cursor-pointer"
@@ -606,7 +612,9 @@ export const RbacPage: React.FC = () => {
                     role: roles[1]?.slug || 'admin',
                     active: true,
                     password: '',
+                    confirm_password: '',
                   });
+                  setUserModalErr(null);
                   setShowUserModal(true);
                 }}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-xs font-semibold cursor-pointer"
@@ -1260,6 +1268,16 @@ export const RbacPage: React.FC = () => {
           onSubmit={async (e) => {
             e.preventDefault();
             setErrMsg(null);
+            setUserModalErr(null);
+            const pwErr = validatePasswordWithConfirmError(
+              userForm.password,
+              userForm.confirm_password,
+              !editUserId,
+            );
+            if (pwErr) {
+              setUserModalErr(pwErr);
+              return;
+            }
             try {
               if (editUserId) {
                 await api(`/api/rbac/users/${editUserId}`, {
@@ -1271,6 +1289,7 @@ export const RbacPage: React.FC = () => {
                     role: userForm.role,
                     active: userForm.active,
                     password: userForm.password || null,
+                    confirm_password: userForm.password ? userForm.confirm_password : null,
                   }),
                 });
               } else {
@@ -1282,7 +1301,9 @@ export const RbacPage: React.FC = () => {
               setShowUserModal(false);
               await loadAll();
             } catch (err: unknown) {
-              setErrMsg(err instanceof Error ? err.message : 'Gagal menyimpan user');
+              const txt = err instanceof Error ? err.message : 'Gagal menyimpan user';
+              setUserModalErr(txt);
+              setErrMsg(txt);
             }
           }}
           className="space-y-3 text-sm"
@@ -1328,18 +1349,23 @@ export const RbacPage: React.FC = () => {
               />
             </div>
           </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">
-              Password {editUserId ? '(kosongkan jika tidak diganti)' : '*'}
-            </label>
-            <input
-              type="password"
-              required={!editUserId}
-              value={userForm.password}
-              onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
-              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
-            />
-          </div>
+          <PasswordWithConfirm
+            password={userForm.password}
+            onPasswordChange={(val) => setUserForm({ ...userForm, password: val })}
+            confirmPassword={userForm.confirm_password}
+            onConfirmPasswordChange={(val) => setUserForm({ ...userForm, confirm_password: val })}
+            passwordLabel={`Password ${editUserId ? '(kosongkan jika tidak diganti)' : '*'}`}
+            confirmLabel={`Konfirmasi Password ${editUserId ? '(jika ganti password)' : '*'}`}
+            passwordPlaceholder={
+              editUserId ? 'Kosongkan jika password tetap' : 'Min. 8 karakter, huruf besar/kecil, angka & simbol'
+            }
+            required={!editUserId}
+          />
+          {userModalErr && (
+            <div className="p-2.5 rounded-xs bg-rose-950/60 border border-rose-800 text-rose-200 text-xs">
+              {userModalErr}
+            </div>
+          )}
           <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
             <input
               type="checkbox"

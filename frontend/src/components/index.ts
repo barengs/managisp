@@ -6,6 +6,13 @@ export { Layout } from './Layout';
 export { MapPicker } from './MapPicker';
 export { Modal } from './Modal';
 export { PageHeader } from './PageHeader';
+export {
+  evaluatePasswordStrength,
+  PasswordInput,
+  PasswordWithConfirm,
+  validatePasswordWithConfirmError,
+} from './PasswordInput';
+export type { PasswordChecks, PasswordStrengthResult } from './PasswordInput';
 export { formatRupiahDigits, RupiahInput } from './RupiahInput';
 export { StatCard } from './StatCard';
 export { PAGE_SIZE_OPTIONS, TablePagination, usePagination } from './TablePagination';

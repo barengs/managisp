@@ -498,6 +498,45 @@ pub async fn seed_tenant_defaults(db: &DatabaseConnection, tenant_id: i32) -> Re
     Ok(())
 }
 
+pub fn validate_password_strength(pw: &str) -> Result<()> {
+    if pw.chars().count() < 8 {
+        return Err(Error::BadRequest("Password minimal 8 karakter".into()));
+    }
+    if !pw.chars().any(|c| c.is_ascii_uppercase()) {
+        return Err(Error::BadRequest(
+            "Password harus mengandung minimal 1 huruf besar (A-Z)".into(),
+        ));
+    }
+    if !pw.chars().any(|c| c.is_ascii_lowercase()) {
+        return Err(Error::BadRequest(
+            "Password harus mengandung minimal 1 huruf kecil (a-z)".into(),
+        ));
+    }
+    if !pw.chars().any(|c| c.is_ascii_digit()) {
+        return Err(Error::BadRequest(
+            "Password harus mengandung minimal 1 angka (0-9)".into(),
+        ));
+    }
+    if !pw.chars().any(|c| !c.is_alphanumeric() && !c.is_whitespace()) {
+        return Err(Error::BadRequest(
+            "Password harus mengandung minimal 1 karakter simbol (contoh: !@#$%^&*)".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_password_with_confirm(pw: &str, confirm: Option<&str>) -> Result<()> {
+    validate_password_strength(pw)?;
+    if let Some(c) = confirm {
+        if c != pw {
+            return Err(Error::BadRequest(
+                "Konfirmasi password tidak cocok dengan password".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub struct ProvisionTenantInput {
     pub company_code: String,
     pub company_name: String,
@@ -522,11 +561,12 @@ pub async fn provision_tenant(
     if input.company_name.trim().is_empty() {
         return Err(Error::BadRequest("Nama perusahaan ISP wajib diisi".into()));
     }
-    if input.admin_username.trim().len() < 3 || input.admin_password.len() < 4 {
+    if input.admin_username.trim().len() < 3 {
         return Err(Error::BadRequest(
-            "Username minimal 3 karakter dan password minimal 4 karakter".into(),
+            "Username minimal 3 karakter".into(),
         ));
     }
+    validate_password_strength(&input.admin_password)?;
 
     if tenants::Entity::find()
         .filter(tenants::Column::CompanyCode.eq(&code))
@@ -926,5 +966,20 @@ mod tests {
         assert_eq!(normalize_company_code("Sabalink_Net!").unwrap(), "sabalink-net");
         assert!(normalize_company_code("api").is_err());
         assert_eq!(normalize_host_header("Sabalink.ManagISP.id:5150"), "sabalink.managisp.id");
+    }
+
+    #[test]
+    fn validates_standard_password_strength_and_confirm() {
+        assert!(validate_password_strength("Abc1!xyz").is_ok());
+        assert!(validate_password_with_confirm("Abc1!xyz", Some("Abc1!xyz")).is_ok());
+        assert!(validate_password_with_confirm("Abc1!xyz", None).is_ok());
+        assert!(validate_password_with_confirm("Abc1!xyz", Some("Abc1!xyZ")).is_err());
+
+        assert!(validate_password_strength("Ab1!").is_err()); // < 8 chars
+        assert!(validate_password_strength("abcdef1!").is_err()); // no uppercase
+        assert!(validate_password_strength("ABCDEF1!").is_err()); // no lowercase
+        assert!(validate_password_strength("Abcdefg!").is_err()); // no digit
+        assert!(validate_password_strength("Abcdef12").is_err()); // no symbol
+        assert!(validate_password_strength("Abcdef 12").is_err()); // space is not a symbol
     }
 }

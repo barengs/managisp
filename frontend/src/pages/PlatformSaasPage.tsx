@@ -19,7 +19,9 @@ import {
   DataTable,
   Modal,
   PageHeader,
+  PasswordWithConfirm,
   StatCard,
+  validatePasswordWithConfirmError,
 } from '../components';
 import {
   api,
@@ -50,6 +52,7 @@ export const PlatformSaasPage: React.FC = () => {
 
   // Create Tenant Modal
   const [showNewTenant, setShowNewTenant] = useState(false);
+  const [newTenantErr, setNewTenantErr] = useState<string | null>(null);
   const [newTenantForm, setNewTenantForm] = useState({
     company_code: '',
     company_name: '',
@@ -60,6 +63,7 @@ export const PlatformSaasPage: React.FC = () => {
     phone: '',
     admin_username: 'admin',
     admin_password: '',
+    confirm_password: '',
     plan_id: 2,
     initial_status: 'active',
     period_days: 30,
@@ -136,6 +140,16 @@ export const PlatformSaasPage: React.FC = () => {
 
   const handleCreateTenant = async (e: React.FormEvent) => {
     e.preventDefault();
+    setNewTenantErr(null);
+    const pwErr = validatePasswordWithConfirmError(
+      newTenantForm.admin_password,
+      newTenantForm.confirm_password,
+      true,
+    );
+    if (pwErr) {
+      setNewTenantErr(pwErr);
+      return;
+    }
     try {
       await api('/api/platform/tenants', {
         method: 'POST',
@@ -146,12 +160,15 @@ export const PlatformSaasPage: React.FC = () => {
         }),
       });
       setShowNewTenant(false);
+      setNewTenantForm((f) => ({ ...f, admin_password: '', confirm_password: '' }));
       setBanner({ variant: 'success', text: 'Tenant baru berhasil dibuat dan di-seed otomatis.' });
       await loadAll();
     } catch (err: unknown) {
+      const txt = err instanceof Error ? err.message : 'Gagal membuat tenant';
+      setNewTenantErr(txt);
       setBanner({
         variant: 'error',
-        text: err instanceof Error ? err.message : 'Gagal membuat tenant',
+        text: txt,
       });
     }
   };
@@ -855,15 +872,16 @@ export const PlatformSaasPage: React.FC = () => {
                 className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
               />
             </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Password Admin *</label>
-              <input
-                type="password"
+            <div className="sm:col-span-2">
+              <PasswordWithConfirm
+                password={newTenantForm.admin_password}
+                onPasswordChange={(val) => setNewTenantForm({ ...newTenantForm, admin_password: val })}
+                confirmPassword={newTenantForm.confirm_password}
+                onConfirmPasswordChange={(val) => setNewTenantForm({ ...newTenantForm, confirm_password: val })}
+                passwordLabel="Password Admin *"
+                confirmLabel="Konfirmasi Password Admin *"
                 required
-                minLength={4}
-                value={newTenantForm.admin_password}
-                onChange={(e) => setNewTenantForm({ ...newTenantForm, admin_password: e.target.value })}
-                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                layout="grid"
               />
             </div>
             <div>
@@ -904,6 +922,11 @@ export const PlatformSaasPage: React.FC = () => {
               </div>
             </div>
           </div>
+          {newTenantErr && (
+            <div className="p-2.5 rounded-xs bg-rose-950/60 border border-rose-800 text-rose-200 text-xs">
+              {newTenantErr}
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
             <button type="button" onClick={() => setShowNewTenant(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
               Batal
@@ -986,6 +1009,11 @@ export const PlatformSaasPage: React.FC = () => {
               />
             </div>
           </div>
+          {newTenantErr && (
+            <div className="p-2.5 rounded-xs bg-rose-950/60 border border-rose-800 text-rose-200 text-xs">
+              {newTenantErr}
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
             <button type="button" onClick={() => setEditingTenant(null)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
               Batal
@@ -1115,6 +1143,11 @@ export const PlatformSaasPage: React.FC = () => {
             </div>
           </div>
 
+          {newTenantErr && (
+            <div className="p-2.5 rounded-xs bg-rose-950/60 border border-rose-800 text-rose-200 text-xs">
+              {newTenantErr}
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
             <button type="button" onClick={() => setShowPlanModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
               Batal

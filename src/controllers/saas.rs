@@ -21,7 +21,8 @@ use crate::{
         approve_subscription_invoice, build_dynamic_qris, create_subscription_invoice,
         get_or_create_platform_settings, get_tenant_active_subscription, get_tenant_usage,
         normalize_company_code, normalize_host_header, parse_plan_modules, provision_tenant,
-        resolve_tenant_from_host_or_code, ProvisionTenantInput, ALL_PLAN_MODULES,
+        resolve_tenant_from_host_or_code, validate_password_with_confirm, ProvisionTenantInput,
+        ALL_PLAN_MODULES,
     },
     tenant_ctx::{PlatformAdminAuth, TenantAuth},
 };
@@ -709,6 +710,7 @@ pub struct PlatformCreateTenantPayload {
     pub address: Option<String>,
     pub admin_username: String,
     pub admin_password: String,
+    pub confirm_password: Option<String>,
     pub plan_id: Option<i32>,
     pub initial_status: Option<String>, // "trial" | "active"
     pub period_days: Option<i32>,
@@ -719,6 +721,11 @@ async fn platform_create_tenant(
     State(ctx): State<AppContext>,
     Json(body): Json<PlatformCreateTenantPayload>,
 ) -> Result<Response> {
+    if let Err(Error::BadRequest(msg)) =
+        validate_password_with_confirm(&body.admin_password, body.confirm_password.as_deref())
+    {
+        return bad_request(msg);
+    }
     let (tenant, user, sub) = provision_tenant(
         &ctx.db,
         ProvisionTenantInput {

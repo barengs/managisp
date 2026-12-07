@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Building2, Globe, Lock, Router, User, UserPlus } from 'lucide-react';
 import { api, setToken } from '../lib/api';
+import { PasswordInput } from '../components';
 
 interface ResolveResp {
   resolved: boolean;
@@ -120,16 +121,14 @@ export const LoginPage: React.FC = () => {
 
           <div>
             <label className="block text-xs font-medium text-slate-400 mb-1.5">Password</label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xs text-sm text-white focus:outline-none focus:border-sky-500"
-              />
-            </div>
+            <PasswordInput
+              value={password}
+              onChange={setPassword}
+              required
+              autoComplete="current-password"
+              leftIcon={<Lock className="w-4 h-4 text-slate-500" />}
+              inputClassName="w-full pl-9 pr-9 py-2.5 bg-slate-950 border border-slate-700 rounded-xs text-sm text-white focus:outline-none focus:border-sky-500"
+            />
           </div>
 
           {error && (

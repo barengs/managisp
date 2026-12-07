@@ -12,7 +12,7 @@ use crate::{
         rbac_service::get_effective_menu_permissions_for_tenant,
         saas_service::{
             get_or_create_platform_settings, get_tenant_usage, parse_plan_modules, provision_tenant,
-            resolve_tenant_from_host_or_code, ProvisionTenantInput,
+            resolve_tenant_from_host_or_code, validate_password_with_confirm, ProvisionTenantInput,
         },
     },
     tenant_ctx::TenantAuth,
@@ -36,6 +36,7 @@ pub struct RegisterTenantReq {
     pub address: Option<String>,
     pub username: String,
     pub password: String,
+    pub confirm_password: Option<String>,
     pub plan_id: Option<i32>,
 }
 
@@ -53,6 +54,7 @@ pub struct UpdateAdminReq {
     pub current_password: String,
     pub new_username: String,
     pub new_password: Option<String>,
+    pub confirm_password: Option<String>,
 }
 
 fn header_host(headers: &HeaderMap) -> Option<&str> {
@@ -177,6 +179,12 @@ async fn register(
         return bad_request("Pendaftaran mandiri saat ini ditutup. Hubungi Administrator Platform.");
     }
 
+    if let Err(Error::BadRequest(msg)) =
+        validate_password_with_confirm(&body.password, body.confirm_password.as_deref())
+    {
+        return bad_request(msg);
+    }
+
     let (tenant, user, _sub) = provision_tenant(
         &ctx.db,
         ProvisionTenantInput {
@@ -282,9 +290,24 @@ async fn change_credentials(
 
     let mut am: users::ActiveModel = auth.user.into_active_model();
     am.username = Set(new_user.clone());
-    if let Some(new_pass) = body.new_password.as_deref() {
-        if !new_pass.is_empty() {
+    match body.new_password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(_) => {
+            let new_pass = body.new_password.as_deref().unwrap_or_default();
+            if let Err(Error::BadRequest(msg)) =
+                validate_password_with_confirm(new_pass, body.confirm_password.as_deref())
+            {
+                return bad_request(msg);
+            }
             am.password_hash = Set(hash::hash_password(new_pass)?);
+        }
+        None => {
+            if body
+                .confirm_password
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty())
+            {
+                return bad_request("Password baru harus diisi jika konfirmasi password diisi");
+            }
         }
     }
     am.updated_at = Set(Utc::now().fixed_offset());

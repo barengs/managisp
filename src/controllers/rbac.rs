@@ -45,6 +45,7 @@ async fn check_rbac_admin(db: &DatabaseConnection, user: &users::Model) -> Resul
 pub struct CreateUserPayload {
     pub username: String,
     pub password: String,
+    pub confirm_password: Option<String>,
     pub role: String,
     pub full_name: Option<String>,
     pub phone: Option<String>,
@@ -55,6 +56,7 @@ pub struct CreateUserPayload {
 pub struct UpdateUserPayload {
     pub username: Option<String>,
     pub password: Option<String>,
+    pub confirm_password: Option<String>,
     pub role: Option<String>,
     pub full_name: Option<String>,
     pub phone: Option<String>,
@@ -140,8 +142,11 @@ async fn create_user(
     if username.len() < 3 {
         return bad_request("Username minimal 3 karakter");
     }
-    if body.password.len() < 4 {
-        return bad_request("Password minimal 4 karakter");
+    if let Err(Error::BadRequest(msg)) = crate::services::saas_service::validate_password_with_confirm(
+        &body.password,
+        body.confirm_password.as_deref(),
+    ) {
+        return bad_request(msg);
     }
     if users::Entity::find()
         .filter(users::Column::TenantId.eq(tid))
@@ -243,12 +248,26 @@ async fn update_user(
         }
         am.role = Set(slug);
     }
-    if let Some(pw) = body.password.as_deref() {
-        if !pw.is_empty() {
-            if pw.len() < 4 {
-                return bad_request("Password baru minimal 4 karakter");
+    match body.password.as_deref().filter(|s| !s.is_empty()) {
+        Some(pw) => {
+            if let Err(Error::BadRequest(msg)) =
+                crate::services::saas_service::validate_password_with_confirm(
+                    pw,
+                    body.confirm_password.as_deref(),
+                )
+            {
+                return bad_request(msg);
             }
             am.password_hash = Set(hash::hash_password(pw)?);
+        }
+        None => {
+            if body
+                .confirm_password
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty())
+            {
+                return bad_request("Password baru harus diisi jika konfirmasi password diisi");
+            }
         }
     }
     if let Some(fnm) = body.full_name {
