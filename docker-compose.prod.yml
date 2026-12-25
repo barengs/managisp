@@ -31,7 +31,7 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
     ports:
-      - "127.0.0.1:${APP_PORT:-5157}:${APP_PORT:-5157}"
+      - "${APP_PORT:-5157}:${APP_PORT:-5157}"
     volumes:
       - ./uploads:/app/uploads
     depends_on:
