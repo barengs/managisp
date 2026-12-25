@@ -6,6 +6,7 @@ import { MapPicker } from '../components/MapPicker';
 import { Modal } from '../components/Modal';
 import { RupiahInput } from '../components/RupiahInput';
 import { TablePagination, usePagination } from '../components/TablePagination';
+import { usePermission } from '../hooks/usePermission';
 
 type PppTab = 'secrets' | 'profiles' | 'active';
 type ActivePppRow = Record<string, string>;
@@ -29,6 +30,7 @@ const emptySecretForm = {
 export const PppPage: React.FC = () => {
   const { routerId } = useParams();
   const rid = Number(routerId);
+  const { canCreate, canDelete } = usePermission('r_ppp');
   const [tab, setTab] = useState<PppTab>('secrets');
   const [secrets, setSecrets] = useState<PppSecret[]>([]);
   const [profiles, setProfiles] = useState<PppProfile[]>([]);
@@ -282,7 +284,7 @@ export const PppPage: React.FC = () => {
           >
             <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} /> Sync
           </button>
-          {tab !== 'active' && (
+          {tab !== 'active' && canCreate && (
             <button
               onClick={() => {
                 setEditingSecretId(null);
@@ -745,7 +747,7 @@ export const PppPage: React.FC = () => {
               <span>
                 Menampilkan <strong className="text-slate-200">{filteredActiveRows.length}</strong> dari {activeRows.length} sesi aktif
               </span>
-              {selectedActiveIds.length > 0 && (
+              {canDelete && selectedActiveIds.length > 0 && (
                 <button
                   onClick={handleBulkDeleteActive}
                   disabled={deletingActive}
@@ -1035,6 +1037,7 @@ export const PppPage: React.FC = () => {
                     />
                   </td>
                   <td className="p-3">
+                    {canDelete && (
                     <button
                       onClick={() => handleDeleteActive(r)}
                       disabled={deletingActive}
@@ -1043,6 +1046,7 @@ export const PppPage: React.FC = () => {
                     >
                       <UserX className="w-3.5 h-3.5" /> Hapus
                     </button>
+                    )}
                   </td>
                   <td className="p-3 font-medium">{r.name}</td>
                   <td className="p-3">{r.service}</td>
