@@ -96,6 +96,13 @@ export const Layout: React.FC = () => {
   const [idleLeft, setIdleLeft] = useState<number | null>(null);
   const [expandedMenus, setExpandedMenus] = useState<Record<number, boolean>>({});
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [activeRouterId, setActiveRouterId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('managisp_active_router_id') || '';
+    } catch {
+      return '';
+    }
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('managisp_sidebar_collapsed') === 'true';
@@ -142,7 +149,33 @@ export const Layout: React.FC = () => {
     }
   }, [authProfile, location.pathname, location.search, routerId]);
 
-  const currentRouter = routers.find((r) => String(r.id) === routerId);
+  // Keep active router session persisted across global menus (e.g. /finance, /olts, /rbac)
+  useEffect(() => {
+    if (routerId) {
+      setActiveRouterId(routerId);
+      try {
+        localStorage.setItem('managisp_active_router_id', routerId);
+      } catch {
+        // ignore storage errors
+      }
+      return;
+    }
+    if (routers.length === 0) return;
+    const stillExists = activeRouterId && routers.some((r) => String(r.id) === activeRouterId);
+    if (!stillExists) {
+      const fallbackId = String(routers[0].id);
+      setActiveRouterId(fallbackId);
+      try {
+        localStorage.setItem('managisp_active_router_id', fallbackId);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [routerId, routers, activeRouterId]);
+
+  const effectiveRouterId = routerId || (routers.some((r) => String(r.id) === activeRouterId) ? activeRouterId : routers[0] ? String(routers[0].id) : '');
+
+  const currentRouter = routers.find((r) => String(r.id) === effectiveRouterId);
 
   // Idle timeout tracking matching Mikhmon v3 auto-logout
   useEffect(() => {
@@ -332,7 +365,7 @@ export const Layout: React.FC = () => {
             };
 
             const renderMenuNode = (m: EffectiveMenuPermission, depth = 0): React.ReactNode => {
-              const targetPath = m.path_pattern.replace(':routerId', routerId || '');
+              const targetPath = m.path_pattern.replace(':routerId', effectiveRouterId || '');
               const kids = childrenByParent.get(m.menu_id) || [];
               const hasKids = kids.length > 0;
               const isOpen = expandedMenus[m.menu_id] ?? false;
@@ -479,9 +512,9 @@ export const Layout: React.FC = () => {
                     {renderGroupRoots(visibleMenus.filter((m) => m.group_name === grp))}
                   </React.Fragment>
                 ))}
-                {routerId && routerMenus.length > 0 && (
+                {effectiveRouterId && routerMenus.length > 0 && (
                   <>
-                    {renderGroupHeader(`Router: ${currentRouter?.session_name || `#${routerId}`}`)}
+                    {renderGroupHeader(`Router: ${currentRouter?.session_name || `#${effectiveRouterId}`}`)}
                     {renderGroupRoots(routerMenus)}
                   </>
                 )}
@@ -531,9 +564,18 @@ export const Layout: React.FC = () => {
             </button>
             {routers.length > 0 && (
               <select
-                value={routerId || ''}
+                value={effectiveRouterId || ''}
                 onChange={(e) => {
-                  if (e.target.value) navigate(`/r/${e.target.value}/dashboard`);
+                  const nextId = e.target.value;
+                  if (nextId) {
+                    setActiveRouterId(nextId);
+                    try {
+                      localStorage.setItem('managisp_active_router_id', nextId);
+                    } catch {
+                      // ignore storage errors
+                    }
+                    navigate(`/r/${nextId}/dashboard`);
+                  }
                 }}
                 className="bg-slate-800 border border-slate-700 rounded-xs px-2 sm:px-3 py-1.5 text-xs sm:text-sm text-slate-200 min-w-0 max-w-[165px] sm:max-w-[260px] md:max-w-none truncate"
               >

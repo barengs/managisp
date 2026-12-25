@@ -1106,6 +1106,30 @@ async fn remove_ppp_active(
     format::json(serde_json::json!({ "removed": true }))
 }
 
+async fn bulk_delete_ppp_active(
+    auth: TenantAuth,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<BulkDeleteConnectionsPayload>,
+) -> Result<Response> {
+    auth.require_module("pppoe")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
+    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
+    let mut deleted = 0usize;
+    let mut failed = 0usize;
+    for active_id in body.ids {
+        let id = active_id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        match cli.comm("/ppp/active/remove", &[(".id", id)]).await {
+            Ok(_) => deleted += 1,
+            Err(_) => failed += 1,
+        }
+    }
+    format::json(serde_json::json!({ "deleted": deleted, "failed": failed }))
+}
+
 // --- PPPoE Auto-Isolir & Billing Period Endpoints ---
 async fn get_isolir_settings(
     auth: TenantAuth,
@@ -1376,6 +1400,7 @@ pub fn routes() -> Routes {
         .add("/ppp/profiles", get(list_ppp_profiles).post(create_ppp_profile))
         .add("/ppp/profiles/{id}", put(update_ppp_profile).delete(delete_ppp_profile))
         .add("/ppp/active", get(list_ppp_active))
+        .add("/ppp/active/bulk-delete", post(bulk_delete_ppp_active))
         .add("/ppp/active/{id}", delete(remove_ppp_active))
         .add("/ppp/isolir/settings", get(get_isolir_settings).put(update_isolir_settings))
         .add("/ppp/isolir/run", post(run_isolir_now))

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Activity, Edit3, ExternalLink, Image, Plus, RefreshCw, Server, Trash2, Wifi } from 'lucide-react';
+import { Activity, Edit3, ExternalLink, Image, Plus, Power, RefreshCw, Server, Trash2, Wifi } from 'lucide-react';
 import { api, RouterItem, SyncReport } from '../lib/api';
 import { AlertBanner, Modal, PageHeader } from '../components';
 import { useAppDispatch, useAppSelector } from '../store';
@@ -135,6 +135,17 @@ export const SessionsPage: React.FC = () => {
     if (!confirm(`Hapus router ${r.session_name}?`)) return;
     await api(`/api/routers/${r.id}`, { method: 'DELETE' });
     await load();
+  };
+
+  const handleReboot = async (r: RouterItem) => {
+    if (!confirm(`Yakin ingin reboot MikroTik "${r.hotspot_name}" (${r.session_name}) sekarang?`)) return;
+    setStatusMsg(`Mengirim perintah reboot ke ${r.hotspot_name}...`);
+    try {
+      await api(`/api/routers/${r.id}/system/reboot`, { method: 'POST' });
+      setStatusMsg(`Perintah reboot terkirim ke ${r.hotspot_name} (${r.host}).`);
+    } catch (err: unknown) {
+      setStatusMsg(err instanceof Error ? err.message : 'Gagal mengirim perintah reboot');
+    }
   };
 
   return (
@@ -381,6 +392,13 @@ export const SessionsPage: React.FC = () => {
                 className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
               >
                 <Activity className="w-3.5 h-3.5" /> Ping
+              </button>
+              <button
+                onClick={() => handleReboot(r)}
+                title="Reboot MikroTik"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-amber-950/70 hover:bg-amber-900 border border-amber-800/60 text-amber-300 cursor-pointer"
+              >
+                <Power className="w-3.5 h-3.5" /> Reboot
               </button>
               <button
                 onClick={() => handleEdit(r)}
