@@ -5,6 +5,7 @@ import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YA
 import { useRouterTelemetry } from '../hooks/useRouterTelemetry';
 import { api, formatBps } from '../lib/api';
 import { AlertBanner } from '../components';
+import { RebootReconnectModal } from '../components/RebootReconnectModal';
 import { TablePagination, usePagination } from '../components/TablePagination';
 
 type NetTab = 'dhcp' | 'traffic' | 'logs' | 'connections' | 'scheduler' | 'power';
@@ -86,6 +87,7 @@ export const NetworkToolsPage: React.FC = () => {
   const [deletingConns, setDeletingConns] = useState(false);
 
   const [loading, setLoading] = useState(false);
+  const [showRebootModal, setShowRebootModal] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ variant: 'info' | 'success' | 'error'; text: string } | null>(null);
 
   const { iface, traffic, switchInterface } = useRouterTelemetry(tab === 'traffic' ? rid : null);
@@ -299,6 +301,20 @@ export const NetworkToolsPage: React.FC = () => {
           onDismiss={() => setStatusMsg(null)}
         />
       )}
+
+      <RebootReconnectModal
+        open={showRebootModal}
+        routerId={rid}
+        routerName={`Router #${rid}`}
+        onClose={() => setShowRebootModal(false)}
+        onReconnected={(reconnectedId, latencyMs) => {
+          setStatusMsg({
+            variant: 'success',
+            text: `MikroTik #${reconnectedId} tersambung kembali${latencyMs != null ? ` (${latencyMs} ms)` : ''}.`,
+          });
+          load();
+        }}
+      />
 
       {tab === 'dhcp' && (
         <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-x-auto">
@@ -700,8 +716,19 @@ export const NetworkToolsPage: React.FC = () => {
             <button
               onClick={async () => {
                 if (!confirm('Yakin reboot router sekarang?')) return;
-                await api(`/api/routers/${rid}/system/reboot`, { method: 'POST' });
-                alert('Perintah reboot terkirim.');
+                try {
+                  await api(`/api/routers/${rid}/system/reboot`, { method: 'POST' });
+                  setStatusMsg({
+                    variant: 'info',
+                    text: 'Perintah reboot terkirim. Menunggu router kembali online...',
+                  });
+                  setShowRebootModal(true);
+                } catch (err: unknown) {
+                  setStatusMsg({
+                    variant: 'error',
+                    text: err instanceof Error ? err.message : 'Gagal mengirim perintah reboot.',
+                  });
+                }
               }}
               className="px-4 py-2 rounded-xs bg-amber-600 hover:bg-amber-500 text-sm font-semibold cursor-pointer"
             >

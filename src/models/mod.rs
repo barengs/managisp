@@ -28,6 +28,7 @@ pub mod subscription_plans;
 pub mod tenant_subscriptions;
 pub mod tenants;
 pub mod transaction_types;
+pub mod user_activity_logs;
 pub mod users;
 pub mod voucher_batches;
 pub mod voucher_templates;

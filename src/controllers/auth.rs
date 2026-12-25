@@ -161,6 +161,23 @@ async fn login(
         .generate_token(jwt_cfg.expiration, user.pid.clone(), Map::new())
         .map_err(|_| Error::InternalServerError)?;
 
+    let ip_addr = crate::services::activity_log_service::extract_client_ip(&headers);
+    crate::services::activity_log_service::record_activity(
+        &ctx.db,
+        user.tenant_id,
+        Some(user.id),
+        &user.username,
+        &user.role,
+        "AUTH",
+        "auth",
+        "login",
+        "/api/auth/login",
+        200,
+        "Login berhasil ke sistem",
+        ip_addr,
+    )
+    .await;
+
     format::json(LoginRes {
         token,
         username: user.username,
@@ -215,6 +232,22 @@ async fn register(
     let token = JWT::new(&jwt_cfg.secret)
         .generate_token(jwt_cfg.expiration, user.pid.clone(), Map::new())
         .map_err(|_| Error::InternalServerError)?;
+
+    crate::services::activity_log_service::record_activity(
+        &ctx.db,
+        user.tenant_id,
+        Some(user.id),
+        &user.username,
+        &user.role,
+        "AUTH",
+        "auth",
+        "register",
+        "/api/auth/register",
+        200,
+        "Registrasi tenant baru berhasil",
+        None,
+    )
+    .await;
 
     format::json(LoginRes {
         token,
