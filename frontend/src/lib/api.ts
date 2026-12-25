@@ -684,6 +684,66 @@ export interface EffectiveMenuPermission {
   can_delete: boolean;
 }
 
+export interface TenantInfo {
+  id: number;
+  company_code: string;
+  company_name: string;
+  subdomain: string | null;
+  custom_domain: string | null;
+  owner_name: string;
+  email: string;
+  phone: string;
+  address: string;
+  status: 'trial' | 'active' | 'grace' | 'suspended' | string;
+  trial_ends_at: string | null;
+  suspended_reason: string | null;
+  created_at: string;
+}
+
+export interface TenantSubscriptionDto {
+  id: number;
+  tenant_id: number;
+  plan_id: number;
+  billing_cycle: string;
+  status: string;
+  started_at: string;
+  current_period_start: string;
+  current_period_end: string;
+  grace_until: string | null;
+  auto_renew: boolean;
+}
+
+export interface PlanModuleMeta {
+  code: string;
+  label: string;
+  description: string;
+}
+
+export interface SubscriptionPlanDto {
+  id: number;
+  code: string;
+  name: string;
+  description: string;
+  price_monthly: number;
+  price_yearly: number;
+  trial_days?: number;
+  max_routers: number;
+  max_ppp_secrets: number;
+  max_olts: number;
+  max_staff_users: number;
+  enabled_modules: string[];
+  is_active?: boolean;
+  is_public?: boolean;
+  sort_order?: number;
+}
+
+export interface TenantUsageDto {
+  routers_count: number;
+  ppp_secrets_count: number;
+  olts_count: number;
+  staff_users_count: number;
+}
+
 export interface AuthProfile {
   pid: string;
   username: string;
@@ -691,6 +751,13 @@ export interface AuthProfile {
   phone: string;
   role: string;
   active: boolean;
+  is_platform_admin?: boolean;
+  is_suspended?: boolean;
+  tenant?: TenantInfo;
+  subscription?: TenantSubscriptionDto | null;
+  plan?: SubscriptionPlanDto | null;
+  enabled_modules?: string[];
+  usage?: TenantUsageDto;
   permissions: EffectiveMenuPermission[];
 }
 
@@ -778,4 +845,81 @@ export interface NotificationLogItem {
   status: string;
   error_message: string | null;
   sent_at: string;
+}
+
+export interface SubscriptionInvoiceDto {
+  id: number;
+  tenant_id: number;
+  company_code?: string;
+  company_name?: string;
+  plan_id: number;
+  plan_name: string;
+  invoice_number: string;
+  billing_cycle: string;
+  amount: number;
+  payment_method: 'transfer' | 'qris' | 'mix' | string;
+  qris_payload: string | null;
+  payment_reference: string | null;
+  status: 'unpaid' | 'pending_verification' | 'paid' | 'void' | string;
+  due_date: string;
+  paid_at: string | null;
+  proof_filename: string | null;
+  payer_notes: string;
+  admin_notes: string;
+  verified_by: string | null;
+  created_at: string;
+}
+
+export interface PlatformPaymentSettingsDto {
+  id: number;
+  bank_name: string;
+  bank_account_no: string;
+  bank_account_name: string;
+  qris_merchant_name: string;
+  qris_static_string: string;
+  qris_image_filename: string | null;
+  payment_instructions: string;
+  grace_days: number;
+  trial_days: number;
+  base_domain: string;
+  allow_self_register: boolean;
+}
+
+export interface MySubscriptionResponse {
+  tenant: TenantInfo;
+  subscription: TenantSubscriptionDto | null;
+  plan: SubscriptionPlanDto | null;
+  usage: TenantUsageDto;
+  enabled_modules: string[];
+  all_modules: PlanModuleMeta[];
+  invoices: SubscriptionInvoiceDto[];
+  payment_info: {
+    bank_name: string;
+    bank_account_no: string;
+    bank_account_name: string;
+    qris_merchant_name: string;
+    has_dynamic_qris: boolean;
+    qris_image_filename: string | null;
+    payment_instructions: string;
+    base_domain: string;
+  };
+}
+
+export interface PlatformOverviewDto {
+  total_tenants: number;
+  active_tenants: number;
+  trial_tenants: number;
+  grace_tenants: number;
+  suspended_tenants: number;
+  pending_invoices: number;
+  total_saas_revenue: number;
+  plans_count: number;
+}
+
+export interface PlatformTenantRow {
+  tenant: TenantInfo;
+  subscription: TenantSubscriptionDto | null;
+  plan_name: string;
+  plan_id: number | null;
+  usage: TenantUsageDto;
 }

@@ -1,20 +1,43 @@
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use chrono::Utc;
-use loco_rs::{auth::jwt::JWT, controller::extractor::auth as auth_ext, hash, prelude::*};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
+use loco_rs::{auth::jwt::JWT, hash, prelude::*};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
 use crate::{
-    models::users,
+    models::{tenants, users},
     seed,
-    services::rbac_service::get_effective_menu_permissions,
+    services::{
+        rbac_service::get_effective_menu_permissions_for_tenant,
+        saas_service::{
+            get_or_create_platform_settings, get_tenant_usage, parse_plan_modules, provision_tenant,
+            resolve_tenant_from_host_or_code, validate_password_with_confirm, ProvisionTenantInput,
+        },
+    },
+    tenant_ctx::TenantAuth,
 };
 
 #[derive(Deserialize)]
 pub struct LoginReq {
+    pub company_code: Option<String>,
     pub username: String,
     pub password: String,
+}
+
+#[derive(Deserialize)]
+pub struct RegisterTenantReq {
+    pub company_code: String,
+    pub company_name: String,
+    pub subdomain: Option<String>,
+    pub owner_name: String,
+    pub email: String,
+    pub phone: String,
+    pub address: Option<String>,
+    pub username: String,
+    pub password: String,
+    pub confirm_password: Option<String>,
+    pub plan_id: Option<i32>,
 }
 
 #[derive(Serialize)]
@@ -22,6 +45,8 @@ pub struct LoginRes {
     pub token: String,
     pub username: String,
     pub role: String,
+    pub company_code: String,
+    pub is_platform_admin: bool,
 }
 
 #[derive(Deserialize)]
@@ -29,9 +54,21 @@ pub struct UpdateAdminReq {
     pub current_password: String,
     pub new_username: String,
     pub new_password: Option<String>,
+    pub confirm_password: Option<String>,
 }
 
-async fn login(State(ctx): State<AppContext>, Json(body): Json<LoginReq>) -> Result<Response> {
+fn header_host(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(axum::http::header::HOST))
+        .and_then(|v| v.to_str().ok())
+}
+
+async fn login(
+    headers: HeaderMap,
+    State(ctx): State<AppContext>,
+    Json(body): Json<LoginReq>,
+) -> Result<Response> {
     if users::Entity::find().count(&ctx.db).await? == 0 {
         seed::ensure_initial_data(&ctx.db).await?;
     }
@@ -44,12 +81,57 @@ async fn login(State(ctx): State<AppContext>, Json(body): Json<LoginReq>) -> Res
             .into_response())
     };
 
-    let Some(user) = users::Entity::find()
-        .filter(users::Column::Username.eq(body.username.trim()))
-        .one(&ctx.db)
-        .await?
-    else {
-        return invalid_login();
+    let explicit_code = body
+        .company_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (resolved_tenant, _) =
+        resolve_tenant_from_host_or_code(&ctx.db, header_host(&headers), explicit_code).await?;
+
+    let target_tenant: Option<tenants::Model> = if explicit_code.is_some() {
+        if resolved_tenant.is_none() {
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                axum::Json(serde_json::json!({ "error": "Kode perusahaan tidak terdaftar" })),
+            )
+                .into_response());
+        }
+        resolved_tenant
+    } else {
+        resolved_tenant
+    };
+
+    let uname = body.username.trim();
+    let user = if let Some(ref t) = target_tenant {
+        match users::Entity::find()
+            .filter(users::Column::TenantId.eq(t.id))
+            .filter(users::Column::Username.eq(uname))
+            .one(&ctx.db)
+            .await?
+        {
+            Some(u) => u,
+            None => return invalid_login(),
+        }
+    } else {
+        let candidates = users::Entity::find()
+            .filter(users::Column::Username.eq(uname))
+            .all(&ctx.db)
+            .await?;
+        if candidates.is_empty() {
+            return invalid_login();
+        } else if candidates.len() == 1 {
+            candidates.into_iter().next().unwrap()
+        } else {
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                axum::Json(serde_json::json!({
+                    "error": "Username dimiliki oleh beberapa perusahaan. Masukkan Kode Perusahaan Anda."
+                })),
+            )
+                .into_response());
+        }
     };
 
     if !hash::verify_password(&body.password, &user.password_hash) {
@@ -62,6 +144,11 @@ async fn login(State(ctx): State<AppContext>, Json(body): Json<LoginReq>) -> Res
         )
             .into_response());
     }
+
+    let tenant = tenants::Entity::find_by_id(user.tenant_id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::BadRequest("Tenant tidak ditemukan".into()))?;
 
     let jwt_cfg = ctx
         .config
@@ -78,14 +165,86 @@ async fn login(State(ctx): State<AppContext>, Json(body): Json<LoginReq>) -> Res
         token,
         username: user.username,
         role: user.role,
+        company_code: tenant.company_code,
+        is_platform_admin: user.is_platform_admin,
     })
 }
 
-async fn me(
-    auth: auth_ext::JWTWithUser<users::Model>,
+async fn register(
     State(ctx): State<AppContext>,
+    Json(body): Json<RegisterTenantReq>,
 ) -> Result<Response> {
-    let permissions = get_effective_menu_permissions(&ctx.db, &auth.user.role).await?;
+    let plat_cfg = get_or_create_platform_settings(&ctx.db).await?;
+    if !plat_cfg.allow_self_register {
+        return bad_request("Pendaftaran mandiri saat ini ditutup. Hubungi Administrator Platform.");
+    }
+
+    if let Err(Error::BadRequest(msg)) =
+        validate_password_with_confirm(&body.password, body.confirm_password.as_deref())
+    {
+        return bad_request(msg);
+    }
+
+    let (tenant, user, _sub) = provision_tenant(
+        &ctx.db,
+        ProvisionTenantInput {
+            company_code: body.company_code,
+            company_name: body.company_name,
+            subdomain: body.subdomain,
+            custom_domain: None,
+            owner_name: body.owner_name,
+            email: body.email,
+            phone: body.phone,
+            address: body.address.unwrap_or_default(),
+            admin_username: body.username,
+            admin_password: body.password,
+            plan_id: body.plan_id,
+            initial_status: "trial".to_string(),
+            period_days: None,
+        },
+    )
+    .await?;
+
+    let jwt_cfg = ctx
+        .config
+        .auth
+        .as_ref()
+        .and_then(|a| a.jwt.as_ref())
+        .ok_or_else(|| Error::InternalServerError)?;
+
+    let token = JWT::new(&jwt_cfg.secret)
+        .generate_token(jwt_cfg.expiration, user.pid.clone(), Map::new())
+        .map_err(|_| Error::InternalServerError)?;
+
+    format::json(LoginRes {
+        token,
+        username: user.username,
+        role: user.role,
+        company_code: tenant.company_code,
+        is_platform_admin: user.is_platform_admin,
+    })
+}
+
+async fn me(auth: TenantAuth, State(ctx): State<AppContext>) -> Result<Response> {
+    let permissions =
+        get_effective_menu_permissions_for_tenant(&ctx.db, auth.tenant.id, &auth.user.role).await?;
+    let usage = get_tenant_usage(&ctx.db, auth.tenant.id).await?;
+    let plan_dto = auth.plan.as_ref().map(|p| {
+        serde_json::json!({
+            "id": p.id,
+            "code": p.code,
+            "name": p.name,
+            "description": p.description,
+            "price_monthly": p.price_monthly,
+            "price_yearly": p.price_yearly,
+            "max_routers": p.max_routers,
+            "max_ppp_secrets": p.max_ppp_secrets,
+            "max_olts": p.max_olts,
+            "max_staff_users": p.max_staff_users,
+            "enabled_modules": parse_plan_modules(&p.enabled_modules),
+        })
+    });
+
     format::json(serde_json::json!({
         "pid": auth.user.pid,
         "username": auth.user.username,
@@ -93,12 +252,19 @@ async fn me(
         "phone": auth.user.phone,
         "role": auth.user.role,
         "active": auth.user.active,
+        "is_platform_admin": auth.user.is_platform_admin,
+        "is_suspended": auth.is_suspended(),
+        "tenant": auth.tenant,
+        "subscription": auth.subscription,
+        "plan": plan_dto,
+        "enabled_modules": auth.enabled_modules,
+        "usage": usage,
         "permissions": permissions,
     }))
 }
 
 async fn change_credentials(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<UpdateAdminReq>,
 ) -> Result<Response> {
@@ -106,15 +272,42 @@ async fn change_credentials(
         return unauthorized("Current password is incorrect");
     }
 
-    let mut am: users::ActiveModel = auth.user.into_active_model();
+    let tid = auth.user.tenant_id;
+    let uid = auth.user.id;
     let new_user = body.new_username.trim().to_string();
     if new_user.is_empty() {
         return bad_request("Username cannot be empty");
     }
+    let dup = users::Entity::find()
+        .filter(users::Column::TenantId.eq(tid))
+        .filter(users::Column::Username.eq(&new_user))
+        .filter(users::Column::Id.ne(uid))
+        .one(&ctx.db)
+        .await?;
+    if dup.is_some() {
+        return bad_request("Username sudah digunakan di perusahaan ini");
+    }
+
+    let mut am: users::ActiveModel = auth.user.into_active_model();
     am.username = Set(new_user.clone());
-    if let Some(new_pass) = body.new_password.as_deref() {
-        if !new_pass.is_empty() {
+    match body.new_password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(_) => {
+            let new_pass = body.new_password.as_deref().unwrap_or_default();
+            if let Err(Error::BadRequest(msg)) =
+                validate_password_with_confirm(new_pass, body.confirm_password.as_deref())
+            {
+                return bad_request(msg);
+            }
             am.password_hash = Set(hash::hash_password(new_pass)?);
+        }
+        None => {
+            if body
+                .confirm_password
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty())
+            {
+                return bad_request("Password baru harus diisi jika konfirmasi password diisi");
+            }
         }
     }
     am.updated_at = Set(Utc::now().fixed_offset());
@@ -130,6 +323,7 @@ pub fn routes() -> Routes {
     Routes::new()
         .prefix("api/auth")
         .add("/login", post(login))
+        .add("/register", post(register))
         .add("/me", get(me))
         .add("/credentials", post(change_credentials))
 }

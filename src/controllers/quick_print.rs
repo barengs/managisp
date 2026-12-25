@@ -1,13 +1,14 @@
 use chrono::Utc;
-use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
+use loco_rs::prelude::*;
 use rand::Rng;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Set};
 use serde::Deserialize;
 
 use crate::{
     mikrotik::format::generate_voucher_credentials,
-    models::{hotspot_profiles, hotspot_vouchers, quick_prints, users},
+    models::{hotspot_profiles, hotspot_vouchers, quick_prints},
     services::router_conn::connect_router,
+    tenant_ctx::TenantAuth,
 };
 
 #[derive(Deserialize)]
@@ -47,10 +48,12 @@ async fn get_local_profile_meta(
 }
 
 async fn list_quick_prints(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let items = quick_prints::Entity::find()
         .filter(quick_prints::Column::RouterId.eq(router_id))
         .order_by_asc(quick_prints::Column::Id)
@@ -60,11 +63,13 @@ async fn list_quick_prints(
 }
 
 async fn create_quick_print(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<QuickPrintPayload>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (validity, price, selling_price, lock_user) =
         get_local_profile_meta(&ctx.db, router_id, &body.profile_name).await?;
 
@@ -96,11 +101,13 @@ async fn create_quick_print(
 }
 
 async fn update_quick_print(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, qp_id)): Path<(i32, i32)>,
     State(ctx): State<AppContext>,
     Json(body): Json<QuickPrintPayload>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = quick_prints::Entity::find_by_id(qp_id)
         .filter(quick_prints::Column::RouterId.eq(router_id))
         .one(&ctx.db)
@@ -132,10 +139,12 @@ async fn update_quick_print(
 }
 
 async fn delete_quick_print(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, qp_id)): Path<(i32, i32)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let res = quick_prints::Entity::delete_many()
         .filter(quick_prints::Column::Id.eq(qp_id))
         .filter(quick_prints::Column::RouterId.eq(router_id))
@@ -148,10 +157,12 @@ async fn delete_quick_print(
 }
 
 async fn execute_quick_print(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, qp_id)): Path<(i32, i32)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let qp = quick_prints::Entity::find_by_id(qp_id)
         .filter(quick_prints::Column::RouterId.eq(router_id))
         .one(&ctx.db)
@@ -238,10 +249,12 @@ async fn execute_quick_print(
 }
 
 async fn list_batches(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let items = crate::models::voucher_batches::Entity::find()
         .filter(crate::models::voucher_batches::Column::RouterId.eq(router_id))
         .order_by_desc(crate::models::voucher_batches::Column::Id)

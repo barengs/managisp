@@ -1,15 +1,17 @@
 use chrono::Utc;
-use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use loco_rs::prelude::*;
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Set};
 use serde::Deserialize;
 use std::collections::HashMap;
 
 use crate::{
-    models::{app_settings, users, voucher_templates},
+    models::{app_settings, voucher_templates},
     seed::{
         DEFAULT_TEMPLATE_CSS, DEFAULT_TEMPLATE_HTML, SMALL_TEMPLATE_CSS, SMALL_TEMPLATE_HTML,
         THERMAL_TEMPLATE_CSS, THERMAL_TEMPLATE_HTML,
     },
+    services::saas_service::seed_tenant_defaults,
+    tenant_ctx::TenantAuth,
 };
 
 #[derive(Deserialize)]
@@ -26,11 +28,11 @@ pub struct UpdateTemplateReq {
     pub css_body: String,
 }
 
-async fn get_settings(
-    _auth: auth_ext::JWTWithUser<users::Model>,
-    State(ctx): State<AppContext>,
-) -> Result<Response> {
-    let rows = app_settings::Entity::find().all(&ctx.db).await?;
+async fn get_settings(auth: TenantAuth, State(ctx): State<AppContext>) -> Result<Response> {
+    let rows = app_settings::Entity::find()
+        .filter(app_settings::Column::TenantId.eq(auth.tenant_id()))
+        .all(&ctx.db)
+        .await?;
     let mut map: HashMap<String, String> = HashMap::new();
     for r in rows {
         map.insert(r.key, r.value);
@@ -39,10 +41,11 @@ async fn get_settings(
 }
 
 async fn update_settings(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<UpdateSettingsReq>,
 ) -> Result<Response> {
+    auth.require_active()?;
     let now = Utc::now().fixed_offset();
     for (k, val_opt) in [
         ("theme", body.theme),
@@ -51,6 +54,7 @@ async fn update_settings(
     ] {
         if let Some(val) = val_opt {
             if let Some(existing) = app_settings::Entity::find()
+                .filter(app_settings::Column::TenantId.eq(auth.tenant_id()))
                 .filter(app_settings::Column::Key.eq(k))
                 .one(&ctx.db)
                 .await?
@@ -61,6 +65,7 @@ async fn update_settings(
                 am.update(&ctx.db).await?;
             } else {
                 app_settings::ActiveModel {
+                    tenant_id: Set(auth.tenant_id()),
                     key: Set(k.to_string()),
                     value: Set(val),
                     updated_at: Set(now),
@@ -71,27 +76,35 @@ async fn update_settings(
             }
         }
     }
-    get_settings(_auth, State(ctx)).await
+    get_settings(auth, State(ctx)).await
 }
 
-async fn list_templates(
-    _auth: auth_ext::JWTWithUser<users::Model>,
-    State(ctx): State<AppContext>,
-) -> Result<Response> {
-    let items = voucher_templates::Entity::find()
+async fn list_templates(auth: TenantAuth, State(ctx): State<AppContext>) -> Result<Response> {
+    let mut items = voucher_templates::Entity::find()
+        .filter(voucher_templates::Column::TenantId.eq(auth.tenant_id()))
         .order_by_asc(voucher_templates::Column::Id)
         .all(&ctx.db)
         .await?;
+    if items.is_empty() {
+        let _ = seed_tenant_defaults(&ctx.db, auth.tenant_id()).await;
+        items = voucher_templates::Entity::find()
+            .filter(voucher_templates::Column::TenantId.eq(auth.tenant_id()))
+            .order_by_asc(voucher_templates::Column::Id)
+            .all(&ctx.db)
+            .await?;
+    }
     format::json(items)
 }
 
 async fn update_template(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(slug): Path<String>,
     State(ctx): State<AppContext>,
     Json(body): Json<UpdateTemplateReq>,
 ) -> Result<Response> {
+    auth.require_active()?;
     let tpl = voucher_templates::Entity::find()
+        .filter(voucher_templates::Column::TenantId.eq(auth.tenant_id()))
         .filter(voucher_templates::Column::Slug.eq(&slug))
         .one(&ctx.db)
         .await?
@@ -109,11 +122,13 @@ async fn update_template(
 }
 
 async fn reset_template(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(slug): Path<String>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
     let tpl = voucher_templates::Entity::find()
+        .filter(voucher_templates::Column::TenantId.eq(auth.tenant_id()))
         .filter(voucher_templates::Column::Slug.eq(&slug))
         .one(&ctx.db)
         .await?

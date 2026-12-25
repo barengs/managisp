@@ -1,6 +1,6 @@
 use axum::{extract::Query, http::StatusCode};
 use chrono::Utc;
-use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
+use loco_rs::prelude::*;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Set,
 };
@@ -9,12 +9,13 @@ use std::collections::HashMap;
 
 use crate::{
     crypto::{decrypt_secret, encrypt_secret},
-    models::{olt_devices, olt_onus, ppp_secrets, users},
+    models::{olt_devices, olt_onus, ppp_secrets},
     olt::{
         telnet::{olt_session_lock, TelnetClient},
         vendors::{poll_olt_device, pre_commands_for_vendor, test_olt_connection, vendor_catalog},
         OltVendor,
     },
+    tenant_ctx::TenantAuth,
 };
 
 fn bad_request(msg: impl Into<String>) -> Result<Response> {
@@ -58,19 +59,22 @@ pub struct CliCommandPayload {
     pub command: String,
 }
 
-async fn list_vendors(
-    _auth: auth_ext::JWTWithUser<users::Model>,
-) -> Result<Response> {
+async fn list_vendors(auth: TenantAuth) -> Result<Response> {
+    auth.require_module("olt")?;
     format::json(vendor_catalog())
 }
 
 async fn list_olts(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Query(q): Query<OltQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
-    let mut sel = olt_devices::Entity::find().order_by_asc(olt_devices::Column::Id);
+    auth.require_module("olt")?;
+    let mut sel = olt_devices::Entity::find()
+        .filter(olt_devices::Column::TenantId.eq(auth.tenant_id()))
+        .order_by_asc(olt_devices::Column::Id);
     if let Some(rid) = q.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
         sel = sel.filter(olt_devices::Column::RouterId.eq(rid));
     }
     let rows = sel.all(&ctx.db).await?;
@@ -78,10 +82,16 @@ async fn list_olts(
 }
 
 async fn create_olt(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<OltDevicePayload>,
 ) -> Result<Response> {
+    auth.require_module("olt")?;
+    auth.check_quota(&ctx.db, "olt").await?;
+    let rid_opt = body.router_id.filter(|&r| r > 0);
+    if let Some(rid) = rid_opt {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
     let name = body.name.trim().to_string();
     let host = body.host.trim().to_string();
     if name.is_empty() || host.is_empty() {
@@ -98,7 +108,8 @@ async fn create_olt(
     let now = Utc::now().fixed_offset();
 
     let created = olt_devices::ActiveModel {
-        router_id: Set(body.router_id.filter(|&r| r > 0)),
+        tenant_id: Set(auth.tenant_id()),
+        router_id: Set(rid_opt),
         name: Set(name),
         vendor: Set(vendor.id().to_string()),
         pon_mode: Set(body.pon_mode.unwrap_or_else(|| "GPON".into())),
@@ -132,12 +143,18 @@ async fn create_olt(
 }
 
 async fn update_olt(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<OltDevicePayload>,
 ) -> Result<Response> {
+    auth.require_module("olt")?;
+    let rid_opt = body.router_id.filter(|&r| r > 0);
+    if let Some(rid) = rid_opt {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
     let existing = olt_devices::Entity::find_by_id(id)
+        .filter(olt_devices::Column::TenantId.eq(auth.tenant_id()))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -199,10 +216,16 @@ async fn update_olt(
 }
 
 async fn delete_olt(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("olt")?;
+    let _ = olt_devices::Entity::find_by_id(id)
+        .filter(olt_devices::Column::TenantId.eq(auth.tenant_id()))
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
     olt_onus::Entity::delete_many()
         .filter(olt_onus::Column::OltId.eq(id))
         .exec(&ctx.db)
@@ -215,11 +238,13 @@ async fn delete_olt(
 }
 
 async fn test_olt(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("olt")?;
     let olt = olt_devices::Entity::find_by_id(id)
+        .filter(olt_devices::Column::TenantId.eq(auth.tenant_id()))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -257,11 +282,13 @@ async fn test_olt(
 }
 
 async fn sync_olt(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("olt")?;
     let olt = olt_devices::Entity::find_by_id(id)
+        .filter(olt_devices::Column::TenantId.eq(auth.tenant_id()))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -365,11 +392,13 @@ async fn sync_olt(
 }
 
 async fn list_olt_onus(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("olt")?;
     let olt = olt_devices::Entity::find_by_id(id)
+        .filter(olt_devices::Column::TenantId.eq(auth.tenant_id()))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -423,12 +452,18 @@ async fn list_olt_onus(
 }
 
 async fn bind_onu_secret(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(onu_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<BindOnuPayload>,
 ) -> Result<Response> {
+    auth.require_module("olt")?;
     let existing = olt_onus::Entity::find_by_id(onu_id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let _owner_olt = olt_devices::Entity::find_by_id(existing.olt_id)
+        .filter(olt_devices::Column::TenantId.eq(auth.tenant_id()))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -441,11 +476,12 @@ async fn bind_onu_secret(
 }
 
 async fn exec_olt_cli(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<CliCommandPayload>,
 ) -> Result<Response> {
+    auth.require_module("olt")?;
     let cmd = body.command.trim();
     if cmd.is_empty() {
         return bad_request("Perintah CLI tidak boleh kosong");
@@ -456,6 +492,7 @@ async fn exec_olt_cli(
     }
 
     let olt = olt_devices::Entity::find_by_id(id)
+        .filter(olt_devices::Column::TenantId.eq(auth.tenant_id()))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;

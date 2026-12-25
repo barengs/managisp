@@ -1,6 +1,6 @@
 use axum::http::StatusCode;
 use chrono::Utc;
-use loco_rs::{controller::extractor::auth as auth_ext, hash, prelude::*};
+use loco_rs::{hash, prelude::*};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
     QueryOrder, Set, TransactionTrait,
@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 use crate::{
     models::{app_menus, app_roles, role_menu_permissions, users},
-    services::rbac_service::{ensure_default_rbac, user_has_rbac_management},
+    services::rbac_service::{ensure_default_rbac_for_tenant, user_has_rbac_management},
+    tenant_ctx::TenantAuth,
 };
 
 fn bad_request(msg: impl Into<String>) -> Result<Response> {
@@ -44,6 +45,7 @@ async fn check_rbac_admin(db: &DatabaseConnection, user: &users::Model) -> Resul
 pub struct CreateUserPayload {
     pub username: String,
     pub password: String,
+    pub confirm_password: Option<String>,
     pub role: String,
     pub full_name: Option<String>,
     pub phone: Option<String>,
@@ -54,6 +56,7 @@ pub struct CreateUserPayload {
 pub struct UpdateUserPayload {
     pub username: Option<String>,
     pub password: Option<String>,
+    pub confirm_password: Option<String>,
     pub role: Option<String>,
     pub full_name: Option<String>,
     pub phone: Option<String>,
@@ -108,15 +111,14 @@ pub struct SaveMatrixPayload {
 }
 
 // ---- USER MANAGEMENT ----
-async fn list_users(
-    auth: auth_ext::JWTWithUser<users::Model>,
-    State(ctx): State<AppContext>,
-) -> Result<Response> {
+async fn list_users(auth: TenantAuth, State(ctx): State<AppContext>) -> Result<Response> {
+    auth.require_module("rbac")?;
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
-    ensure_default_rbac(&ctx.db).await?;
+    ensure_default_rbac_for_tenant(&ctx.db, auth.tenant_id()).await?;
     let rows = users::Entity::find()
+        .filter(users::Column::TenantId.eq(auth.tenant_id()))
         .order_by_asc(users::Column::Id)
         .all(&ctx.db)
         .await?;
@@ -124,33 +126,41 @@ async fn list_users(
 }
 
 async fn create_user(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<CreateUserPayload>,
 ) -> Result<Response> {
+    auth.require_module("rbac")?;
+    auth.check_quota(&ctx.db, "staff").await?;
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
-    ensure_default_rbac(&ctx.db).await?;
+    let tid = auth.tenant_id();
+    ensure_default_rbac_for_tenant(&ctx.db, tid).await?;
 
     let username = body.username.trim().to_string();
     if username.len() < 3 {
         return bad_request("Username minimal 3 karakter");
     }
-    if body.password.len() < 4 {
-        return bad_request("Password minimal 4 karakter");
+    if let Err(Error::BadRequest(msg)) = crate::services::saas_service::validate_password_with_confirm(
+        &body.password,
+        body.confirm_password.as_deref(),
+    ) {
+        return bad_request(msg);
     }
     if users::Entity::find()
+        .filter(users::Column::TenantId.eq(tid))
         .filter(users::Column::Username.eq(&username))
         .one(&ctx.db)
         .await?
         .is_some()
     {
-        return bad_request("Username sudah digunakan");
+        return bad_request("Username sudah digunakan di perusahaan ini");
     }
 
     let role_slug = body.role.trim().to_lowercase();
     if app_roles::Entity::find()
+        .filter(app_roles::Column::TenantId.eq(tid))
         .filter(app_roles::Column::Slug.eq(&role_slug))
         .one(&ctx.db)
         .await?
@@ -162,6 +172,8 @@ async fn create_user(
     let now = Utc::now().fixed_offset();
     let pw_hash = hash::hash_password(&body.password)?;
     let created = users::ActiveModel {
+        tenant_id: Set(tid),
+        is_platform_admin: Set(false),
         pid: Set(Uuid::new_v4().to_string()),
         username: Set(username),
         password_hash: Set(pw_hash),
@@ -180,15 +192,18 @@ async fn create_user(
 }
 
 async fn update_user(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<UpdateUserPayload>,
 ) -> Result<Response> {
+    auth.require_module("rbac")?;
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
+    let tid = auth.tenant_id();
     let existing = users::Entity::find_by_id(id)
+        .filter(users::Column::TenantId.eq(tid))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -206,6 +221,7 @@ async fn update_user(
             return bad_request("Username minimal 3 karakter");
         }
         let dup = users::Entity::find()
+            .filter(users::Column::TenantId.eq(tid))
             .filter(users::Column::Username.eq(&trimmed))
             .one(&ctx.db)
             .await?;
@@ -219,6 +235,7 @@ async fn update_user(
     if let Some(r) = body.role {
         let slug = r.trim().to_lowercase();
         if app_roles::Entity::find()
+            .filter(app_roles::Column::TenantId.eq(tid))
             .filter(app_roles::Column::Slug.eq(&slug))
             .one(&ctx.db)
             .await?
@@ -231,12 +248,26 @@ async fn update_user(
         }
         am.role = Set(slug);
     }
-    if let Some(pw) = body.password.as_deref() {
-        if !pw.is_empty() {
-            if pw.len() < 4 {
-                return bad_request("Password baru minimal 4 karakter");
+    match body.password.as_deref().filter(|s| !s.is_empty()) {
+        Some(pw) => {
+            if let Err(Error::BadRequest(msg)) =
+                crate::services::saas_service::validate_password_with_confirm(
+                    pw,
+                    body.confirm_password.as_deref(),
+                )
+            {
+                return bad_request(msg);
             }
             am.password_hash = Set(hash::hash_password(pw)?);
+        }
+        None => {
+            if body
+                .confirm_password
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty())
+            {
+                return bad_request("Password baru harus diisi jika konfirmasi password diisi");
+            }
         }
     }
     if let Some(fnm) = body.full_name {
@@ -255,22 +286,26 @@ async fn update_user(
 }
 
 async fn delete_user(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("rbac")?;
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
     if id == auth.user.id {
         return bad_request("Tidak dapat menghapus akun yang sedang login");
     }
+    let tid = auth.tenant_id();
     let target = users::Entity::find_by_id(id)
+        .filter(users::Column::TenantId.eq(tid))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
     if target.role == "admin" {
         let admin_count = users::Entity::find()
+            .filter(users::Column::TenantId.eq(tid))
             .filter(users::Column::Role.eq("admin"))
             .count(&ctx.db)
             .await?;
@@ -283,14 +318,12 @@ async fn delete_user(
 }
 
 // ---- MENU MANAGEMENT ----
-async fn list_menus(
-    auth: auth_ext::JWTWithUser<users::Model>,
-    State(ctx): State<AppContext>,
-) -> Result<Response> {
+async fn list_menus(auth: TenantAuth, State(ctx): State<AppContext>) -> Result<Response> {
+    auth.require_module("rbac")?;
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
-    ensure_default_rbac(&ctx.db).await?;
+    ensure_default_rbac_for_tenant(&ctx.db, auth.tenant_id()).await?;
     let rows = app_menus::Entity::find()
         .order_by_asc(app_menus::Column::SortOrder)
         .order_by_asc(app_menus::Column::Id)
@@ -300,10 +333,13 @@ async fn list_menus(
 }
 
 async fn create_menu(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<MenuPayload>,
 ) -> Result<Response> {
+    if !auth.is_platform_admin() {
+        return forbidden("Hanya Super Admin Platform yang dapat menambah menu sistem global");
+    }
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
@@ -347,6 +383,7 @@ async fn create_menu(
 
     // Grant admin full access to the newly added menu
     if let Some(admin_role) = app_roles::Entity::find()
+        .filter(app_roles::Column::TenantId.eq(auth.tenant_id()))
         .filter(app_roles::Column::Slug.eq("admin"))
         .one(&ctx.db)
         .await?
@@ -368,11 +405,14 @@ async fn create_menu(
 }
 
 async fn update_menu(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<MenuPayload>,
 ) -> Result<Response> {
+    if !auth.is_platform_admin() {
+        return forbidden("Hanya Super Admin Platform yang dapat mengubah struktur menu global");
+    }
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
@@ -432,10 +472,13 @@ async fn update_menu(
 }
 
 async fn delete_menu(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    if !auth.is_platform_admin() {
+        return forbidden("Hanya Super Admin Platform yang dapat menghapus menu global");
+    }
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
@@ -480,10 +523,13 @@ pub fn validate_menu_hierarchy(links: &[(i32, Option<i32>)]) -> std::result::Res
 }
 
 async fn reorder_menus(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<ReorderMenusPayload>,
 ) -> Result<Response> {
+    if !auth.is_platform_admin() {
+        return forbidden("Hanya Super Admin Platform yang dapat mengurutkan menu global");
+    }
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
@@ -515,19 +561,22 @@ async fn reorder_menus(
 }
 
 // ---- ROLE MANAGEMENT ----
-async fn list_roles(
-    auth: auth_ext::JWTWithUser<users::Model>,
-    State(ctx): State<AppContext>,
-) -> Result<Response> {
+async fn list_roles(auth: TenantAuth, State(ctx): State<AppContext>) -> Result<Response> {
+    auth.require_module("rbac")?;
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
-    ensure_default_rbac(&ctx.db).await?;
+    let tid = auth.tenant_id();
+    ensure_default_rbac_for_tenant(&ctx.db, tid).await?;
     let roles = app_roles::Entity::find()
+        .filter(app_roles::Column::TenantId.eq(tid))
         .order_by_asc(app_roles::Column::Id)
         .all(&ctx.db)
         .await?;
-    let all_users = users::Entity::find().all(&ctx.db).await?;
+    let all_users = users::Entity::find()
+        .filter(users::Column::TenantId.eq(tid))
+        .all(&ctx.db)
+        .await?;
     let mut counts: HashMap<String, usize> = HashMap::new();
     for u in all_users {
         *counts.entry(u.role).or_default() += 1;
@@ -553,13 +602,15 @@ async fn list_roles(
 }
 
 async fn create_role(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<RolePayload>,
 ) -> Result<Response> {
+    auth.require_module("rbac")?;
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
+    let tid = auth.tenant_id();
     let slug = body
         .slug
         .unwrap_or_else(|| body.name.clone())
@@ -575,6 +626,7 @@ async fn create_role(
         return bad_request("Slug dan nama role wajib diisi");
     }
     if app_roles::Entity::find()
+        .filter(app_roles::Column::TenantId.eq(tid))
         .filter(app_roles::Column::Slug.eq(&slug))
         .one(&ctx.db)
         .await?
@@ -585,6 +637,7 @@ async fn create_role(
 
     let now = Utc::now().fixed_offset();
     let created = app_roles::ActiveModel {
+        tenant_id: Set(tid),
         slug: Set(slug),
         name: Set(name),
         description: Set(body.description.unwrap_or_default()),
@@ -600,15 +653,17 @@ async fn create_role(
 }
 
 async fn update_role(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<RolePayload>,
 ) -> Result<Response> {
+    auth.require_module("rbac")?;
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
     let existing = app_roles::Entity::find_by_id(id)
+        .filter(app_roles::Column::TenantId.eq(auth.tenant_id()))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -624,14 +679,17 @@ async fn update_role(
 }
 
 async fn delete_role(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("rbac")?;
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
+    let tid = auth.tenant_id();
     let existing = app_roles::Entity::find_by_id(id)
+        .filter(app_roles::Column::TenantId.eq(tid))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -639,6 +697,7 @@ async fn delete_role(
         return bad_request("Role sistem bawaan (admin) tidak dapat dihapus");
     }
     let used = users::Entity::find()
+        .filter(users::Column::TenantId.eq(tid))
         .filter(users::Column::Role.eq(&existing.slug))
         .count(&ctx.db)
         .await?;
@@ -654,24 +713,32 @@ async fn delete_role(
 }
 
 // ---- ROLE MATRIX ----
-async fn get_role_matrix(
-    auth: auth_ext::JWTWithUser<users::Model>,
-    State(ctx): State<AppContext>,
-) -> Result<Response> {
+async fn get_role_matrix(auth: TenantAuth, State(ctx): State<AppContext>) -> Result<Response> {
+    auth.require_module("rbac")?;
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
-    ensure_default_rbac(&ctx.db).await?;
+    let tid = auth.tenant_id();
+    ensure_default_rbac_for_tenant(&ctx.db, tid).await?;
     let roles = app_roles::Entity::find()
+        .filter(app_roles::Column::TenantId.eq(tid))
         .order_by_asc(app_roles::Column::Id)
         .all(&ctx.db)
         .await?;
+    let role_ids: Vec<i32> = roles.iter().map(|r| r.id).collect();
     let menus = app_menus::Entity::find()
         .order_by_asc(app_menus::Column::SortOrder)
         .order_by_asc(app_menus::Column::Id)
         .all(&ctx.db)
         .await?;
-    let permissions = role_menu_permissions::Entity::find().all(&ctx.db).await?;
+    let permissions = if role_ids.is_empty() {
+        Vec::new()
+    } else {
+        role_menu_permissions::Entity::find()
+            .filter(role_menu_permissions::Column::RoleId.is_in(role_ids))
+            .all(&ctx.db)
+            .await?
+    };
 
     format::json(serde_json::json!({
         "roles": roles,
@@ -681,20 +748,26 @@ async fn get_role_matrix(
 }
 
 async fn save_role_matrix(
-    auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<SaveMatrixPayload>,
 ) -> Result<Response> {
+    auth.require_module("rbac")?;
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
-    let admin_role_id = app_roles::Entity::find()
-        .filter(app_roles::Column::Slug.eq("admin"))
-        .one(&ctx.db)
-        .await?
+    let tid = auth.tenant_id();
+    let tenant_roles = app_roles::Entity::find()
+        .filter(app_roles::Column::TenantId.eq(tid))
+        .all(&ctx.db)
+        .await?;
+    let valid_role_ids: std::collections::HashSet<i32> = tenant_roles.iter().map(|r| r.id).collect();
+    let admin_role_id = tenant_roles
+        .into_iter()
+        .find(|r| r.slug == "admin")
         .map(|r| r.id);
     let protected_menu_ids: Vec<i32> = app_menus::Entity::find()
-        .filter(app_menus::Column::Code.is_in(["rbac", "settings"]))
+        .filter(app_menus::Column::Code.is_in(["rbac", "settings", "subscription"]))
         .all(&ctx.db)
         .await?
         .into_iter()
@@ -702,13 +775,24 @@ async fn save_role_matrix(
         .collect();
 
     let txn = ctx.db.begin().await?;
-    let existing = role_menu_permissions::Entity::find().all(&txn).await?;
+    let role_id_list: Vec<i32> = valid_role_ids.iter().copied().collect();
+    let existing = if role_id_list.is_empty() {
+        Vec::new()
+    } else {
+        role_menu_permissions::Entity::find()
+            .filter(role_menu_permissions::Column::RoleId.is_in(role_id_list))
+            .all(&txn)
+            .await?
+    };
     let mut by_key: HashMap<(i32, i32), role_menu_permissions::Model> = existing
         .into_iter()
         .map(|p| ((p.role_id, p.menu_id), p))
         .collect();
 
     for item in body.items {
+        if !valid_role_ids.contains(&item.role_id) {
+            continue;
+        }
         let is_locked_admin_cell = admin_role_id == Some(item.role_id)
             && protected_menu_ids.contains(&item.menu_id);
         let cv = if is_locked_admin_cell { true } else { item.can_view };

@@ -1,5 +1,5 @@
 use chrono::Utc;
-use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
+use loco_rs::prelude::*;
 use rand::Rng;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
@@ -10,11 +10,12 @@ use crate::{
         format::{format_bytes, format_dtm, generate_voucher_credentials},
         scripts::build_profile_on_login,
     },
-    models::{hotspot_profiles, hotspot_vouchers, routers, users, voucher_batches},
+    models::{hotspot_profiles, hotspot_vouchers, routers, voucher_batches},
     services::{
         router_conn::connect_router,
         sync_service::{sync_router, upsert_profile_scheduler},
     },
+    tenant_ctx::TenantAuth,
 };
 
 #[derive(Deserialize)]
@@ -149,11 +150,13 @@ async fn find_local_voucher(
 }
 
 async fn list_profiles(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     Query(q): Query<ProfileFilterQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     if q.refresh.unwrap_or(false) {
         let _ = sync_router(&ctx.db, router_id).await;
     }
@@ -222,11 +225,13 @@ async fn list_profiles(
 }
 
 async fn create_profile(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<ProfilePayload>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let name = body.name.trim().replace(' ', "-");
     if name.is_empty() {
         return bad_request("Profile name cannot be empty");
@@ -306,11 +311,13 @@ async fn create_profile(
 }
 
 async fn update_profile(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, profile_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
     Json(body): Json<ProfilePayload>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_profile(&ctx.db, router_id, &profile_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -388,10 +395,12 @@ async fn update_profile(
 }
 
 async fn delete_profile(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, profile_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_profile(&ctx.db, router_id, &profile_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -429,11 +438,13 @@ async fn delete_profile(
 }
 
 async fn list_users(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     Query(q): Query<UserFilterQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     if q.refresh.unwrap_or(false) {
         let _ = sync_router(&ctx.db, router_id).await;
     }
@@ -481,11 +492,13 @@ async fn list_users(
 }
 
 async fn create_user(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<CreateHotspotUserReq>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let mode_prefix = if body.name == body.password { "vc-" } else { "up-" };
     let raw_comment = body.comment.unwrap_or_default();
     let final_comment = if raw_comment.starts_with("vc-") || raw_comment.starts_with("up-") {
@@ -560,11 +573,13 @@ async fn create_user(
 }
 
 async fn update_user(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, user_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
     Json(body): Json<UpdateHotspotUserReq>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_voucher(&ctx.db, router_id, &user_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -631,11 +646,13 @@ async fn update_user(
 }
 
 async fn generate_vouchers(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<GenerateVouchersReq>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let qty = body.qty.clamp(1, 500);
     let now = Utc::now().fixed_offset();
 
@@ -812,10 +829,12 @@ async fn delete_user_record(
 }
 
 async fn delete_user(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, user_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_voucher(&ctx.db, router_id, &user_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -825,11 +844,13 @@ async fn delete_user(
 }
 
 async fn toggle_user(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, user_key)): Path<(i32, String)>,
     Query(q): Query<HashMap<String, String>>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_voucher(&ctx.db, router_id, &user_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -872,10 +893,12 @@ async fn toggle_user(
 }
 
 async fn reset_user(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, user_key)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let existing = find_local_voucher(&ctx.db, router_id, &user_key)
         .await?
         .ok_or(Error::NotFound)?;
@@ -929,11 +952,13 @@ async fn reset_user(
 }
 
 async fn remove_by_comment(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     Query(q): Query<HashMap<String, String>>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let comment = q.get("comment").cloned().unwrap_or_default();
     if comment.is_empty() {
         return bad_request("Missing comment query param");
@@ -956,10 +981,12 @@ async fn remove_by_comment(
 }
 
 async fn remove_expired(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let expired = hotspot_vouchers::Entity::find()
         .filter(hotspot_vouchers::Column::RouterId.eq(router_id))
         .filter(hotspot_vouchers::Column::LimitUptime.eq("1s"))
@@ -976,11 +1003,13 @@ async fn remove_expired(
 }
 
 async fn bulk_remove_users(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<BulkIdsReq>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let mut cli_opt = connect_router(&ctx.db, router_id).await.ok().map(|(_, c)| c);
     let mut removed = 0usize;
     for key in body.ids {
@@ -993,11 +1022,13 @@ async fn bulk_remove_users(
 }
 
 async fn list_active(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     Query(q): Query<HashMap<String, String>>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let rows = if let Some(srv) = q.get("server").filter(|s| !s.is_empty()) {
         cli.comm("/ip/hotspot/active/print", &[("?server", srv)]).await
@@ -1030,10 +1061,12 @@ async fn list_active(
 }
 
 async fn kick_active(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, active_id)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     if let Ok(rows) = cli.comm("/ip/hotspot/active/print", &[("?.id", &active_id)]).await {
         if let Some(uname) = rows.first().and_then(|r| r.get("user")) {
@@ -1053,11 +1086,13 @@ async fn kick_active(
 }
 
 async fn list_hosts(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     Query(q): Query<HashMap<String, String>>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let rows = match q.get("filter").map(String::as_str) {
         Some("authorized") => cli.comm("/ip/hotspot/host/print", &[("?authorized", "yes")]).await,
@@ -1069,10 +1104,12 @@ async fn list_hosts(
 }
 
 async fn remove_host(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, host_id)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     cli.comm("/ip/hotspot/host/remove", &[(".id", &host_id)])
         .await
@@ -1081,21 +1118,25 @@ async fn remove_host(
 }
 
 async fn list_ip_bindings(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let rows = cli.comm("/ip/hotspot/ip-binding/print", &[]).await.map_err(|e| Error::BadRequest(e.to_string()))?;
     format::json(rows)
 }
 
 async fn toggle_ip_binding(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, binding_id)): Path<(i32, String)>,
     Query(q): Query<HashMap<String, String>>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let disabled = if q.get("disabled").is_some_and(|v| v == "true") {
         "yes"
@@ -1109,11 +1150,13 @@ async fn toggle_ip_binding(
 }
 
 async fn remove_ip_binding(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, binding_id)): Path<(i32, String)>,
     Query(q): Query<HashMap<String, String>>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     cli.comm("/ip/hotspot/ip-binding/remove", &[(".id", &binding_id)])
         .await
@@ -1148,20 +1191,24 @@ async fn remove_ip_binding(
 }
 
 async fn list_cookies(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let rows = cli.comm("/ip/hotspot/cookie/print", &[]).await.map_err(|e| Error::BadRequest(e.to_string()))?;
     format::json(rows)
 }
 
 async fn remove_cookie(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, cookie_id)): Path<(i32, String)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     cli.comm("/ip/hotspot/cookie/remove", &[(".id", &cookie_id)])
         .await
@@ -1170,10 +1217,12 @@ async fn remove_cookie(
 }
 
 async fn list_logs(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let rows = cli
         .comm("/log/print", &[("?topics", "hotspot,info,debug")])

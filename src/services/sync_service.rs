@@ -17,7 +17,7 @@ use crate::{
         },
         RouterosClient,
     },
-    models::{hotspot_profiles, hotspot_vouchers, ppp_profiles, ppp_secrets, routers, sales_records},
+    models::{hotspot_profiles, hotspot_vouchers, ppp_profiles, ppp_secrets, routers, sales_records, tenants},
     services::router_conn::connect_router,
 };
 
@@ -818,6 +818,11 @@ pub fn spawn_auto_sync_loop(db: DatabaseConnection) {
             for r in all_routers {
                 if r.sync_interval_sec <= 0 {
                     continue;
+                }
+                if let Ok(Some(t)) = tenants::Entity::find_by_id(r.tenant_id).one(&db).await {
+                    if t.status == "suspended" && t.id != 1 {
+                        continue;
+                    }
                 }
                 let due = match r.last_synced_at {
                     None => true,

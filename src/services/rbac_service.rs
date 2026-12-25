@@ -41,6 +41,7 @@ fn default_menus() -> &'static [(&'static str, &'static str, &'static str, &'sta
         ("finance", "Transaksi Keuangan", "Manajemen", "/finance", "Wallet", 40),
         ("rbac", "User, Menu & Role Matrix", "Manajemen", "/rbac", "UserCog", 50),
         ("notifications", "Setting WA & Telegram", "Manajemen", "/notifications", "MessageSquare", 55),
+        ("subscription", "Langganan & Paket", "Manajemen", "/subscription", "CreditCard", 58),
         ("settings", "Admin & Templates", "Manajemen", "/settings", "Settings", 60),
         ("finance_types", "Jenis Transaksi", "Master Data Keuangan", "/finance/master?tab=types", "Tags", 110),
         ("finance_coa", "Master COA (Akun)", "Master Data Keuangan", "/finance/master?tab=coa", "BookOpen", 120),
@@ -88,9 +89,16 @@ fn preset_allow(role_slug: &str, menu_code: &str) -> (bool, bool, bool, bool) {
 }
 
 pub async fn ensure_default_rbac(db: &DatabaseConnection) -> Result<()> {
+    ensure_default_rbac_for_tenant(db, 1).await
+}
+
+pub async fn ensure_default_rbac_for_tenant(db: &DatabaseConnection, tenant_id: i32) -> Result<()> {
     let now = Utc::now().fixed_offset();
 
-    let existing_roles = app_roles::Entity::find().all(db).await?;
+    let existing_roles = app_roles::Entity::find()
+        .filter(app_roles::Column::TenantId.eq(tenant_id))
+        .all(db)
+        .await?;
     let mut role_map: HashMap<String, app_roles::Model> = existing_roles
         .into_iter()
         .map(|r| (r.slug.clone(), r))
@@ -99,6 +107,7 @@ pub async fn ensure_default_rbac(db: &DatabaseConnection) -> Result<()> {
     for &(slug, name, desc, is_sys) in default_roles() {
         if !role_map.contains_key(slug) {
             let inserted = app_roles::ActiveModel {
+                tenant_id: Set(tenant_id),
                 slug: Set(slug.into()),
                 name: Set(name.into()),
                 description: Set(desc.into()),
@@ -179,8 +188,17 @@ pub async fn get_effective_menu_permissions(
     db: &DatabaseConnection,
     role_slug: &str,
 ) -> Result<Vec<EffectiveMenuPermission>> {
-    ensure_default_rbac(db).await?;
+    get_effective_menu_permissions_for_tenant(db, 1, role_slug).await
+}
+
+pub async fn get_effective_menu_permissions_for_tenant(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    role_slug: &str,
+) -> Result<Vec<EffectiveMenuPermission>> {
+    ensure_default_rbac_for_tenant(db, tenant_id).await?;
     let role_opt = app_roles::Entity::find()
+        .filter(app_roles::Column::TenantId.eq(tenant_id))
         .filter(app_roles::Column::Slug.eq(role_slug))
         .one(db)
         .await?;
@@ -210,7 +228,7 @@ pub async fn get_effective_menu_permissions(
         .into_iter()
         .map(|m| {
             let p = perm_map.get(&m.id);
-            let safety_admin = is_admin && (m.code == "rbac" || m.code == "settings");
+            let safety_admin = is_admin && (m.code == "rbac" || m.code == "settings" || m.code == "subscription");
             EffectiveMenuPermission {
                 menu_id: m.id,
                 parent_id: m.parent_id,
@@ -233,7 +251,7 @@ pub async fn user_has_rbac_management(db: &DatabaseConnection, user: &users::Mod
     if user.role.eq_ignore_ascii_case("admin") {
         return Ok(true);
     }
-    let perms = get_effective_menu_permissions(db, &user.role).await?;
+    let perms = get_effective_menu_permissions_for_tenant(db, user.tenant_id, &user.role).await?;
     Ok(perms.into_iter().any(|p| p.code == "rbac" && (p.can_view || p.can_edit)))
 }
 

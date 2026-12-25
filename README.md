@@ -60,10 +60,12 @@ cargo run -- start
 cd frontend && npm install && npm run dev
 ```
 
-## Build Produksi
+## Build Produksi & Deploy VPS
 
 ```bash
 cd frontend && npm run build
 cd .. && cargo build --release
 ./target/release/main start -e production
 ```
+
+Untuk panduan deploy otomatis ke VPS menggunakan **GitHub Actions CI/CD**, **systemd**, dan **Nginx + SSL**, lihat [DEPLOY.md](./DEPLOY.md).

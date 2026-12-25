@@ -12,7 +12,7 @@ use crate::{
     models::{
         accounting_periods, customer_invoices, customer_payments, finance_accounts,
         journal_entries, journal_lines, ppp_isolir_settings, ppp_profiles, ppp_secrets,
-        sales_records, transaction_types,
+        routers, sales_records, tenants, transaction_types,
     },
     services::isolir_service::{
         compute_next_paid_until, evaluate_billing_status, get_or_create_isolir_settings,
@@ -32,6 +32,10 @@ pub const CODE_REV_INSTALL: &str = "4103";
 pub const CODE_REV_DISCOUNT: &str = "4104";
 
 pub async fn ensure_default_coa(db: &DatabaseConnection) -> Result<()> {
+    ensure_default_coa_for_tenant(db, 1).await
+}
+
+pub async fn ensure_default_coa_for_tenant(db: &DatabaseConnection, tenant_id: i32) -> Result<()> {
     // Standar Hirarki COA (SAK): Level 1 Golongan -> Level 2 Sub-Golongan -> Level 3 Akun Detail (Posting)
     let defaults: &[(&str, &str, &str, &str, Option<&str>, i32, bool, bool, bool)] = &[
         // Level 1: Golongan Akun Utama (Header)
@@ -69,7 +73,10 @@ pub async fn ensure_default_coa(db: &DatabaseConnection) -> Result<()> {
         ("5105", "Beban Operasional & BBM", "expense", "debit", Some("5100"), 3, false, false, false),
     ];
 
-    let existing_rows = finance_accounts::Entity::find().all(db).await?;
+    let existing_rows = finance_accounts::Entity::find()
+        .filter(finance_accounts::Column::TenantId.eq(tenant_id))
+        .all(db)
+        .await?;
     let mut by_code: HashMap<String, finance_accounts::Model> = existing_rows
         .into_iter()
         .map(|a| (a.code.clone(), a))
@@ -94,6 +101,7 @@ pub async fn ensure_default_coa(db: &DatabaseConnection) -> Result<()> {
             }
         } else {
             let inserted = finance_accounts::ActiveModel {
+                tenant_id: Set(tenant_id),
                 parent_id: Set(parent_id),
                 level: Set(level),
                 code: Set(code.to_string()),
@@ -116,8 +124,16 @@ pub async fn ensure_default_coa(db: &DatabaseConnection) -> Result<()> {
 }
 
 pub async fn ensure_default_transaction_types(db: &DatabaseConnection) -> Result<()> {
-    ensure_default_coa(db).await?;
+    ensure_default_transaction_types_for_tenant(db, 1).await
+}
+
+pub async fn ensure_default_transaction_types_for_tenant(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+) -> Result<()> {
+    ensure_default_coa_for_tenant(db, tenant_id).await?;
     let accs: HashMap<String, i32> = finance_accounts::Entity::find()
+        .filter(finance_accounts::Column::TenantId.eq(tenant_id))
         .all(db)
         .await?
         .into_iter()
@@ -140,12 +156,14 @@ pub async fn ensure_default_transaction_types(db: &DatabaseConnection) -> Result
     let now = Utc::now().fixed_offset();
     for (code, name, cat, deb_code, cred_code, tpl) in defaults {
         let exists = transaction_types::Entity::find()
+            .filter(transaction_types::Column::TenantId.eq(tenant_id))
             .filter(transaction_types::Column::Code.eq(code))
             .one(db)
             .await?;
         if exists.is_none() {
             if let (Some(&deb_id), Some(&cred_id)) = (accs.get(deb_code), accs.get(cred_code)) {
                 transaction_types::ActiveModel {
+                    tenant_id: Set(tenant_id),
                     code: Set(code.to_string()),
                     name: Set(name.to_string()),
                     category: Set(cat.to_string()),
@@ -165,11 +183,21 @@ pub async fn ensure_default_transaction_types(db: &DatabaseConnection) -> Result
     Ok(())
 }
 
+async fn router_tenant_id(db: &DatabaseConnection, router_id: i32) -> Result<i32> {
+    let r = routers::Entity::find_by_id(router_id)
+        .one(db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    Ok(r.tenant_id)
+}
+
 async fn get_account_by_code(
     txn: &DatabaseTransaction,
+    tenant_id: i32,
     code: &str,
 ) -> Result<finance_accounts::Model> {
     finance_accounts::Entity::find()
+        .filter(finance_accounts::Column::TenantId.eq(tenant_id))
         .filter(finance_accounts::Column::Code.eq(code))
         .one(txn)
         .await?
@@ -193,8 +221,13 @@ pub fn period_key_from_date(entry_date: &str) -> Result<String> {
     Ok(entry_date[..7].to_string())
 }
 
-async fn check_period_open(txn: &DatabaseTransaction, period_key: &str) -> Result<()> {
+async fn check_period_open(
+    txn: &DatabaseTransaction,
+    tenant_id: i32,
+    period_key: &str,
+) -> Result<()> {
     if let Some(p) = accounting_periods::Entity::find()
+        .filter(accounting_periods::Column::TenantId.eq(tenant_id))
         .filter(accounting_periods::Column::PeriodKey.eq(period_key))
         .one(txn)
         .await?
@@ -224,6 +257,7 @@ pub struct JournalLineInput {
 
 #[derive(Debug, Clone)]
 pub struct PostJournalRequest {
+    pub tenant_id: i32,
     pub router_id: Option<i32>,
     pub entry_date: String,
     pub description: String,
@@ -277,11 +311,12 @@ pub async fn post_journal_in_txn(
     req: PostJournalRequest,
 ) -> Result<journal_entries::Model> {
     let period_key = period_key_from_date(&req.entry_date)?;
-    check_period_open(txn, &period_key).await?;
+    check_period_open(txn, req.tenant_id, &period_key).await?;
     validate_balanced_lines(&req.lines)?;
 
     for line in &req.lines {
         let acc = finance_accounts::Entity::find_by_id(line.account_id)
+            .filter(finance_accounts::Column::TenantId.eq(req.tenant_id))
             .one(txn)
             .await?
             .ok_or_else(|| Error::BadRequest("Akun COA tidak ditemukan".into()))?;
@@ -294,6 +329,7 @@ pub async fn post_journal_in_txn(
     }
 
     let count = journal_entries::Entity::find()
+        .filter(journal_entries::Column::TenantId.eq(req.tenant_id))
         .filter(journal_entries::Column::PeriodKey.eq(&period_key))
         .count(txn)
         .await?;
@@ -301,6 +337,7 @@ pub async fn post_journal_in_txn(
     let now = Utc::now().fixed_offset();
     let entry_number = unique_doc_number("JRN", &period_key, count + 1);
     let entry = journal_entries::ActiveModel {
+        tenant_id: Set(req.tenant_id),
         entry_number: Set(entry_number),
         router_id: Set(req.router_id),
         entry_date: Set(req.entry_date),
@@ -342,7 +379,7 @@ pub async fn post_journal(
     db: &DatabaseConnection,
     req: PostJournalRequest,
 ) -> Result<journal_entries::Model> {
-    ensure_default_coa(db).await?;
+    ensure_default_coa_for_tenant(db, req.tenant_id).await?;
     let txn = db.begin().await?;
     let entry = post_journal_in_txn(&txn, req).await?;
     txn.commit().await?;
@@ -351,6 +388,7 @@ pub async fn post_journal(
 
 pub async fn post_journal_by_code(
     db: &DatabaseConnection,
+    tenant_id: i32,
     router_id: Option<i32>,
     entry_date: String,
     transaction_code: &str,
@@ -362,9 +400,10 @@ pub async fn post_journal_by_code(
     if amount <= 0 {
         return Err(Error::BadRequest("Nominal transaksi harus lebih dari 0".into()));
     }
-    ensure_default_transaction_types(db).await?;
+    ensure_default_transaction_types_for_tenant(db, tenant_id).await?;
     let norm_code = transaction_code.trim().to_uppercase();
     let trx = transaction_types::Entity::find()
+        .filter(transaction_types::Column::TenantId.eq(tenant_id))
         .filter(transaction_types::Column::Code.eq(&norm_code))
         .one(db)
         .await?
@@ -388,6 +427,7 @@ pub async fn post_journal_by_code(
     post_journal(
         db,
         PostJournalRequest {
+            tenant_id,
             router_id,
             entry_date,
             description: desc.clone(),
@@ -417,11 +457,13 @@ pub async fn post_journal_by_code(
 
 pub async fn void_journal_in_txn(
     txn: &DatabaseTransaction,
+    tenant_id: i32,
     entry_id: i32,
     voided_by: &str,
     reason: &str,
 ) -> Result<journal_entries::Model> {
     let orig = journal_entries::Entity::find_by_id(entry_id)
+        .filter(journal_entries::Column::TenantId.eq(tenant_id))
         .one(txn)
         .await?
         .ok_or(Error::NotFound)?;
@@ -433,10 +475,10 @@ pub async fn void_journal_in_txn(
         return Err(Error::BadRequest("Jurnal pembalik tidak dapat di-void ulang".into()));
     }
 
-    check_period_open(txn, &orig.period_key).await?;
+    check_period_open(txn, tenant_id, &orig.period_key).await?;
     let rev_date = today_wib().format("%Y-%m-%d").to_string();
     let rev_period = period_key_from_date(&rev_date)?;
-    check_period_open(txn, &rev_period).await?;
+    check_period_open(txn, tenant_id, &rev_period).await?;
 
     let orig_lines = journal_lines::Entity::find()
         .filter(journal_lines::Column::JournalEntryId.eq(orig.id))
@@ -454,12 +496,14 @@ pub async fn void_journal_in_txn(
         .collect();
 
     let count = journal_entries::Entity::find()
+        .filter(journal_entries::Column::TenantId.eq(tenant_id))
         .filter(journal_entries::Column::PeriodKey.eq(&rev_period))
         .count(txn)
         .await?;
     let now = Utc::now().fixed_offset();
 
     let rev_entry = journal_entries::ActiveModel {
+        tenant_id: Set(tenant_id),
         entry_number: Set(unique_doc_number("REV", &rev_period, count + 1)),
         router_id: Set(orig.router_id),
         entry_date: Set(rev_date),
@@ -510,12 +554,13 @@ pub async fn void_journal_in_txn(
 
 pub async fn void_journal(
     db: &DatabaseConnection,
+    tenant_id: i32,
     entry_id: i32,
     voided_by: &str,
     reason: &str,
 ) -> Result<journal_entries::Model> {
     let txn = db.begin().await?;
-    let rev = void_journal_in_txn(&txn, entry_id, voided_by, reason).await?;
+    let rev = void_journal_in_txn(&txn, tenant_id, entry_id, voided_by, reason).await?;
     txn.commit().await?;
     Ok(rev)
 }
@@ -601,6 +646,7 @@ pub fn resolve_customer_monthly_tariff(
 
 async fn insert_invoice_and_journal_in_txn(
     txn: &DatabaseTransaction,
+    tenant_id: i32,
     router_id: i32,
     secret: &ppp_secrets::Model,
     pkg_label: &str,
@@ -627,6 +673,7 @@ async fn insert_invoice_and_journal_in_txn(
         .unwrap_or_else(|| format!("Tagihan PPPoE {display_name} ({pkg_label}) periode {period_key}"));
 
     let inv = customer_invoices::ActiveModel {
+        tenant_id: Set(tenant_id),
         router_id: Set(router_id),
         ppp_secret_id: Set(secret.id),
         secret_name: Set(secret.name.clone()),
@@ -652,6 +699,7 @@ async fn insert_invoice_and_journal_in_txn(
     let jrn = post_journal_in_txn(
         txn,
         PostJournalRequest {
+            tenant_id,
             router_id: Some(router_id),
             entry_date: entry_date.to_string(),
             description: format!("Tagihan PPPoE {inv_num} — {} ({pkg_label}, {period_key})", secret.name),
@@ -686,6 +734,7 @@ async fn insert_invoice_and_journal_in_txn(
 
 async fn apply_credit_balance_to_new_invoice_in_txn(
     txn: &DatabaseTransaction,
+    tenant_id: i32,
     router_id: i32,
     inv: customer_invoices::Model,
     secret: ppp_secrets::Model,
@@ -724,6 +773,7 @@ async fn apply_credit_balance_to_new_invoice_in_txn(
     let pay_num = unique_doc_number("SLD", period_key, *pay_seq);
 
     let pay = customer_payments::ActiveModel {
+        tenant_id: Set(tenant_id),
         router_id: Set(router_id),
         ppp_secret_id: Set(updated_secret.id),
         secret_name: Set(updated_secret.name.clone()),
@@ -751,6 +801,7 @@ async fn apply_credit_balance_to_new_invoice_in_txn(
     let jrn = post_journal_in_txn(
         txn,
         PostJournalRequest {
+            tenant_id,
             router_id: Some(router_id),
             entry_date: entry_date.to_string(),
             description: format!(
@@ -835,7 +886,8 @@ pub async fn generate_invoices_for_router(
     default_amount_opt: Option<i64>,
     created_by: &str,
 ) -> Result<GenerateInvoicesReport> {
-    ensure_default_coa(db).await?;
+    let tenant_id = router_tenant_id(db, router_id).await?;
+    ensure_default_coa_for_tenant(db, tenant_id).await?;
     let settings = get_or_create_isolir_settings(db, router_id).await?;
     let profile_prices = load_profile_price_map(db, router_id).await?;
     let now_wib = today_wib();
@@ -860,15 +912,19 @@ pub async fn generate_invoices_for_router(
         existing_invoices.into_iter().map(|i| i.ppp_secret_id).collect();
 
     let txn = db.begin().await?;
-    let ar_acc = get_account_by_code(&txn, CODE_AR_PPPOE).await?;
-    let rev_acc = get_account_by_code(&txn, CODE_REV_PPPOE).await?;
-    let deposit_acc = get_account_by_code(&txn, CODE_CUSTOMER_DEPOSIT).await?;
+    let ar_acc = get_account_by_code(&txn, tenant_id, CODE_AR_PPPOE).await?;
+    let rev_acc = get_account_by_code(&txn, tenant_id, CODE_REV_PPPOE).await?;
+    let deposit_acc = get_account_by_code(&txn, tenant_id, CODE_CUSTOMER_DEPOSIT).await?;
 
     let mut inv_count = customer_invoices::Entity::find()
+        .filter(customer_invoices::Column::TenantId.eq(tenant_id))
         .filter(customer_invoices::Column::PeriodKey.eq(&period_key))
         .count(&txn)
         .await?;
-    let mut pay_seq = customer_payments::Entity::find().count(&txn).await?;
+    let mut pay_seq = customer_payments::Entity::find()
+        .filter(customer_payments::Column::TenantId.eq(tenant_id))
+        .count(&txn)
+        .await?;
 
     let mut generated_count = 0usize;
     let mut skipped_existing = 0usize;
@@ -916,6 +972,7 @@ pub async fn generate_invoices_for_router(
         let due_date = default_due_date_for_period(&period_key, &settings, s.billing_cycle_day);
         let inv = insert_invoice_and_journal_in_txn(
             &txn,
+            tenant_id,
             router_id,
             &s,
             &pkg_label,
@@ -934,6 +991,7 @@ pub async fn generate_invoices_for_router(
 
         let (inv_after, secret_after, used) = apply_credit_balance_to_new_invoice_in_txn(
             &txn,
+            tenant_id,
             router_id,
             inv,
             s,
@@ -1060,7 +1118,8 @@ pub async fn create_single_invoice_for_customer(
     notes: Option<String>,
     created_by: &str,
 ) -> Result<customer_invoices::Model> {
-    ensure_default_coa(db).await?;
+    let tenant_id = router_tenant_id(db, router_id).await?;
+    ensure_default_coa_for_tenant(db, tenant_id).await?;
     let settings = get_or_create_isolir_settings(db, router_id).await?;
     let profile_prices = load_profile_price_map(db, router_id).await?;
     let secret = ppp_secrets::Entity::find_by_id(ppp_secret_id)
@@ -1122,18 +1181,23 @@ pub async fn create_single_invoice_for_customer(
         .unwrap_or_else(|| default_due_date_for_period(&period_key, &settings, secret.billing_cycle_day));
 
     let txn = db.begin().await?;
-    let ar_acc = get_account_by_code(&txn, CODE_AR_PPPOE).await?;
-    let rev_acc = get_account_by_code(&txn, CODE_REV_PPPOE).await?;
-    let deposit_acc = get_account_by_code(&txn, CODE_CUSTOMER_DEPOSIT).await?;
+    let ar_acc = get_account_by_code(&txn, tenant_id, CODE_AR_PPPOE).await?;
+    let rev_acc = get_account_by_code(&txn, tenant_id, CODE_REV_PPPOE).await?;
+    let deposit_acc = get_account_by_code(&txn, tenant_id, CODE_CUSTOMER_DEPOSIT).await?;
     let inv_count = customer_invoices::Entity::find()
+        .filter(customer_invoices::Column::TenantId.eq(tenant_id))
         .filter(customer_invoices::Column::PeriodKey.eq(&period_key))
         .count(&txn)
         .await?
         + 1;
-    let mut pay_seq = customer_payments::Entity::find().count(&txn).await?;
+    let mut pay_seq = customer_payments::Entity::find()
+        .filter(customer_payments::Column::TenantId.eq(tenant_id))
+        .count(&txn)
+        .await?;
 
     let inv = insert_invoice_and_journal_in_txn(
         &txn,
+        tenant_id,
         router_id,
         &secret,
         &pkg_label,
@@ -1152,6 +1216,7 @@ pub async fn create_single_invoice_for_customer(
 
     let (inv_after, secret_after, credit_used) = apply_credit_balance_to_new_invoice_in_txn(
         &txn,
+        tenant_id,
         router_id,
         inv,
         secret,
@@ -1302,7 +1367,8 @@ pub async fn record_customer_payment(
     if input.amount < 0 || input.discount_amount < 0 {
         return Err(Error::BadRequest("Nominal pembayaran dan diskon tidak boleh negatif".into()));
     }
-    ensure_default_coa(db).await?;
+    let tenant_id = router_tenant_id(db, router_id).await?;
+    ensure_default_coa_for_tenant(db, tenant_id).await?;
     let settings = get_or_create_isolir_settings(db, router_id).await?;
     let profile_prices = load_profile_price_map(db, router_id).await?;
 
@@ -1324,6 +1390,7 @@ pub async fn record_customer_payment(
     let txn = db.begin().await?;
     let cash_acc = match input.cash_account_id {
         Some(id) => finance_accounts::Entity::find_by_id(id)
+            .filter(finance_accounts::Column::TenantId.eq(tenant_id))
             .one(&txn)
             .await?
             .ok_or_else(|| Error::BadRequest("Akun kas/bank tidak ditemukan".into()))?,
@@ -1333,14 +1400,14 @@ pub async fn record_customer_payment(
                 "qris" => CODE_QRIS,
                 _ => CODE_CASH_OFFICE,
             };
-            get_account_by_code(&txn, code).await?
+            get_account_by_code(&txn, tenant_id, code).await?
         }
     };
-    let ar_acc = get_account_by_code(&txn, CODE_AR_PPPOE).await?;
-    let rev_acc = get_account_by_code(&txn, CODE_REV_PPPOE).await?;
-    let deposit_acc = get_account_by_code(&txn, CODE_CUSTOMER_DEPOSIT).await?;
+    let ar_acc = get_account_by_code(&txn, tenant_id, CODE_AR_PPPOE).await?;
+    let rev_acc = get_account_by_code(&txn, tenant_id, CODE_REV_PPPOE).await?;
+    let deposit_acc = get_account_by_code(&txn, tenant_id, CODE_CUSTOMER_DEPOSIT).await?;
     let disc_acc = if input.discount_amount > 0 {
-        Some(get_account_by_code(&txn, CODE_REV_DISCOUNT).await?)
+        Some(get_account_by_code(&txn, tenant_id, CODE_REV_DISCOUNT).await?)
     } else {
         None
     };
@@ -1506,10 +1573,14 @@ pub async fn record_customer_payment(
         });
     }
 
-    let pay_count = customer_payments::Entity::find().count(&txn).await?;
+    let pay_count = customer_payments::Entity::find()
+        .filter(customer_payments::Column::TenantId.eq(tenant_id))
+        .count(&txn)
+        .await?;
     let pay_num = unique_doc_number("PAY", &period_key, pay_count + 1);
 
     let pay = customer_payments::ActiveModel {
+        tenant_id: Set(tenant_id),
         router_id: Set(router_id),
         ppp_secret_id: Set(secret.id),
         secret_name: Set(secret.name.clone()),
@@ -1557,6 +1628,7 @@ pub async fn record_customer_payment(
     let jrn = post_journal_in_txn(
         &txn,
         PostJournalRequest {
+            tenant_id,
             router_id: Some(router_id),
             entry_date,
             description: jrn_desc,
@@ -1661,12 +1733,14 @@ pub async fn record_customer_payment(
 
 pub async fn void_invoice(
     db: &DatabaseConnection,
+    tenant_id: i32,
     invoice_id: i32,
     voided_by: &str,
     reason: &str,
 ) -> Result<()> {
     let txn = db.begin().await?;
     let inv = customer_invoices::Entity::find_by_id(invoice_id)
+        .filter(customer_invoices::Column::TenantId.eq(tenant_id))
         .one(&txn)
         .await?
         .ok_or(Error::NotFound)?;
@@ -1686,7 +1760,7 @@ pub async fn void_invoice(
     am.update(&txn).await?;
 
     if let Some(jid) = jrn_id {
-        void_journal_in_txn(&txn, jid, voided_by, reason).await?;
+        void_journal_in_txn(&txn, tenant_id, jid, voided_by, reason).await?;
     }
     txn.commit().await?;
     Ok(())
@@ -1705,7 +1779,8 @@ pub async fn sync_hotspot_sales_to_ledger(
     cash_account_id: Option<i32>,
     user: &str,
 ) -> Result<SyncHotspotFinanceResult> {
-    ensure_default_coa(db).await?;
+    let tenant_id = router_tenant_id(db, router_id).await?;
+    ensure_default_coa_for_tenant(db, tenant_id).await?;
     let unbooked = sales_records::Entity::find()
         .filter(sales_records::Column::RouterId.eq(router_id))
         .filter(sales_records::Column::JournalEntryId.is_null())
@@ -1736,18 +1811,20 @@ pub async fn sync_hotspot_sales_to_ledger(
     let txn = db.begin().await?;
     let cash_acc = match cash_account_id {
         Some(id) => finance_accounts::Entity::find_by_id(id)
+            .filter(finance_accounts::Column::TenantId.eq(tenant_id))
             .one(&txn)
             .await?
             .ok_or_else(|| Error::BadRequest("Akun kas tidak ditemukan".into()))?,
-        None => get_account_by_code(&txn, CODE_CASH_OFFICE).await?,
+        None => get_account_by_code(&txn, tenant_id, CODE_CASH_OFFICE).await?,
     };
-    let hotspot_rev = get_account_by_code(&txn, CODE_REV_HOTSPOT).await?;
+    let hotspot_rev = get_account_by_code(&txn, tenant_id, CODE_REV_HOTSPOT).await?;
     let entry_date = today_wib().format("%Y-%m-%d").to_string();
     let sales_count = valid.len();
 
     let jrn = post_journal_in_txn(
         &txn,
         PostJournalRequest {
+            tenant_id,
             router_id: Some(router_id),
             entry_date,
             description: format!("Rekap penjualan {sales_count} voucher Hotspot MikroTik"),
@@ -2008,17 +2085,20 @@ pub fn aggregate_account_balances(
 
 async fn load_posted_lines_in_range(
     db: &DatabaseConnection,
+    tenant_id: i32,
     router_id_opt: Option<i32>,
     start_date: Option<&str>,
     end_date: Option<&str>,
 ) -> Result<(Vec<finance_accounts::Model>, Vec<(i32, i64, i64)>)> {
-    ensure_default_coa(db).await?;
+    ensure_default_coa_for_tenant(db, tenant_id).await?;
     let accounts = finance_accounts::Entity::find()
+        .filter(finance_accounts::Column::TenantId.eq(tenant_id))
         .order_by_asc(finance_accounts::Column::Code)
         .all(db)
         .await?;
 
-    let mut q = journal_entries::Entity::find();
+    let mut q = journal_entries::Entity::find()
+        .filter(journal_entries::Column::TenantId.eq(tenant_id));
     if let Some(rid) = router_id_opt {
         q = q.filter(journal_entries::Column::RouterId.eq(rid));
     }
@@ -2047,12 +2127,13 @@ async fn load_posted_lines_in_range(
 
 pub async fn get_profit_and_loss(
     db: &DatabaseConnection,
+    tenant_id: i32,
     router_id_opt: Option<i32>,
     start_date: String,
     end_date: String,
 ) -> Result<ProfitAndLossReport> {
     let (accounts, lines) =
-        load_posted_lines_in_range(db, router_id_opt, Some(&start_date), Some(&end_date)).await?;
+        load_posted_lines_in_range(db, tenant_id, router_id_opt, Some(&start_date), Some(&end_date)).await?;
     let rows = aggregate_account_balances(&accounts, &lines);
 
     let revenues: Vec<AccountBalanceRow> = rows
@@ -2091,11 +2172,12 @@ pub async fn get_profit_and_loss(
 
 pub async fn get_balance_sheet(
     db: &DatabaseConnection,
+    tenant_id: i32,
     router_id_opt: Option<i32>,
     as_of_date: String,
 ) -> Result<BalanceSheetReport> {
     let (accounts, lines) =
-        load_posted_lines_in_range(db, router_id_opt, None, Some(&as_of_date)).await?;
+        load_posted_lines_in_range(db, tenant_id, router_id_opt, None, Some(&as_of_date)).await?;
     let rows = aggregate_account_balances(&accounts, &lines);
 
     let mut assets = Vec::new();
@@ -2145,11 +2227,12 @@ pub struct CashSummaryReport {
 
 pub async fn get_cash_summary(
     db: &DatabaseConnection,
+    tenant_id: i32,
     router_id_opt: Option<i32>,
     start_date: Option<String>,
     end_date: Option<String>,
 ) -> Result<CashSummaryReport> {
-    let (accounts, all_lines) = load_posted_lines_in_range(db, router_id_opt, None, None).await?;
+    let (accounts, all_lines) = load_posted_lines_in_range(db, tenant_id, router_id_opt, None, None).await?;
     let wallets: Vec<AccountBalanceRow> = aggregate_account_balances(&accounts, &all_lines)
         .into_iter()
         .filter(|r| r.is_cash_bank)
@@ -2159,6 +2242,7 @@ pub async fn get_cash_summary(
     let cash_ids: std::collections::HashSet<i32> = wallets.iter().map(|w| w.account_id).collect();
     let (_, period_lines) = load_posted_lines_in_range(
         db,
+        tenant_id,
         router_id_opt,
         start_date.as_deref(),
         end_date.as_deref(),
@@ -2196,17 +2280,20 @@ pub struct LedgerLineRow {
 
 pub async fn get_general_ledger(
     db: &DatabaseConnection,
+    tenant_id: i32,
     account_id: i32,
     router_id_opt: Option<i32>,
     start_date: Option<String>,
     end_date: Option<String>,
 ) -> Result<Vec<LedgerLineRow>> {
     let account = finance_accounts::Entity::find_by_id(account_id)
+        .filter(finance_accounts::Column::TenantId.eq(tenant_id))
         .one(db)
         .await?
         .ok_or(Error::NotFound)?;
 
     let mut q = journal_entries::Entity::find()
+        .filter(journal_entries::Column::TenantId.eq(tenant_id))
         .order_by_asc(journal_entries::Column::EntryDate)
         .order_by_asc(journal_entries::Column::Id);
     if let Some(rid) = router_id_opt {
@@ -2273,6 +2360,13 @@ pub fn spawn_auto_invoice_loop(db: DatabaseConnection) {
                 continue;
             };
             for st in all_settings {
+                if let Ok(Some(r)) = routers::Entity::find_by_id(st.router_id).one(&db).await {
+                    if let Ok(Some(t)) = tenants::Entity::find_by_id(r.tenant_id).one(&db).await {
+                        if t.status == "suspended" && t.id != 1 {
+                            continue;
+                        }
+                    }
+                }
                 let _ = generate_invoices_for_router(&db, st.router_id, None, None, "auto-billing").await;
                 let _ = refresh_overdue_invoices(&db, st.router_id).await;
             }
@@ -2309,6 +2403,7 @@ mod tests {
         let now = Utc::now().fixed_offset();
         let acc = |id, code: &str, ty: &str, nb: &str| finance_accounts::Model {
             id,
+            tenant_id: 1,
             parent_id: None,
             level: 3,
             code: code.into(),
@@ -2392,6 +2487,7 @@ mod tests {
         let now = Utc::now().fixed_offset();
         let acc = |id, code: &str, ty: &str, nb: &str| finance_accounts::Model {
             id,
+            tenant_id: 1,
             parent_id: None,
             level: 3,
             code: code.into(),

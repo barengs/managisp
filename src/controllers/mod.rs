@@ -8,6 +8,7 @@ pub mod quick_print;
 pub mod rbac;
 pub mod reports;
 pub mod routers;
+pub mod saas;
 pub mod settings;
 pub mod vlan;
 pub mod ws;

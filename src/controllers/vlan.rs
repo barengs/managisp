@@ -1,6 +1,6 @@
 use axum::{extract::Query, http::StatusCode};
 use chrono::Utc;
-use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
+use loco_rs::prelude::*;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Set,
 };
@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    models::{network_vlans, ppp_secrets, routers, users},
+    models::{network_vlans, ppp_secrets, routers},
     services::router_conn::connect_router,
+    tenant_ctx::TenantAuth,
 };
 
 fn bad_request(msg: impl Into<String>) -> Result<Response> {
@@ -151,14 +152,18 @@ pub fn parse_mikrotik_ping_latency_ms(rows: &[HashMap<String, String>]) -> Optio
 }
 
 async fn list_vlans(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Query(q): Query<VlanListQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("vlan")?;
+    let tid = auth.tenant_id();
     let mut sel = network_vlans::Entity::find()
+        .filter(network_vlans::Column::TenantId.eq(tid))
         .order_by_asc(network_vlans::Column::VlanId)
         .order_by_asc(network_vlans::Column::Id);
     if let Some(rid) = q.router_id.filter(|&r| r > 0) {
+        let _ = auth.find_router(&ctx.db, rid).await?;
         sel = sel.filter(network_vlans::Column::RouterId.eq(rid));
     }
     if let Some(ref role) = q.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -167,17 +172,24 @@ async fn list_vlans(
     let rows = sel.all(&ctx.db).await?;
 
     let routers_map: HashMap<i32, routers::Model> = routers::Entity::find()
+        .filter(routers::Column::TenantId.eq(tid))
         .all(&ctx.db)
         .await?
         .into_iter()
         .map(|r| (r.id, r))
         .collect();
-    let secrets_map: HashMap<i32, ppp_secrets::Model> = ppp_secrets::Entity::find()
-        .all(&ctx.db)
-        .await?
-        .into_iter()
-        .map(|s| (s.id, s))
-        .collect();
+    let router_ids: Vec<i32> = routers_map.keys().copied().collect();
+    let secrets_map: HashMap<i32, ppp_secrets::Model> = if router_ids.is_empty() {
+        HashMap::new()
+    } else {
+        ppp_secrets::Entity::find()
+            .filter(ppp_secrets::Column::RouterId.is_in(router_ids))
+            .all(&ctx.db)
+            .await?
+            .into_iter()
+            .map(|s| (s.id, s))
+            .collect()
+    };
 
     let out: Vec<serde_json::Value> = rows
         .into_iter()
@@ -218,10 +230,15 @@ async fn list_vlans(
 }
 
 async fn create_vlan(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     State(ctx): State<AppContext>,
     Json(body): Json<VlanPayload>,
 ) -> Result<Response> {
+    auth.require_module("vlan")?;
+    let rid_opt = body.router_id.filter(|&r| r > 0);
+    if let Some(rid) = rid_opt {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
     if !(1..=4094).contains(&body.vlan_id) {
         return bad_request("VLAN ID harus antara 1 sampai 4094 (IEEE 802.1Q)");
     }
@@ -236,7 +253,8 @@ async fn create_vlan(
 
     let now = Utc::now().fixed_offset();
     let created = network_vlans::ActiveModel {
-        router_id: Set(body.router_id.filter(|&r| r > 0)),
+        tenant_id: Set(auth.tenant_id()),
+        router_id: Set(rid_opt),
         vlan_id: Set(body.vlan_id),
         name: Set(name),
         role: Set(role),
@@ -264,15 +282,21 @@ async fn create_vlan(
 }
 
 async fn update_vlan(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
     Json(body): Json<VlanPayload>,
 ) -> Result<Response> {
+    auth.require_module("vlan")?;
+    let rid_opt = body.router_id.filter(|&r| r > 0);
+    if let Some(rid) = rid_opt {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
     if !(1..=4094).contains(&body.vlan_id) {
         return bad_request("VLAN ID harus antara 1 sampai 4094");
     }
     let existing = network_vlans::Entity::find_by_id(id)
+        .filter(network_vlans::Column::TenantId.eq(auth.tenant_id()))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -326,10 +350,16 @@ async fn update_vlan(
 }
 
 async fn delete_vlan(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("vlan")?;
+    let _existing = network_vlans::Entity::find_by_id(id)
+        .filter(network_vlans::Column::TenantId.eq(auth.tenant_id()))
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
     let res = network_vlans::Entity::delete_by_id(id).exec(&ctx.db).await?;
     if res.rows_affected == 0 {
         return not_found();
@@ -338,11 +368,13 @@ async fn delete_vlan(
 }
 
 async fn ping_vlan_target(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("vlan")?;
     let vlan = network_vlans::Entity::find_by_id(id)
+        .filter(network_vlans::Column::TenantId.eq(auth.tenant_id()))
         .one(&ctx.db)
         .await?
         .ok_or(Error::NotFound)?;
@@ -562,21 +594,26 @@ async fn fetch_live_router_vlans(
 }
 
 async fn get_live_vlans(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("vlan")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let snap = fetch_live_router_vlans(&ctx, router_id).await?;
     format::json(snap)
 }
 
 async fn import_vlans_from_mikrotik(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("vlan")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let snap = fetch_live_router_vlans(&ctx, router_id).await?;
     let existing = network_vlans::Entity::find()
+        .filter(network_vlans::Column::TenantId.eq(auth.tenant_id()))
         .filter(network_vlans::Column::RouterId.eq(router_id))
         .all(&ctx.db)
         .await?;
@@ -623,6 +660,7 @@ async fn import_vlans_from_mikrotik(
         };
 
         network_vlans::ActiveModel {
+            tenant_id: Set(auth.tenant_id()),
             router_id: Set(Some(router_id)),
             vlan_id: Set(iface.vlan_id),
             name: Set(iface.name),
@@ -656,11 +694,13 @@ async fn import_vlans_from_mikrotik(
 }
 
 async fn toggle_mikrotik_vlan(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, mk_id)): Path<(i32, String)>,
     Query(q): Query<HashMap<String, String>>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("vlan")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let disabled = if q.get("disabled").is_some_and(|v| v == "true") {
         "yes"

@@ -1,5 +1,5 @@
 use chrono::Utc;
-use loco_rs::{controller::extractor::auth as auth_ext, prelude::*};
+use loco_rs::prelude::*;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 use crate::{
     crypto::decrypt_secret,
     mikrotik::RouterosClient,
-    models::{hotspot_vouchers, routers, sales_records, users},
+    models::{hotspot_vouchers, routers, sales_records},
     services::{router_conn::connect_router, sync_service::sync_sales_scripts},
+    tenant_ctx::TenantAuth,
 };
 
 #[derive(Deserialize)]
@@ -19,21 +20,25 @@ pub struct SalesQuery {
 }
 
 async fn sync_sales(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let inserted = sync_sales_scripts(&ctx.db, router_id, &mut cli).await?;
     format::json(serde_json::json!({ "synced": inserted }))
 }
 
 async fn list_sales(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     Query(q): Query<SalesQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let mut query = sales_records::Entity::find()
         .filter(sales_records::Column::RouterId.eq(router_id));
 
@@ -61,11 +66,13 @@ async fn list_sales(
 }
 
 async fn resume_report(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     Query(q): Query<SalesQuery>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let month_key = q.month.unwrap_or_else(|| {
         Utc::now().format("%b%Y").to_string().to_lowercase()
     });
@@ -107,10 +114,12 @@ async fn resume_report(
 }
 
 async fn live_income(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path(router_id): Path<i32>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let now = Utc::now();
     let today_key = now.format("%b/%d/%Y").to_string().to_lowercase();
     let month_key = now.format("%b%Y").to_string().to_lowercase();
@@ -144,10 +153,12 @@ async fn live_income(
 }
 
 async fn delete_sale_record(
-    _auth: auth_ext::JWTWithUser<users::Model>,
+    auth: TenantAuth,
     Path((router_id, sale_id)): Path<(i32, i32)>,
     State(ctx): State<AppContext>,
 ) -> Result<Response> {
+    auth.require_module("hotspot")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
     let res = sales_records::Entity::delete_many()
         .filter(sales_records::Column::Id.eq(sale_id))
         .filter(sales_records::Column::RouterId.eq(router_id))

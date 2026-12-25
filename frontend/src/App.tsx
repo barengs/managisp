@@ -10,6 +10,7 @@ import { LoginPage } from './pages/LoginPage';
 import { NetworkToolsPage } from './pages/NetworkToolsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { OltPage } from './pages/OltPage';
+import { PlatformSaasPage } from './pages/PlatformSaasPage';
 import { PppPage } from './pages/PppPage';
 import { AutoIsolirPage } from './pages/AutoIsolirPage';
 import { FinancePage } from './pages/FinancePage';
@@ -17,9 +18,11 @@ import { FinanceMasterPage } from './pages/FinanceMasterPage';
 import { PublicStatusPage } from './pages/PublicStatusPage';
 import { QuickPrintPage } from './pages/QuickPrintPage';
 import { RbacPage } from './pages/RbacPage';
+import { RegisterPage } from './pages/RegisterPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SessionsPage } from './pages/SessionsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SubscriptionPage } from './pages/SubscriptionPage';
 import { VlanPage } from './pages/VlanPage';
 import { VoucherBatchesPage } from './pages/VoucherBatchesPage';
 
@@ -35,6 +38,7 @@ export function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<RegisterPage />} />
         <Route path="/status-check" element={<PublicStatusPage />} />
         <Route
           path="/"
@@ -52,6 +56,8 @@ export function App() {
           <Route path="vlans" element={<VlanPage />} />
           <Route path="rbac" element={<RbacPage />} />
           <Route path="notifications" element={<NotificationsPage />} />
+          <Route path="subscription" element={<SubscriptionPage />} />
+          <Route path="platform/saas" element={<PlatformSaasPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="r/:routerId/dashboard" element={<DashboardPage />} />
           <Route path="r/:routerId/users" element={<HotspotUsersPage />} />

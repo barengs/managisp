@@ -3,9 +3,20 @@ import { KeyRound, RotateCcw, Save, ShieldCheck } from 'lucide-react';
 import { api, VoucherTemplate } from '../lib/api';
 import { VoucherCard } from '../components/VoucherRenderer';
 import { Modal } from '../components/Modal';
+import {
+  PasswordInput,
+  PasswordWithConfirm,
+  validatePasswordWithConfirmError,
+} from '../components';
 
 export const SettingsPage: React.FC = () => {
-  const [adminForm, setAdminForm] = useState({ current_password: '', new_username: 'mikhmon', new_password: '' });
+  const [adminForm, setAdminForm] = useState({
+    current_password: '',
+    new_username: 'mikhmon',
+    new_password: '',
+    confirm_password: '',
+  });
+  const [adminErr, setAdminErr] = useState<string | null>(null);
   const [templates, setTemplates] = useState<VoucherTemplate[]>([]);
   const [selectedSlug, setSelectedSlug] = useState('default');
   const [htmlBody, setHtmlBody] = useState('');
@@ -74,13 +85,38 @@ export const SettingsPage: React.FC = () => {
         <form
           onSubmit={async (e) => {
             e.preventDefault();
+            setAdminErr(null);
+            const pwErr = validatePasswordWithConfirmError(
+              adminForm.new_password,
+              adminForm.confirm_password,
+              false,
+            );
+            if (pwErr) {
+              setAdminErr(pwErr);
+              return;
+            }
             try {
-              await api('/api/auth/credentials', { method: 'POST', body: JSON.stringify(adminForm) });
+              await api('/api/auth/credentials', {
+                method: 'POST',
+                body: JSON.stringify({
+                  current_password: adminForm.current_password,
+                  new_username: adminForm.new_username,
+                  new_password: adminForm.new_password || null,
+                  confirm_password: adminForm.new_password ? adminForm.confirm_password : null,
+                }),
+              });
               setMsg('Kredensial admin diperbarui (Argon2id).');
-              setAdminForm((f) => ({ ...f, current_password: '', new_password: '' }));
+              setAdminForm((f) => ({
+                ...f,
+                current_password: '',
+                new_password: '',
+                confirm_password: '',
+              }));
               setShowAdminModal(false);
             } catch (err: unknown) {
-              setMsg(err instanceof Error ? err.message : 'Gagal update admin');
+              const errText = err instanceof Error ? err.message : 'Gagal update admin';
+              setAdminErr(errText);
+              setMsg(errText);
             }
           }}
           className="space-y-3 text-sm"
@@ -97,25 +133,30 @@ export const SettingsPage: React.FC = () => {
           </div>
           <div>
             <label className="block text-xs text-slate-400 mb-1">Password Saat Ini *</label>
-            <input
+            <PasswordInput
               required
-              type="password"
               placeholder="Password Saat Ini"
               value={adminForm.current_password}
-              onChange={(e) => setAdminForm({ ...adminForm, current_password: e.target.value })}
-              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+              onChange={(val) => setAdminForm({ ...adminForm, current_password: val })}
+              autoComplete="current-password"
             />
           </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Password Baru (opsional)</label>
-            <input
-              type="password"
-              placeholder="Password Baru (opsional)"
-              value={adminForm.new_password}
-              onChange={(e) => setAdminForm({ ...adminForm, new_password: e.target.value })}
-              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
-            />
-          </div>
+          <PasswordWithConfirm
+            password={adminForm.new_password}
+            onPasswordChange={(val) => setAdminForm({ ...adminForm, new_password: val })}
+            confirmPassword={adminForm.confirm_password}
+            onConfirmPasswordChange={(val) => setAdminForm({ ...adminForm, confirm_password: val })}
+            passwordLabel="Password Baru (opsional)"
+            confirmLabel="Konfirmasi Password Baru"
+            passwordPlaceholder="Kosongkan jika tidak mengubah password"
+            confirmPlaceholder="Ulangi password baru"
+            required={false}
+          />
+          {adminErr && (
+            <div className="p-2.5 rounded-xs bg-rose-950/60 border border-rose-800 text-rose-200 text-xs">
+              {adminErr}
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
             <button type="button" onClick={() => setShowAdminModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
               Batal

@@ -7,3 +7,4 @@ pub mod models;
 pub mod olt;
 pub mod seed;
 pub mod services;
+pub mod tenant_ctx;

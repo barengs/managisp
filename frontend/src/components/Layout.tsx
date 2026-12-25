@@ -4,12 +4,14 @@ import {
   Activity,
   BarChart3,
   BookOpen,
+  Building2,
   Cable,
   ChevronDown,
   ChevronRight,
   Clock,
   CornerDownRight,
   Cpu,
+  CreditCard,
   FileText,
   GitCompareArrows,
   Layers,
@@ -22,6 +24,7 @@ import {
   Settings,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Tags,
   Ticket,
   UserCog,
@@ -54,6 +57,29 @@ const ICON_MAP: Record<string, React.ReactNode> = {
   ShieldAlert: <ShieldAlert className="w-4 h-4" />,
   BarChart3: <BarChart3 className="w-4 h-4" />,
   MessageSquare: <MessageSquare className="w-4 h-4" />,
+  CreditCard: <CreditCard className="w-4 h-4" />,
+  Building2: <Building2 className="w-4 h-4" />,
+};
+
+const MENU_MODULE_MAP: Record<string, string> = {
+  r_users: 'hotspot',
+  r_profiles: 'hotspot',
+  r_quick_print: 'hotspot',
+  r_vouchers: 'hotspot',
+  r_reports: 'hotspot',
+  r_ppp: 'pppoe',
+  r_auto_isolir: 'auto_isolir',
+  finance: 'finance',
+  finance_types: 'finance',
+  finance_coa: 'finance',
+  finance_mapping: 'finance',
+  r_finance: 'finance',
+  olts: 'olt',
+  r_olts: 'olt',
+  vlans: 'vlan',
+  r_vlans: 'vlan',
+  notifications: 'notifications',
+  rbac: 'rbac',
 };
 
 export const Layout: React.FC = () => {
@@ -163,14 +189,44 @@ export const Layout: React.FC = () => {
             <span>ManagISP</span>
           </Link>
           <span className="text-[10px] px-1.5 py-0.5 rounded-xs bg-sky-950 text-sky-300 border border-sky-800">
-            Rust + React
+            Multi-Tenant
           </span>
         </div>
 
+        {authProfile?.tenant && (
+          <div className="px-4 py-2 border-b border-slate-800 bg-slate-950/60 flex items-center justify-between gap-2 text-xs">
+            <div className="min-w-0">
+              <div className="font-semibold text-slate-200 truncate">{authProfile.tenant.company_name}</div>
+              <div className="text-[10px] font-mono text-slate-400 truncate">
+                {authProfile.tenant.company_code}
+                {authProfile.plan ? ` • ${authProfile.plan.name}` : ''}
+              </div>
+            </div>
+            <span
+              className={`shrink-0 px-1.5 py-0.5 rounded-xs text-[9px] font-bold uppercase border ${
+                authProfile.tenant.status === 'active'
+                  ? 'bg-emerald-950 text-emerald-300 border-emerald-800'
+                  : authProfile.tenant.status === 'suspended'
+                    ? 'bg-rose-950 text-rose-300 border-rose-800'
+                    : 'bg-amber-950 text-amber-300 border-amber-800'
+              }`}
+            >
+              {authProfile.tenant.status}
+            </span>
+          </div>
+        )}
+
         <nav className="flex-1 py-3 space-y-0.5 overflow-y-auto">
           {(() => {
+            const bypassModuleLock = Boolean(authProfile?.is_platform_admin && authProfile?.tenant?.id === 1);
+            const enabledSet = new Set(authProfile?.enabled_modules || []);
+            const isMenuInPlan = (code: string) => {
+              if (bypassModuleLock || enabledSet.size === 0) return true;
+              const reqMod = MENU_MODULE_MAP[code];
+              return !reqMod || enabledSet.has(reqMod);
+            };
             const visibleMenus: EffectiveMenuPermission[] = (authProfile?.permissions || []).filter(
-              (m) => m.can_view,
+              (m) => m.can_view && isMenuInPlan(m.code),
             );
             const visibleIds = new Set(visibleMenus.map((m) => m.menu_id));
             const childrenByParent = new Map<number, EffectiveMenuPermission[]>();
@@ -303,6 +359,15 @@ export const Layout: React.FC = () => {
 
             return (
               <>
+                {authProfile?.is_platform_admin && (
+                  <>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400 px-4 pt-1 pb-1.5">
+                      Platform SaaS
+                    </div>
+                    {navLink('/platform/saas', 'Panel Super Admin', <ShieldCheck className="w-4 h-4 text-emerald-400" />)}
+                    <div className="my-2 border-t border-slate-800" />
+                  </>
+                )}
                 {mgmtMenus.length > 0 && (
                   <>
                     <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-1 pb-1.5">
@@ -399,6 +464,22 @@ export const Layout: React.FC = () => {
 
         <main className="flex-1 p-6 overflow-y-auto">
           {(() => {
+            if (authProfile?.is_suspended && location.pathname !== '/subscription' && !location.pathname.startsWith('/platform/')) {
+              return (
+                <div className="max-w-lg mx-auto mt-16 p-6 rounded-xs bg-rose-950/50 border border-rose-800 text-rose-200 space-y-3 text-center">
+                  <h2 className="text-lg font-bold">Langganan Ditangguhkan (Suspended)</h2>
+                  <p className="text-xs text-rose-300">
+                    Masa aktif atau trial perusahaan <strong>{authProfile.tenant?.company_name}</strong> telah berakhir. Silakan lakukan pembayaran via Transfer Bank atau QRIS untuk mengaktifkan layanan kembali.
+                  </p>
+                  <Link
+                    to="/subscription"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xs bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                  >
+                    <CreditCard className="w-4 h-4" /> Buka Halaman Pembayaran Langganan
+                  </Link>
+                </div>
+              );
+            }
             if (authProfile && authProfile.role !== 'admin') {
               const allPerms = authProfile.permissions || [];
               const normalizedPath = routerId
