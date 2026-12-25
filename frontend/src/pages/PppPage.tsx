@@ -44,6 +44,8 @@ export const PppPage: React.FC = () => {
   > | null>(null);
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [searchText, setSearchText] = useState('');
+  const [selectedActiveIds, setSelectedActiveIds] = useState<string[]>([]);
+  const [deletingActive, setDeletingActive] = useState(false);
   const [secretStatusFilter, setSecretStatusFilter] = useState<'all' | 'active' | 'isolated' | 'disabled' | 'free'>('all');
   const [secretProfileFilter, setSecretProfileFilter] = useState<string>('all');
   const [secretForm, setSecretForm] = useState(emptySecretForm);
@@ -71,6 +73,10 @@ export const PppPage: React.FC = () => {
     } else if (tab === 'active') {
       const data = await api<ActivePppRow[]>(`/api/routers/${rid}/ppp/active`);
       setActiveRows(data);
+      setSelectedActiveIds((prev) => {
+        const valid = new Set(data.map((r) => r['.id']));
+        return prev.filter((id) => valid.has(id));
+      });
     }
   };
 
@@ -159,6 +165,74 @@ export const PppPage: React.FC = () => {
   const secretsPagination = usePagination(filteredSecrets, 25);
   const profilesPagination = usePagination(filteredProfiles, 25);
   const activePagination = usePagination(filteredActiveRows, 25);
+
+  const pageActiveIds = useMemo(
+    () => activePagination.paginatedItems.map((r) => r['.id']).filter(Boolean),
+    [activePagination.paginatedItems],
+  );
+  const allActivePageSelected =
+    pageActiveIds.length > 0 && pageActiveIds.every((id) => selectedActiveIds.includes(id));
+
+  const toggleSelectAllActivePage = () => {
+    if (allActivePageSelected) {
+      const pageSet = new Set(pageActiveIds);
+      setSelectedActiveIds((prev) => prev.filter((id) => !pageSet.has(id)));
+    } else {
+      setSelectedActiveIds((prev) => Array.from(new Set([...prev, ...pageActiveIds])));
+    }
+  };
+
+  const toggleSelectActive = (id: string) => {
+    setSelectedActiveIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const handleDeleteActive = async (row: ActivePppRow) => {
+    const label = row.name || row['caller-id'] || row.address || row['.id'];
+    if (!confirm(`Hapus / putus active connection PPPoE "${label}"?`)) return;
+    setDeletingActive(true);
+    setStatusMsg(null);
+    try {
+      await api(`/api/routers/${rid}/ppp/active/${encodeURIComponent(row['.id'])}`, {
+        method: 'DELETE',
+      });
+      setSelectedActiveIds((prev) => prev.filter((id) => id !== row['.id']));
+      setStatusMsg(`Active connection "${label}" berhasil dihapus.`);
+      await load();
+    } catch (err: unknown) {
+      setStatusMsg(err instanceof Error ? err.message : `Gagal menghapus active connection "${label}"`);
+    } finally {
+      setDeletingActive(false);
+    }
+  };
+
+  const handleBulkDeleteActive = async () => {
+    if (selectedActiveIds.length === 0) return;
+    if (!confirm(`Hapus / putus ${selectedActiveIds.length} active connection PPPoE yang dipilih?`)) {
+      return;
+    }
+    setDeletingActive(true);
+    setStatusMsg(null);
+    try {
+      const res = await api<{ deleted: number; failed: number }>(
+        `/api/routers/${rid}/ppp/active/bulk-delete`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ ids: selectedActiveIds }),
+        },
+      );
+      setSelectedActiveIds([]);
+      setStatusMsg(
+        `Berhasil menghapus ${res.deleted} active connection PPPoE${res.failed > 0 ? ` (${res.failed} gagal / sudah terputus)` : ''}.`,
+      );
+      await load();
+    } catch (err: unknown) {
+      setStatusMsg(err instanceof Error ? err.message : 'Gagal menghapus active connection terpilih');
+    } finally {
+      setDeletingActive(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -667,9 +741,26 @@ export const PppPage: React.FC = () => {
             </span>
           )}
           {tab === 'active' && (
-            <span>
-              Menampilkan <strong className="text-slate-200">{filteredActiveRows.length}</strong> dari {activeRows.length} sesi aktif
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <span>
+                Menampilkan <strong className="text-slate-200">{filteredActiveRows.length}</strong> dari {activeRows.length} sesi aktif
+              </span>
+              {selectedActiveIds.length > 0 && (
+                <button
+                  onClick={handleBulkDeleteActive}
+                  disabled={deletingActive}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Hapus Terpilih ({selectedActiveIds.length})
+                </button>
+              )}
+              <button
+                onClick={() => load().catch(() => {})}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Refresh
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -914,7 +1005,15 @@ export const PppPage: React.FC = () => {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
               <tr>
-                <th className="p-3">Disconnect</th>
+                <th className="p-3 w-10">
+                  <input
+                    type="checkbox"
+                    checked={allActivePageSelected}
+                    onChange={toggleSelectAllActivePage}
+                    aria-label="Pilih semua sesi aktif di halaman ini"
+                  />
+                </th>
+                <th className="p-3">Aksi</th>
                 <th className="p-3">Name</th>
                 <th className="p-3">Service</th>
                 <th className="p-3">Caller ID</th>
@@ -923,19 +1022,26 @@ export const PppPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {activePagination.paginatedItems.map((r) => (
-                <tr key={r['.id']}>
+              {activePagination.paginatedItems.map((r) => {
+                const checked = selectedActiveIds.includes(r['.id']);
+                return (
+                <tr key={r['.id']} className={checked ? 'bg-sky-950/25' : 'hover:bg-slate-800/40'}>
+                  <td className="p-3">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleSelectActive(r['.id'])}
+                      aria-label={`Pilih sesi ${r.name}`}
+                    />
+                  </td>
                   <td className="p-3">
                     <button
-                      onClick={async () => {
-                        await api(`/api/routers/${rid}/ppp/active/${encodeURIComponent(r['.id'])}`, {
-                          method: 'DELETE',
-                        });
-                        await load();
-                      }}
-                      className="text-rose-400 cursor-pointer"
+                      onClick={() => handleDeleteActive(r)}
+                      disabled={deletingActive}
+                      title="Hapus / Disconnect Active Connection"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-xs bg-rose-950/70 hover:bg-rose-900 border border-rose-800/60 text-rose-300 text-xs font-medium disabled:opacity-50 cursor-pointer whitespace-nowrap"
                     >
-                      <UserX className="w-4 h-4" />
+                      <UserX className="w-3.5 h-3.5" /> Hapus
                     </button>
                   </td>
                   <td className="p-3 font-medium">{r.name}</td>
@@ -944,10 +1050,11 @@ export const PppPage: React.FC = () => {
                   <td className="p-3">{r.address}</td>
                   <td className="p-3">{r.uptime}</td>
                 </tr>
-              ))}
+                );
+              })}
               {activePagination.paginatedItems.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="p-6 text-center text-slate-500 text-xs">
+                  <td colSpan={7} className="p-6 text-center text-slate-500 text-xs">
                     {activeRows.length === 0
                       ? 'Tidak ada sesi PPP aktif saat ini.'
                       : 'Tidak ada sesi aktif yang cocok dengan pencarian.'}

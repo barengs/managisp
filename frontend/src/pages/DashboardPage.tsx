@@ -6,6 +6,7 @@ import {
   Cpu,
   DollarSign,
   Plus,
+  Power,
   RefreshCw,
   Search,
   Server,
@@ -50,6 +51,24 @@ export const DashboardPage: React.FC = () => {
   const [pppFetchError, setPppFetchError] = useState<string | null>(null);
   const [pppSearch, setPppSearch] = useState('');
   const [pppFilter, setPppFilter] = useState<InactiveFilter>('all');
+  const [rebooting, setRebooting] = useState(false);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+
+  const handleReboot = async () => {
+    if (!rid) return;
+    const targetName = router?.hotspot_name || router?.session_name || `#${rid}`;
+    if (!confirm(`Yakin ingin reboot MikroTik "${targetName}" sekarang?`)) return;
+    setRebooting(true);
+    setActionMsg(null);
+    try {
+      await api(`/api/routers/${rid}/system/reboot`, { method: 'POST' });
+      setActionMsg(`Perintah reboot terkirim ke ${targetName}.`);
+    } catch (err: unknown) {
+      setActionMsg(err instanceof Error ? err.message : 'Gagal mengirim perintah reboot.');
+    } finally {
+      setRebooting(false);
+    }
+  };
 
   const loadInactivePpp = useCallback(
     async (silent = false) => {
@@ -236,6 +255,16 @@ export const DashboardPage: React.FC = () => {
             </span>
           </h1>
           {error && <p className="text-xs text-rose-400 mt-1">{error}</p>}
+          {actionMsg && <p className="text-xs text-amber-300 mt-1">{actionMsg}</p>}
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleReboot}
+            disabled={rebooting}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xs bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+          >
+            <Power className="w-3.5 h-3.5" /> {rebooting ? 'Rebooting...' : 'Reboot MikroTik'}
+          </button>
         </div>
       </div>
 
