@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 
 use crate::{
-    mikrotik::format::format_dtm,
+    mikrotik::format::{format_bytes, format_dtm},
     models::{ppp_isolir_logs, ppp_isolir_settings, ppp_profiles, ppp_secrets},
     services::{
         isolir_service::{
@@ -380,6 +380,208 @@ async fn shutdown_router(
     let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
     let _ = cli.comm("/system/shutdown", &[]).await;
     format::json(serde_json::json!({ "shutting_down": true }))
+}
+
+#[derive(Deserialize)]
+pub struct SystemLogsQuery {
+    pub topics: Option<String>,
+    pub search: Option<String>,
+    pub limit: Option<usize>,
+}
+
+async fn list_system_logs(
+    auth: TenantAuth,
+    Path(router_id): Path<i32>,
+    Query(q): Query<SystemLogsQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
+    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
+    let rows = cli
+        .comm("/log/print", &[])
+        .await
+        .map_err(|e| Error::BadRequest(e.to_string()))?;
+
+    let topic_filter = q
+        .topics
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(str::to_lowercase);
+    let search_filter = q
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    let limit = q.limit.unwrap_or(500).clamp(1, 5000);
+
+    let out: Vec<serde_json::Value> = rows
+        .into_iter()
+        .rev()
+        .filter(|r| {
+            let topics = r.get("topics").map(String::as_str).unwrap_or("").to_lowercase();
+            let message = r.get("message").map(String::as_str).unwrap_or("").to_lowercase();
+            let time = r.get("time").map(String::as_str).unwrap_or("").to_lowercase();
+            if let Some(ref tf) = topic_filter {
+                if !topics.split(',').any(|t| t.trim() == tf) && !topics.contains(tf) {
+                    return false;
+                }
+            }
+            if let Some(ref sf) = search_filter {
+                if !message.contains(sf) && !topics.contains(sf) && !time.contains(sf) {
+                    return false;
+                }
+            }
+            true
+        })
+        .take(limit)
+        .map(|r| {
+            serde_json::json!({
+                "id": r.get(".id").cloned().unwrap_or_default(),
+                "time": r.get("time").cloned().unwrap_or_default(),
+                "topics": r.get("topics").cloned().unwrap_or_default(),
+                "message": r.get("message").cloned().unwrap_or_default(),
+            })
+        })
+        .collect();
+    format::json(out)
+}
+
+#[derive(Deserialize)]
+pub struct FirewallConnectionsQuery {
+    pub protocol: Option<String>,
+    pub search: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub struct BulkDeleteConnectionsPayload {
+    pub ids: Vec<String>,
+}
+
+async fn list_firewall_connections(
+    auth: TenantAuth,
+    Path(router_id): Path<i32>,
+    Query(q): Query<FirewallConnectionsQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
+    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
+    let rows = cli
+        .comm("/ip/firewall/connection/print", &[])
+        .await
+        .map_err(|e| Error::BadRequest(e.to_string()))?;
+
+    let proto_filter = q
+        .protocol
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(str::to_lowercase);
+    let search_filter = q
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    let limit = q.limit.unwrap_or(1000).clamp(1, 5000);
+
+    let out: Vec<serde_json::Value> = rows
+        .into_iter()
+        .filter(|r| {
+            let protocol = r.get("protocol").map(String::as_str).unwrap_or("").to_lowercase();
+            let src = r.get("src-address").map(String::as_str).unwrap_or("").to_lowercase();
+            let dst = r.get("dst-address").map(String::as_str).unwrap_or("").to_lowercase();
+            let reply_src = r.get("reply-src-address").map(String::as_str).unwrap_or("").to_lowercase();
+            let reply_dst = r.get("reply-dst-address").map(String::as_str).unwrap_or("").to_lowercase();
+            let tcp_state = r.get("tcp-state").map(String::as_str).unwrap_or("").to_lowercase();
+            let conn_mark = r.get("connection-mark").map(String::as_str).unwrap_or("").to_lowercase();
+            let comment = r.get("comment").map(String::as_str).unwrap_or("").to_lowercase();
+
+            if let Some(ref pf) = proto_filter {
+                if protocol != *pf {
+                    return false;
+                }
+            }
+            if let Some(ref sf) = search_filter {
+                if !src.contains(sf)
+                    && !dst.contains(sf)
+                    && !reply_src.contains(sf)
+                    && !reply_dst.contains(sf)
+                    && !protocol.contains(sf)
+                    && !tcp_state.contains(sf)
+                    && !conn_mark.contains(sf)
+                    && !comment.contains(sf)
+                {
+                    return false;
+                }
+            }
+            true
+        })
+        .take(limit)
+        .map(|r| {
+            let orig_bytes = r.get("orig-bytes").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let repl_bytes = r.get("repl-bytes").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            serde_json::json!({
+                "id": r.get(".id").cloned().unwrap_or_default(),
+                "protocol": r.get("protocol").cloned().unwrap_or_default(),
+                "src_address": r.get("src-address").cloned().unwrap_or_default(),
+                "dst_address": r.get("dst-address").cloned().unwrap_or_default(),
+                "reply_src_address": r.get("reply-src-address").cloned().unwrap_or_default(),
+                "reply_dst_address": r.get("reply-dst-address").cloned().unwrap_or_default(),
+                "tcp_state": r.get("tcp-state").cloned().unwrap_or_default(),
+                "connection_mark": r.get("connection-mark").cloned().unwrap_or_default(),
+                "timeout": format_dtm(r.get("timeout").map(String::as_str).unwrap_or("")),
+                "orig_bytes": orig_bytes,
+                "repl_bytes": repl_bytes,
+                "orig_bytes_fmt": format_bytes(orig_bytes, 2),
+                "repl_bytes_fmt": format_bytes(repl_bytes, 2),
+                "comment": r.get("comment").cloned().unwrap_or_default(),
+            })
+        })
+        .collect();
+    format::json(out)
+}
+
+async fn delete_firewall_connection(
+    auth: TenantAuth,
+    Path((router_id, conn_id)): Path<(i32, String)>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
+    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
+    cli.comm("/ip/firewall/connection/remove", &[(".id", &conn_id)])
+        .await
+        .map_err(|e| Error::BadRequest(e.to_string()))?;
+    format::json(serde_json::json!({ "deleted": true }))
+}
+
+async fn bulk_delete_firewall_connections(
+    auth: TenantAuth,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<BulkDeleteConnectionsPayload>,
+) -> Result<Response> {
+    auth.require_active()?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
+    let (_router, mut cli) = connect_router(&ctx.db, router_id).await?;
+    let mut deleted = 0usize;
+    let mut failed = 0usize;
+    for conn_id in body.ids {
+        let id = conn_id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        match cli.comm("/ip/firewall/connection/remove", &[(".id", id)]).await {
+            Ok(_) => deleted += 1,
+            Err(_) => failed += 1,
+        }
+    }
+    format::json(serde_json::json!({ "deleted": deleted, "failed": failed }))
 }
 
 // --- PPP Module (DB-first cache + write-through + auto-sync) ---
@@ -1159,6 +1361,10 @@ pub fn routes() -> Routes {
         .add("/system/scheduler", get(list_schedulers))
         .add("/system/scheduler/{id}/toggle", post(toggle_scheduler))
         .add("/system/scheduler/{id}", delete(delete_scheduler))
+        .add("/system/logs", get(list_system_logs))
+        .add("/firewall/connections", get(list_firewall_connections))
+        .add("/firewall/connections/bulk-delete", post(bulk_delete_firewall_connections))
+        .add("/firewall/connections/{id}", delete(delete_firewall_connection))
         .add("/system/reboot", post(reboot_router))
         .add("/system/shutdown", post(shutdown_router))
         .add("/ppp/secrets", get(list_ppp_secrets).post(create_ppp_secret))
