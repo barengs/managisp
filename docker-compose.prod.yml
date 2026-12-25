@@ -1,0 +1,42 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: managisp_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:-managisp}
+      POSTGRES_USER: ${DB_USERNAME:-managisp}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD wajib diisi di .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-managisp} -d ${DB_DATABASE:-managisp}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  managisp:
+    image: ${MANAGISP_IMAGE:-ghcr.io/owner/managisp:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: managisp_app
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      APP_PORT: ${APP_PORT:-5157}
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: 5432
+    ports:
+      - "127.0.0.1:${APP_PORT:-5157}:${APP_PORT:-5157}"
+    volumes:
+      - ./uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

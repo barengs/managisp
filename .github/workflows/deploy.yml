@@ -1,4 +1,4 @@
-name: Deploy ManagISP to VPS
+name: Deploy ManagISP (Docker) to VPS
 
 on:
   push:
@@ -9,44 +9,59 @@ concurrency:
   group: deploy-production
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  packages: write
+
 jobs:
-  build-and-deploy:
+  build-and-push:
     runs-on: ubuntu-latest
-    env:
-      CARGO_TERM_COLOR: always
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      tag: ${{ steps.meta.outputs.tag }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Build frontend
-        working-directory: frontend
+      - name: Compute image metadata
+        id: meta
         run: |
-          npm ci
-          npm run build
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          TAG="${GITHUB_SHA::7}"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libssl-dev
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
-      - name: Build backend release
-        run: cargo build --release --bin main
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout compose file
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: docker-compose.prod.yml
 
       - name: Prepare SSH key
         env:
@@ -59,33 +74,28 @@ jobs:
           chmod 600 ~/.ssh/id_deploy
           ssh-keyscan -p "$VPS_PORT" "$VPS_HOST" >> ~/.ssh/known_hosts
 
-      - name: Deploy artifacts to VPS
+      - name: Upload docker-compose.prod.yml and deploy
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          IMAGE: ${{ needs.build-and-push.outputs.image }}
+          TAG: ${{ needs.build-and-push.outputs.tag }}
         run: |
           SSH_OPTS="-i ~/.ssh/id_deploy -p ${VPS_PORT}"
           REMOTE="${VPS_USER}@${VPS_HOST}"
 
-          # Backup binary lama untuk rollback cepat
-          ssh $SSH_OPTS "$REMOTE" "mkdir -p /opt/managisp/frontend/dist /opt/managisp/config /opt/managisp/uploads && ([ -f /opt/managisp/main ] && cp /opt/managisp/main /opt/managisp/main.bak || true)"
+          ssh $SSH_OPTS "$REMOTE" "mkdir -p /var/www/managisp/uploads"
+          scp -i ~/.ssh/id_deploy -P "$VPS_PORT" docker-compose.prod.yml "${REMOTE}:/var/www/managisp/docker-compose.prod.yml"
 
-          # Upload binary baru (atomic rename agar tidak ETXTBSY saat sedang jalan)
-          rsync -az -e "ssh $SSH_OPTS" target/release/main "${REMOTE}:/opt/managisp/main.new"
-          ssh $SSH_OPTS "$REMOTE" "chmod +x /opt/managisp/main.new && mv /opt/managisp/main.new /opt/managisp/main"
-
-          # Upload frontend build dan config (tanpa menimpa .env atau uploads/)
-          rsync -az --delete -e "ssh $SSH_OPTS" frontend/dist/ "${REMOTE}:/opt/managisp/frontend/dist/"
-          rsync -az -e "ssh $SSH_OPTS" config/ "${REMOTE}:/opt/managisp/config/"
-
-      - name: Restart service & verify
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
-        run: |
-          SSH_OPTS="-i ~/.ssh/id_deploy -p ${VPS_PORT}"
-          REMOTE="${VPS_USER}@${VPS_HOST}"
-
-          ssh $SSH_OPTS "$REMOTE" "sudo systemctl restart managisp && sleep 2 && sudo systemctl is-active --quiet managisp && sudo systemctl status managisp --no-pager -l"
+          ssh $SSH_OPTS "$REMOTE" "
+            set -e
+            cd /var/www/managisp
+            echo '$GHCR_TOKEN' | docker login ghcr.io -u '$GHCR_USER' --password-stdin
+            MANAGISP_IMAGE='${IMAGE}:${TAG}' docker compose -f docker-compose.prod.yml pull managisp
+            MANAGISP_IMAGE='${IMAGE}:${TAG}' docker compose -f docker-compose.prod.yml up -d --remove-orphans
+            docker image prune -f
+            docker compose -f docker-compose.prod.yml ps
+          "
