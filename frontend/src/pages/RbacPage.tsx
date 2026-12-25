@@ -42,6 +42,7 @@ import {
 } from '../components';
 import { useAppDispatch } from '../store';
 import { fetchMyAuth } from '../store/authSlice';
+import { usePermission } from '../hooks/usePermission';
 
 type RbacTab = 'matrix' | 'users' | 'roles' | 'menus';
 type MatrixViewMode = 'all_roles' | 'per_role';
@@ -72,6 +73,7 @@ const ICON_OPTIONS = [
 
 export const RbacPage: React.FC = () => {
   const dispatch = useAppDispatch();
+  const { canCreate, canEdit, canDelete, isPlatformAdmin } = usePermission('rbac');
   const [tab, setTab] = useState<RbacTab>('matrix');
   const [matrixMode, setMatrixMode] = useState<MatrixViewMode>('all_roles');
   const [selectedRoleId, setSelectedRoleId] = useState<number>(0);
@@ -185,6 +187,7 @@ export const RbacPage: React.FC = () => {
     };
 
   const setCell = (roleId: number, menuId: number, patch: Partial<RoleMenuPermissionCell>) => {
+    if (!canEdit) return;
     const k = cellKey(roleId, menuId);
     setMatrixMap((prev) => {
       const cur = prev[k] || {
@@ -397,73 +400,83 @@ export const RbacPage: React.FC = () => {
   const selectedRole = roles.find((r) => r.id === selectedRoleId) || roles[0];
 
   const userColumns: DataColumn<UserAccountItem>[] = [
-    {
-      key: 'actions',
-      header: 'Aksi',
-      render: (u) => (
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            title="Edit User"
-            onClick={() => {
-              setEditUserId(u.id);
-              setUserForm({
-                username: u.username,
-                full_name: u.full_name || '',
-                phone: u.phone || '',
-                role: u.role,
-                active: u.active,
-                password: '',
-                confirm_password: '',
-              });
-              setUserModalErr(null);
-              setShowUserModal(true);
-            }}
-            className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-400 cursor-pointer"
-          >
-            <Edit3 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            title={u.active ? 'Nonaktifkan User' : 'Aktifkan User'}
-            onClick={async () => {
-              setErrMsg(null);
-              try {
-                await api(`/api/rbac/users/${u.id}`, {
-                  method: 'PUT',
-                  body: JSON.stringify({ active: !u.active }),
-                });
-                await loadAll();
-              } catch (err: unknown) {
-                setErrMsg(err instanceof Error ? err.message : 'Gagal mengubah status user');
-              }
-            }}
-            className={`p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer ${
-              u.active ? 'text-emerald-400' : 'text-amber-400'
-            }`}
-          >
-            {u.active ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-          </button>
-          <button
-            type="button"
-            title="Hapus User"
-            onClick={async () => {
-              if (!confirm(`Hapus akun user "${u.username}"?`)) return;
-              setErrMsg(null);
-              try {
-                await api(`/api/rbac/users/${u.id}`, { method: 'DELETE' });
-                await loadAll();
-              } catch (err: unknown) {
-                setErrMsg(err instanceof Error ? err.message : 'Gagal menghapus user');
-              }
-            }}
-            className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-rose-400 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      ),
-    },
+    ...(canEdit || canDelete
+      ? [
+          {
+            key: 'actions',
+            header: 'Aksi',
+            render: (u: UserAccountItem) => (
+              <div className="flex items-center gap-1.5">
+                {canEdit && (
+                  <>
+                    <button
+                      type="button"
+                      title="Edit User"
+                      onClick={() => {
+                        setEditUserId(u.id);
+                        setUserForm({
+                          username: u.username,
+                          full_name: u.full_name || '',
+                          phone: u.phone || '',
+                          role: u.role,
+                          active: u.active,
+                          password: '',
+                          confirm_password: '',
+                        });
+                        setUserModalErr(null);
+                        setShowUserModal(true);
+                      }}
+                      className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-400 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title={u.active ? 'Nonaktifkan User' : 'Aktifkan User'}
+                      onClick={async () => {
+                        setErrMsg(null);
+                        try {
+                          await api(`/api/rbac/users/${u.id}`, {
+                            method: 'PUT',
+                            body: JSON.stringify({ active: !u.active }),
+                          });
+                          await loadAll();
+                        } catch (err: unknown) {
+                          setErrMsg(err instanceof Error ? err.message : 'Gagal mengubah status user');
+                        }
+                      }}
+                      className={`p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer ${
+                        u.active ? 'text-emerald-400' : 'text-amber-400'
+                      }`}
+                    >
+                      {u.active ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                    </button>
+                  </>
+                )}
+                {canDelete && (
+                  <button
+                    type="button"
+                    title="Hapus User"
+                    onClick={async () => {
+                      if (!confirm(`Hapus akun user "${u.username}"?`)) return;
+                      setErrMsg(null);
+                      try {
+                        await api(`/api/rbac/users/${u.id}`, { method: 'DELETE' });
+                        await loadAll();
+                      } catch (err: unknown) {
+                        setErrMsg(err instanceof Error ? err.message : 'Gagal menghapus user');
+                      }
+                    }}
+                    className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-rose-400 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ),
+          },
+        ]
+      : []),
     {
       key: 'username',
       header: 'Username & Nama Lengkap',
@@ -514,20 +527,22 @@ export const RbacPage: React.FC = () => {
             }}
             className="px-2 py-1 rounded-xs bg-sky-600/20 border border-sky-500/40 text-sky-300 hover:border-sky-400 text-[11px] cursor-pointer"
           >
-            Atur Matrix
+            {canEdit ? 'Atur Matrix' : 'Lihat Matrix'}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setEditRoleId(r.id);
-              setRoleForm({ slug: r.slug, name: r.name, description: r.description });
-              setShowRoleModal(true);
-            }}
-            className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-400 cursor-pointer"
-          >
-            <Edit3 className="w-3.5 h-3.5" />
-          </button>
-          {!r.is_system && (
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditRoleId(r.id);
+                setRoleForm({ slug: r.slug, name: r.name, description: r.description });
+                setShowRoleModal(true);
+              }}
+              className="p-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-400 cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {canDelete && !r.is_system && (
             <button
               type="button"
               onClick={async () => {
@@ -601,7 +616,7 @@ export const RbacPage: React.FC = () => {
                 </button>
               ))}
             </div>
-            {tab === 'users' && (
+            {tab === 'users' && canCreate && (
               <button
                 onClick={() => {
                   setEditUserId(null);
@@ -622,7 +637,7 @@ export const RbacPage: React.FC = () => {
                 <Plus className="w-4 h-4" /> Tambah User
               </button>
             )}
-            {tab === 'roles' && (
+            {tab === 'roles' && canCreate && (
               <button
                 onClick={() => {
                   setEditRoleId(null);
@@ -634,7 +649,7 @@ export const RbacPage: React.FC = () => {
                 <Plus className="w-4 h-4" /> Tambah Role
               </button>
             )}
-            {tab === 'menus' && (
+            {tab === 'menus' && isPlatformAdmin && (
               <button
                 onClick={() => {
                   setEditMenuId(null);
@@ -719,19 +734,21 @@ export const RbacPage: React.FC = () => {
               </select>
             )}
 
-            <button
-              type="button"
-              onClick={handleSaveMatrix}
-              disabled={savingMatrix}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xs font-semibold cursor-pointer ${
-                dirtyMatrix
-                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                  : 'bg-sky-600 hover:bg-sky-500 text-white'
-              }`}
-            >
-              <Save className="w-3.5 h-3.5" />
-              {savingMatrix ? 'Menyimpan...' : 'Simpan Role Matrix'}
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={handleSaveMatrix}
+                disabled={savingMatrix}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xs font-semibold cursor-pointer ${
+                  dirtyMatrix
+                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                    : 'bg-sky-600 hover:bg-sky-500 text-white'
+                }`}
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingMatrix ? 'Menyimpan...' : 'Simpan Role Matrix'}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -997,14 +1014,20 @@ export const RbacPage: React.FC = () => {
       {/* TAB 4: MENU MANAGEMENT (DRAG & DROP HIRARKI + ANAK PANAH) */}
       {tab === 'menus' && (
         <div className="space-y-4">
-          <div className="p-3 rounded-xs bg-slate-900 border border-sky-900/60 text-xs text-sky-200 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <strong>Panduan Drag &amp; Drop Menu:</strong> Seret baris <strong>ke atas / bawah</strong> untuk mengubah urutan, atau seret{' '}
-              <strong>ke samping kanan</strong> di atas menu target untuk menjadikannya <strong>Sub-Menu (↳)</strong> (atau geser ke kiri / klik tombol panah{' '}
-              <span className="font-mono bg-slate-800 px-1 rounded-xs">↑ ↓ ← →</span>).
+          {isPlatformAdmin ? (
+            <div className="p-3 rounded-xs bg-slate-900 border border-sky-900/60 text-xs text-sky-200 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <strong>Panduan Drag &amp; Drop Menu:</strong> Seret baris <strong>ke atas / bawah</strong> untuk mengubah urutan, atau seret{' '}
+                <strong>ke samping kanan</strong> di atas menu target untuk menjadikannya <strong>Sub-Menu (↳)</strong> (atau geser ke kiri / klik tombol panah{' '}
+                <span className="font-mono bg-slate-800 px-1 rounded-xs">↑ ↓ ← →</span>).
+              </div>
+              <span className="text-[11px] text-slate-400">Perubahan langsung tersimpan &amp; tampil di Sidebar</span>
             </div>
-            <span className="text-[11px] text-slate-400">Perubahan langsung tersimpan &amp; tampil di Sidebar</span>
-          </div>
+          ) : (
+            <div className="p-3 rounded-xs bg-amber-950/40 border border-amber-800/60 text-xs text-amber-200">
+              Mode lihat saja: struktur, urutan, tambah, ubah, dan hapus menu global hanya tersedia untuk akun <strong>Super Admin Platform</strong>.
+            </div>
+          )}
 
           {groupedMenus.map(([group, rows]) => {
             const visibleRows = rows.filter((r) => {
@@ -1032,8 +1055,9 @@ export const RbacPage: React.FC = () => {
                     return (
                       <div
                         key={m.id}
-                        draggable
+                        draggable={isPlatformAdmin}
                         onDragStart={(e) => {
+                          if (!isPlatformAdmin) return;
                           setDragMenuId(m.id);
                           setDragStartX(e.clientX);
                           e.dataTransfer.effectAllowed = 'move';
@@ -1044,7 +1068,7 @@ export const RbacPage: React.FC = () => {
                           setDropTarget(null);
                         }}
                         onDragOver={(e) => {
-                          if (!dragMenuId || dragMenuId === m.id || isDescendant(menus, m.id, dragMenuId)) {
+                          if (!isPlatformAdmin || !dragMenuId || dragMenuId === m.id || isDescendant(menus, m.id, dragMenuId)) {
                             return;
                           }
                           e.preventDefault();
@@ -1060,7 +1084,7 @@ export const RbacPage: React.FC = () => {
                         }}
                         onDrop={(e) => {
                           e.preventDefault();
-                          if (dragMenuId && dropTarget && dropTarget.id === m.id) {
+                          if (isPlatformAdmin && dragMenuId && dropTarget && dropTarget.id === m.id) {
                             handleDropOnMenu(dragMenuId, m, dropTarget.mode, dropTarget.outdent);
                           }
                           setDragMenuId(null);
@@ -1080,7 +1104,9 @@ export const RbacPage: React.FC = () => {
                         }`}
                       >
                         <div className="flex items-center gap-2 min-w-0">
-                          <GripVertical className="w-4 h-4 text-slate-500 cursor-grab active:cursor-grabbing shrink-0" />
+                          {isPlatformAdmin && (
+                            <GripVertical className="w-4 h-4 text-slate-500 cursor-grab active:cursor-grabbing shrink-0" />
+                          )}
                           {hasChildren ? (
                             <button
                               type="button"
@@ -1116,6 +1142,7 @@ export const RbacPage: React.FC = () => {
                           </div>
                         </div>
 
+                        {isPlatformAdmin && (
                         <div className="flex items-center gap-1">
                           {activeDrop?.mode === 'child' && (
                             <span className="px-2 py-0.5 rounded-xs bg-cyan-600 text-white text-[10px] font-semibold mr-2">
@@ -1246,6 +1273,7 @@ export const RbacPage: React.FC = () => {
                             </button>
                           )}
                         </div>
+                        )}
                       </div>
                     );
                   })}

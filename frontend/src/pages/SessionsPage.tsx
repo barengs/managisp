@@ -5,6 +5,7 @@ import { api, RouterItem, SyncReport } from '../lib/api';
 import { AlertBanner, Modal, PageHeader } from '../components';
 import { useAppDispatch, useAppSelector } from '../store';
 import { fetchRouters } from '../store/routersSlice';
+import { usePermission } from '../hooks/usePermission';
 
 const emptyForm = {
   session_name: '',
@@ -26,6 +27,7 @@ const emptyForm = {
 export const SessionsPage: React.FC = () => {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
+  const { canCreate, canEdit, canDelete } = usePermission('sessions');
   const routers = useAppSelector((s) => s.routers.items);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -154,6 +156,7 @@ export const SessionsPage: React.FC = () => {
         title="Router Sessions"
         subtitle="Kelola koneksi multi-router MikroTik (tersimpan aman di database dengan AES-256-GCM)."
         actions={
+          canCreate ? (
           <button
             onClick={() => {
               setEditingId(null);
@@ -164,6 +167,7 @@ export const SessionsPage: React.FC = () => {
           >
             <Plus className="w-4 h-4" /> Tambah Router
           </button>
+          ) : undefined
         }
       />
 
@@ -393,37 +397,43 @@ export const SessionsPage: React.FC = () => {
               >
                 <Activity className="w-3.5 h-3.5" /> Ping
               </button>
-              <button
-                onClick={() => handleReboot(r)}
-                title="Reboot MikroTik"
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-amber-950/70 hover:bg-amber-900 border border-amber-800/60 text-amber-300 cursor-pointer"
-              >
-                <Power className="w-3.5 h-3.5" /> Reboot
-              </button>
-              <button
-                onClick={() => handleEdit(r)}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
-              >
-                <Edit3 className="w-3.5 h-3.5" /> Edit
-              </button>
-              <label className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer">
-                <Image className="w-3.5 h-3.5" /> Logo
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleUploadLogo(r, f);
-                  }}
-                />
-              </label>
-              <button
-                onClick={() => handleDelete(r)}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-rose-950 hover:bg-rose-900 text-rose-200 cursor-pointer ml-auto"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
+              {canEdit && (
+                <>
+                  <button
+                    onClick={() => handleReboot(r)}
+                    title="Reboot MikroTik"
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-amber-950/70 hover:bg-amber-900 border border-amber-800/60 text-amber-300 cursor-pointer"
+                  >
+                    <Power className="w-3.5 h-3.5" /> Reboot
+                  </button>
+                  <button
+                    onClick={() => handleEdit(r)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" /> Edit
+                  </button>
+                  <label className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer">
+                    <Image className="w-3.5 h-3.5" /> Logo
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleUploadLogo(r, f);
+                      }}
+                    />
+                  </label>
+                </>
+              )}
+              {canDelete && (
+                <button
+                  onClick={() => handleDelete(r)}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-rose-950 hover:bg-rose-900 text-rose-200 cursor-pointer ml-auto"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
         ))}
