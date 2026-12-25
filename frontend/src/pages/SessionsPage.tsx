@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Activity, Edit3, ExternalLink, Image, Plus, Power, RefreshCw, Server, Trash2, Wifi } from 'lucide-react';
 import { api, RouterItem, SyncReport } from '../lib/api';
-import { AlertBanner, Modal, PageHeader } from '../components';
+import { AlertBanner, Badge, DataColumn, DataTable, Modal, PageHeader } from '../components';
+import { RebootReconnectModal } from '../components/RebootReconnectModal';
 import { useAppDispatch, useAppSelector } from '../store';
 import { fetchRouters } from '../store/routersSlice';
 import { usePermission } from '../hooks/usePermission';
@@ -33,6 +34,7 @@ export const SessionsPage: React.FC = () => {
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(emptyForm);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [rebootTarget, setRebootTarget] = useState<{ id: number; name: string } | null>(null);
 
   const load = async () => {
     await dispatch(fetchRouters()).unwrap();
@@ -144,11 +146,172 @@ export const SessionsPage: React.FC = () => {
     setStatusMsg(`Mengirim perintah reboot ke ${r.hotspot_name}...`);
     try {
       await api(`/api/routers/${r.id}/system/reboot`, { method: 'POST' });
-      setStatusMsg(`Perintah reboot terkirim ke ${r.hotspot_name} (${r.host}).`);
+      setStatusMsg(`Perintah reboot terkirim ke ${r.hotspot_name} (${r.host}). Menunggu koneksi kembali...`);
+      setRebootTarget({ id: r.id, name: `${r.hotspot_name} (${r.session_name})` });
     } catch (err: unknown) {
       setStatusMsg(err instanceof Error ? err.message : 'Gagal mengirim perintah reboot');
     }
   };
+
+  const columns: DataColumn<RouterItem>[] = [
+    {
+      key: 'router',
+      header: 'Router / Session',
+      render: (r) => (
+        <div className="flex items-center gap-3 min-w-[180px]">
+          {r.logo_filename ? (
+            <img
+              src={`/api/uploads/${r.logo_filename}`}
+              alt={r.hotspot_name}
+              className="h-9 w-9 object-contain rounded-xs bg-white p-0.5 shrink-0"
+            />
+          ) : (
+            <div className="w-9 h-9 rounded-xs bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+              <Server className="w-4 h-4" />
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="font-semibold text-white truncate">{r.hotspot_name}</div>
+            <div className="text-[11px] text-slate-400 font-mono truncate">{r.session_name}</div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'host',
+      header: 'Host & Port',
+      render: (r) => (
+        <div className="whitespace-nowrap">
+          <div className="font-mono text-xs text-slate-200">
+            {r.host}:{r.port}
+          </div>
+          <div className="mt-0.5">
+            <Badge tone={r.use_ssl ? 'success' : 'neutral'}>{r.use_ssl ? 'API-SSL (TLS)' : 'API (TCP)'}</Badge>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'sync',
+      header: 'Status Sync',
+      render: (r) => (
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <Badge
+              tone={
+                r.last_sync_status === 'ok'
+                  ? 'success'
+                  : r.last_sync_status === 'error'
+                  ? 'danger'
+                  : 'neutral'
+              }
+            >
+              Sync: {r.last_sync_status || 'never'}
+            </Badge>
+            <span className="text-slate-400">
+              {r.sync_interval_sec > 0 ? `Auto ${Math.round(r.sync_interval_sec / 60)}m` : 'Manual'}
+            </span>
+          </div>
+          <div className="text-[11px] text-slate-500">
+            {r.last_synced_at
+              ? new Date(r.last_synced_at).toLocaleString('id-ID', {
+                  day: '2-digit',
+                  month: '2-digit',
+                  year: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : 'Belum pernah sync'}
+          </div>
+          {r.last_sync_status === 'error' && r.last_sync_error && (
+            <div className="text-[11px] text-rose-400 max-w-xs truncate" title={r.last_sync_error}>
+              {r.last_sync_error}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'config',
+      header: 'DNS / Idle',
+      render: (r) => (
+        <div className="text-xs text-slate-300 whitespace-nowrap">
+          <div className="font-mono text-[11px]">{r.dns_name || '—'}</div>
+          <div className="text-[11px] text-slate-500">
+            Idle: {r.idle_timeout_min > 0 ? `${r.idle_timeout_min} mnt` : 'Off'}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'actions',
+      header: 'Aksi',
+      render: (r) => (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <button
+            onClick={() => handleOpen(r)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-emerald-600 hover:bg-emerald-500 text-white font-medium cursor-pointer"
+          >
+            <ExternalLink className="w-3.5 h-3.5" /> Open
+          </button>
+          <button
+            onClick={() => handleSync(r)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-sky-700 hover:bg-sky-600 text-white font-medium cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Sync
+          </button>
+          <button
+            onClick={() => handlePing(r)}
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+          >
+            <Activity className="w-3.5 h-3.5" /> Ping
+          </button>
+          {canEdit && (
+            <>
+              <button
+                onClick={() => handleReboot(r)}
+                title="Reboot MikroTik"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xs bg-amber-950/70 hover:bg-amber-900 border border-amber-800/60 text-amber-300 cursor-pointer"
+              >
+                <Power className="w-3.5 h-3.5" /> Reboot
+              </button>
+              <button
+                onClick={() => handleEdit(r)}
+                title="Edit Router"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-400 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" /> Edit
+              </button>
+              <label
+                title="Upload Logo"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+              >
+                <Image className="w-3.5 h-3.5" /> Logo
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleUploadLogo(r, f);
+                  }}
+                />
+              </label>
+            </>
+          )}
+          {canDelete && (
+            <button
+              onClick={() => handleDelete(r)}
+              title="Hapus Router"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xs bg-rose-950 hover:bg-rose-900 text-rose-200 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      ),
+    },
+  ];
 
   return (
     <div className="space-y-6">
@@ -330,121 +493,31 @@ export const SessionsPage: React.FC = () => {
         </form>
       </Modal>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {routers.map((r) => (
-          <div key={r.id} className="bg-slate-900 border border-slate-800 rounded-xs p-5 flex flex-col justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <div className="w-11 h-11 rounded-xs bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
-                <Server className="w-5 h-5" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="font-semibold text-base truncate">{r.hotspot_name}</h3>
-                <p className="text-xs text-slate-400">Session: {r.session_name}</p>
-                <p className="text-xs text-slate-500 mt-0.5">{r.host}:{r.port} ({r.use_ssl ? 'TLS' : 'TCP'})</p>
-                <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[11px]">
-                  <span
-                    className={`px-1.5 py-0.5 rounded-xs font-medium ${
-                      r.last_sync_status === 'ok'
-                        ? 'bg-emerald-950 text-emerald-300 border border-emerald-800/60'
-                        : r.last_sync_status === 'error'
-                        ? 'bg-rose-950 text-rose-300 border border-rose-800/60'
-                        : 'bg-slate-800 text-slate-300'
-                    }`}
-                    title={r.last_sync_error ?? undefined}
-                  >
-                    Sync: {r.last_sync_status || 'never'}
-                  </span>
-                  <span className="text-slate-500">
-                    {r.sync_interval_sec > 0 ? `Auto ${Math.round(r.sync_interval_sec / 60)}m` : 'Manual'}
-                  </span>
-                  {r.last_synced_at && (
-                    <span className="text-slate-500">
-                      • {new Date(r.last_synced_at).toLocaleString('id-ID', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })}
-                    </span>
-                  )}
-                </div>
-                {r.last_sync_status === 'error' && r.last_sync_error && (
-                  <p className="text-[11px] text-rose-400 mt-1 truncate" title={r.last_sync_error}>
-                    {r.last_sync_error}
-                  </p>
-                )}
-              </div>
-              {r.logo_filename && (
-                <img
-                  src={`/api/uploads/${r.logo_filename}`}
-                  alt="logo"
-                  className="h-8 w-8 object-contain rounded-xs bg-white p-0.5"
-                />
-              )}
-            </div>
+      <RebootReconnectModal
+        open={Boolean(rebootTarget)}
+        routerId={rebootTarget?.id ?? null}
+        routerName={rebootTarget?.name ?? ''}
+        onClose={() => setRebootTarget(null)}
+        onReconnected={(reconnectedId, latencyMs) => {
+          setStatusMsg(
+            `MikroTik #${reconnectedId} tersambung kembali${latencyMs != null ? ` (${latencyMs} ms)` : ''}.`,
+          );
+          load().catch(() => {});
+        }}
+      />
 
-            <div className="flex flex-wrap gap-2 text-xs">
-              <button
-                onClick={() => handleOpen(r)}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-xs bg-emerald-600 hover:bg-emerald-500 font-medium cursor-pointer"
-              >
-                <ExternalLink className="w-3.5 h-3.5" /> Open
-              </button>
-              <button
-                onClick={() => handleSync(r)}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-sky-700 hover:bg-sky-600 font-medium cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" /> Sync
-              </button>
-              <button
-                onClick={() => handlePing(r)}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
-              >
-                <Activity className="w-3.5 h-3.5" /> Ping
-              </button>
-              {canEdit && (
-                <>
-                  <button
-                    onClick={() => handleReboot(r)}
-                    title="Reboot MikroTik"
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-amber-950/70 hover:bg-amber-900 border border-amber-800/60 text-amber-300 cursor-pointer"
-                  >
-                    <Power className="w-3.5 h-3.5" /> Reboot
-                  </button>
-                  <button
-                    onClick={() => handleEdit(r)}
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" /> Edit
-                  </button>
-                  <label className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer">
-                    <Image className="w-3.5 h-3.5" /> Logo
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) handleUploadLogo(r, f);
-                      }}
-                    />
-                  </label>
-                </>
-              )}
-              {canDelete && (
-                <button
-                  onClick={() => handleDelete(r)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-rose-950 hover:bg-rose-900 text-rose-200 cursor-pointer ml-auto"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-        ))}
-
-        {routers.length === 0 && (
-          <div className="col-span-full bg-slate-900/60 border border-dashed border-slate-800 rounded-xs p-10 text-center text-slate-400">
+      <DataTable
+        columns={columns}
+        data={routers}
+        rowKey={(r) => r.id}
+        defaultPageSize={10}
+        emptyMessage={
+          <div className="py-6 text-slate-400">
             <Wifi className="w-8 h-8 mx-auto mb-2 opacity-50" />
             Belum ada router terdaftar. Klik <strong>Tambah Router</strong> untuk memulai.
           </div>
-        )}
-      </div>
+        }
+      />
     </div>
   );
 };

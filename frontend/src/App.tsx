@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { getToken } from './lib/api';
+import { ActivityLogsPage } from './pages/ActivityLogsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { HotspotActivePage } from './pages/HotspotActivePage';
 import { HotspotProfilesPage } from './pages/HotspotProfilesPage';
@@ -57,6 +58,7 @@ export function App() {
           <Route path="rbac" element={<RbacPage />} />
           <Route path="notifications" element={<NotificationsPage />} />
           <Route path="subscription" element={<SubscriptionPage />} />
+          <Route path="activity-logs" element={<ActivityLogsPage />} />
           <Route path="platform/saas" element={<PlatformSaasPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="r/:routerId/dashboard" element={<DashboardPage />} />

@@ -16,6 +16,7 @@ use std::path::Path;
 use crate::{
     controllers, seed,
     services::{
+        activity_log_service::{activity_log_middleware, ActivityLogConfig},
         finance_service::spawn_auto_invoice_loop, isolir_service::spawn_auto_isolir_loop,
         saas_service::spawn_saas_subscription_loop, sync_service::spawn_auto_sync_loop,
         telemetry::TelemetryHub,
@@ -61,12 +62,27 @@ impl Hooks for App {
             .add_route(controllers::rbac::routes())
             .add_route(controllers::notification::routes())
             .add_route(controllers::saas::routes())
+            .add_route(controllers::activity_logs::routes())
             .add_route(controllers::ws::routes())
     }
 
-    async fn after_routes(router: AxumRouter, _ctx: &AppContext) -> Result<AxumRouter> {
+    async fn after_routes(router: AxumRouter, ctx: &AppContext) -> Result<AxumRouter> {
         let hub = TelemetryHub::new();
-        Ok(router.layer(Extension(hub)))
+        let jwt_secret = ctx
+            .config
+            .auth
+            .as_ref()
+            .and_then(|a| a.jwt.as_ref())
+            .map(|j| j.secret.clone())
+            .unwrap_or_default();
+        let act_cfg = ActivityLogConfig {
+            db: ctx.db.clone(),
+            jwt_secret,
+        };
+        Ok(router
+            .layer(axum::middleware::from_fn(activity_log_middleware))
+            .layer(Extension(act_cfg))
+            .layer(Extension(hub)))
     }
 
     async fn before_run(ctx: &AppContext) -> Result<()> {

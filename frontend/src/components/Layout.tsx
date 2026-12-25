@@ -14,6 +14,7 @@ import {
   CreditCard,
   FileText,
   GitCompareArrows,
+  History,
   Layers,
   LogOut,
   Menu,
@@ -62,6 +63,7 @@ const ICON_MAP: Record<string, React.ReactNode> = {
   BarChart3: <BarChart3 className="w-4 h-4" />,
   MessageSquare: <MessageSquare className="w-4 h-4" />,
   CreditCard: <CreditCard className="w-4 h-4" />,
+  History: <History className="w-4 h-4" />,
   Building2: <Building2 className="w-4 h-4" />,
 };
 

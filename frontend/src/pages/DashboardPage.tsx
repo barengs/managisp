@@ -26,6 +26,7 @@ import {
   YAxis,
 } from 'recharts';
 import { Badge, DataColumn, DataTable } from '../components';
+import { RebootReconnectModal } from '../components/RebootReconnectModal';
 import { useRouterTelemetry } from '../hooks/useRouterTelemetry';
 import { api, formatBps, formatCurrency, PppSecret, RouterItem } from '../lib/api';
 
@@ -52,6 +53,7 @@ export const DashboardPage: React.FC = () => {
   const [pppSearch, setPppSearch] = useState('');
   const [pppFilter, setPppFilter] = useState<InactiveFilter>('all');
   const [rebooting, setRebooting] = useState(false);
+  const [showRebootModal, setShowRebootModal] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
   const handleReboot = async () => {
@@ -62,7 +64,8 @@ export const DashboardPage: React.FC = () => {
     setActionMsg(null);
     try {
       await api(`/api/routers/${rid}/system/reboot`, { method: 'POST' });
-      setActionMsg(`Perintah reboot terkirim ke ${targetName}.`);
+      setActionMsg(`Perintah reboot terkirim ke ${targetName}. Menunggu router kembali online...`);
+      setShowRebootModal(true);
     } catch (err: unknown) {
       setActionMsg(err instanceof Error ? err.message : 'Gagal mengirim perintah reboot.');
     } finally {
@@ -241,6 +244,25 @@ export const DashboardPage: React.FC = () => {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
+        <RebootReconnectModal
+          open={showRebootModal}
+          routerId={rid}
+          routerName={router?.hotspot_name || router?.session_name || `Router #${rid}`}
+          onClose={() => setShowRebootModal(false)}
+          onReconnected={(reconnectedId, latencyMs) => {
+            setActionMsg(
+              `MikroTik #${reconnectedId} tersambung kembali${latencyMs != null ? ` (${latencyMs} ms)` : ''}.`,
+            );
+            api<RouterItem>(`/api/routers/${reconnectedId}`).then(setRouter).catch(() => {});
+            api<Array<{ name: string }>>(`/api/routers/${reconnectedId}/interfaces`)
+              .then((rows) => setInterfaces(rows.map((r) => r.name).filter(Boolean)))
+              .catch(() => {});
+            api<typeof income>(`/api/routers/${reconnectedId}/reports/live`)
+              .then(setIncome)
+              .catch(() => {});
+            loadInactivePpp(false);
+          }}
+        />
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
             Dashboard {router?.hotspot_name || ''}

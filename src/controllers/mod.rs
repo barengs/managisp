@@ -1,3 +1,4 @@
+pub mod activity_logs;
 pub mod auth;
 pub mod finance;
 pub mod hotspot;

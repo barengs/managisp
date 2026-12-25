@@ -1,3 +1,4 @@
+pub mod activity_log_service;
 pub mod finance_service;
 pub mod isolir_service;
 pub mod notification_service;
