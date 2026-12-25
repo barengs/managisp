@@ -16,8 +16,11 @@ import {
   GitCompareArrows,
   Layers,
   LogOut,
+  Menu,
   MessageSquare,
   Network,
+  PanelLeftClose,
+  PanelLeftOpen,
   PieChart,
   Printer,
   Router as RouterIcon,
@@ -31,6 +34,7 @@ import {
   Users,
   Wallet,
   Wifi,
+  X,
 } from 'lucide-react';
 import { clearToken, EffectiveMenuPermission } from '../lib/api';
 import { useAppDispatch, useAppSelector } from '../store';
@@ -91,6 +95,31 @@ export const Layout: React.FC = () => {
   const authProfile = useAppSelector((s) => s.auth.profile);
   const [idleLeft, setIdleLeft] = useState<number | null>(null);
   const [expandedMenus, setExpandedMenus] = useState<Record<number, boolean>>({});
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('managisp_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('managisp_sidebar_collapsed', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  // Close mobile drawer when route changes
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
     dispatch(fetchRouters());
@@ -161,17 +190,36 @@ export const Layout: React.FC = () => {
     return (
       <Link
         to={to}
-        className={`flex items-center gap-2.5 w-full px-4 py-2.5 rounded-none text-sm font-medium transition-colors ${
+        title={label}
+        onClick={() => setMobileOpen(false)}
+        className={`flex items-center w-full py-2.5 rounded-none text-sm font-medium transition-colors ${
+          sidebarCollapsed ? 'lg:justify-center lg:px-0 px-4 gap-2.5' : 'px-4 gap-2.5'
+        } ${
           active
             ? 'bg-sky-600 text-white'
             : 'text-slate-300 hover:bg-slate-800 hover:text-white'
         }`}
       >
-        {icon}
-        <span>{label}</span>
+        <span className="shrink-0">{icon}</span>
+        <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{label}</span>
       </Link>
     );
   };
+
+  const renderGroupHeader = (label: string, extraClass = 'text-slate-500 pt-4') => (
+    <>
+      <div
+        className={`text-xs font-semibold uppercase tracking-wider px-4 pb-1.5 truncate ${extraClass} ${
+          sidebarCollapsed ? 'lg:hidden' : ''
+        }`}
+      >
+        {label}
+      </div>
+      {sidebarCollapsed && (
+        <div className="hidden lg:block my-2 mx-3 border-t border-slate-800/80" title={label} />
+      )}
+    </>
+  );
 
   const fmtCountdown = (sec: number) => {
     const m = Math.floor(sec / 60);
@@ -180,21 +228,58 @@ export const Layout: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen flex bg-slate-950 text-slate-100">
+    <div className="min-h-screen flex bg-slate-950 text-slate-100 relative overflow-x-hidden">
+      {/* Mobile Backdrop */}
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-[1px] lg:hidden no-print"
+          onClick={() => setMobileOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
       {/* Sidebar */}
-      <aside className="w-64 shrink-0 border-r border-slate-800 bg-slate-900 flex flex-col no-print">
-        <div className="h-14 px-4 flex items-center justify-between border-b border-slate-800">
-          <Link to="/sessions" className="flex items-center gap-2 font-bold text-lg tracking-tight text-sky-400">
-            <RouterIcon className="w-5 h-5" />
-            <span>ManagISP</span>
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 lg:static shrink-0 border-r border-slate-800 bg-slate-900 flex flex-col transition-all duration-200 ease-in-out no-print ${
+          mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        } ${sidebarCollapsed ? 'w-64 lg:w-16' : 'w-64'}`}
+      >
+        <div
+          className={`h-14 flex items-center border-b border-slate-800 ${
+            sidebarCollapsed ? 'px-4 lg:px-0 justify-between lg:justify-center' : 'px-4 justify-between'
+          }`}
+        >
+          <Link
+            to="/sessions"
+            title="ManagISP"
+            className="flex items-center gap-2 font-bold text-lg tracking-tight text-sky-400"
+          >
+            <RouterIcon className="w-5 h-5 shrink-0" />
+            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>ManagISP</span>
           </Link>
-          <span className="text-[10px] px-1.5 py-0.5 rounded-xs bg-sky-950 text-sky-300 border border-sky-800">
+          <span
+            className={`text-[10px] px-1.5 py-0.5 rounded-xs bg-sky-950 text-sky-300 border border-sky-800 hidden sm:inline-block ${
+              sidebarCollapsed ? 'lg:hidden' : ''
+            }`}
+          >
             Multi-Tenant
           </span>
+          <button
+            type="button"
+            onClick={() => setMobileOpen(false)}
+            className="lg:hidden p-1.5 rounded-xs text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+            aria-label="Tutup menu"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
         {authProfile?.tenant && (
-          <div className="px-4 py-2 border-b border-slate-800 bg-slate-950/60 flex items-center justify-between gap-2 text-xs">
+          <div
+            className={`px-4 py-2 border-b border-slate-800 bg-slate-950/60 flex items-center justify-between gap-2 text-xs ${
+              sidebarCollapsed ? 'lg:hidden' : ''
+            }`}
+          >
             <div className="min-w-0">
               <div className="font-semibold text-slate-200 truncate">{authProfile.tenant.company_name}</div>
               <div className="text-[10px] font-mono text-slate-400 truncate">
@@ -281,7 +366,7 @@ export const Layout: React.FC = () => {
               return (
                 <div key={m.code}>
                   <div
-                    style={depth > 0 ? { paddingLeft: `${12 + depth * 14}px` } : undefined}
+                    style={depth > 0 && !sidebarCollapsed ? { paddingLeft: `${12 + depth * 14}px` } : undefined}
                     className={`flex items-center justify-between w-full transition-colors ${
                       active
                         ? 'bg-sky-600 text-white'
@@ -290,13 +375,23 @@ export const Layout: React.FC = () => {
                   >
                     <Link
                       to={targetPath}
-                      onClick={() => setExpandedMenus((p) => ({ ...p, [m.menu_id]: true }))}
-                      className={`flex items-center gap-2.5 flex-1 py-2.5 text-sm font-medium ${
-                        depth === 0 ? 'pl-4' : 'pl-2 text-xs'
+                      title={m.name}
+                      onClick={() => {
+                        setExpandedMenus((p) => ({ ...p, [m.menu_id]: true }));
+                        setMobileOpen(false);
+                      }}
+                      className={`flex items-center flex-1 py-2.5 text-sm font-medium ${
+                        sidebarCollapsed
+                          ? 'lg:justify-center lg:px-0 pl-4 gap-2.5'
+                          : depth === 0
+                            ? 'pl-4 gap-2.5'
+                            : 'pl-2 gap-2.5 text-xs'
                       }`}
                     >
-                      {ICON_MAP[m.icon_name] || <Layers className="w-4 h-4" />}
-                      <span className="truncate">{m.name}</span>
+                      <span className="shrink-0">
+                        {ICON_MAP[m.icon_name] || <Layers className="w-4 h-4" />}
+                      </span>
+                      <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{m.name}</span>
                     </Link>
                     <button
                       type="button"
@@ -306,13 +401,15 @@ export const Layout: React.FC = () => {
                         e.stopPropagation();
                         setExpandedMenus((prev) => ({ ...prev, [m.menu_id]: !isOpen }));
                       }}
-                      className="px-3 py-2.5 text-slate-300 hover:text-white cursor-pointer"
+                      className={`px-3 py-2.5 text-slate-300 hover:text-white cursor-pointer ${
+                        sidebarCollapsed ? 'lg:hidden' : ''
+                      }`}
                     >
                       {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                     </button>
                   </div>
                   {isOpen && (
-                    <div className="bg-slate-950/40">
+                    <div className={`bg-slate-950/40 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
                       {kids.map((kid) => renderMenuNode(kid, depth + 1))}
                     </div>
                   )}
@@ -328,9 +425,7 @@ export const Layout: React.FC = () => {
             if (!authProfile) {
               return (
                 <>
-                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-1 pb-1.5">
-                    Manajemen
-                  </div>
+                  {renderGroupHeader('Manajemen', 'text-slate-500 pt-1')}
                   {navLink('/sessions', 'Router Sessions', <Layers className="w-4 h-4" />)}
                   {navLink('/olts', 'OLT Multi-Vendor', <Cable className="w-4 h-4" />)}
                   {navLink('/vlans', 'Monitoring VLAN', <Network className="w-4 h-4" />)}
@@ -361,42 +456,32 @@ export const Layout: React.FC = () => {
               <>
                 {authProfile?.is_platform_admin && (
                   <>
-                    <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400 px-4 pt-1 pb-1.5">
-                      Platform SaaS
-                    </div>
+                    {renderGroupHeader('Platform SaaS', 'text-emerald-400 pt-1')}
                     {navLink('/platform/saas', 'Panel Super Admin', <ShieldCheck className="w-4 h-4 text-emerald-400" />)}
                     <div className="my-2 border-t border-slate-800" />
                   </>
                 )}
                 {mgmtMenus.length > 0 && (
                   <>
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-1 pb-1.5">
-                      Manajemen
-                    </div>
+                    {renderGroupHeader('Manajemen', 'text-slate-500 pt-1')}
                     {renderGroupRoots(mgmtMenus)}
                   </>
                 )}
                 {masterMenus.length > 0 && (
                   <>
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
-                      Master Data Keuangan
-                    </div>
+                    {renderGroupHeader('Master Data Keuangan')}
                     {renderGroupRoots(masterMenus)}
                   </>
                 )}
                 {customGroups.map((grp) => (
                   <React.Fragment key={grp}>
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
-                      {grp}
-                    </div>
+                    {renderGroupHeader(grp)}
                     {renderGroupRoots(visibleMenus.filter((m) => m.group_name === grp))}
                   </React.Fragment>
                 ))}
                 {routerId && routerMenus.length > 0 && (
                   <>
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-4 pt-4 pb-1.5">
-                      Router: {currentRouter?.session_name || `#${routerId}`}
-                    </div>
+                    {renderGroupHeader(`Router: ${currentRouter?.session_name || `#${routerId}`}`)}
                     {renderGroupRoots(routerMenus)}
                   </>
                 )}
@@ -405,27 +490,52 @@ export const Layout: React.FC = () => {
           })()}
         </nav>
 
-        <div className="p-3 border-t border-slate-800 text-xs text-slate-500 flex items-center justify-between">
-          <span className="flex items-center gap-1">
-            <Cpu className="w-3.5 h-3.5" /> Loco.rs + WS
+        <div
+          className={`p-3 border-t border-slate-800 text-xs text-slate-500 flex items-center ${
+            sidebarCollapsed ? 'justify-between lg:justify-center lg:flex-col lg:gap-2' : 'justify-between'
+          }`}
+        >
+          <span className="flex items-center gap-1" title="Loco.rs + WS">
+            <Cpu className="w-3.5 h-3.5 shrink-0" />
+            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Loco.rs + WS</span>
           </span>
-          <Link to="/status-check" className="hover:text-sky-400 flex items-center gap-1">
-            <FileText className="w-3.5 h-3.5" /> Status Publik
+          <Link to="/status-check" title="Status Publik" className="hover:text-sky-400 flex items-center gap-1">
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Status Publik</span>
           </Link>
         </div>
       </aside>
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-14 border-b border-slate-800 bg-slate-900/70 backdrop-blur px-6 flex items-center justify-between no-print">
-          <div className="flex items-center gap-3">
+        <header className="h-14 border-b border-slate-800 bg-slate-900/70 backdrop-blur px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 no-print">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            {/* Mobile drawer button */}
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="lg:hidden p-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer shrink-0"
+              aria-label="Buka menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            {/* Desktop minimize/expand button */}
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              title={sidebarCollapsed ? 'Perluas sidebar' : 'Perkecil sidebar'}
+              aria-label={sidebarCollapsed ? 'Perluas sidebar' : 'Perkecil sidebar'}
+              className="hidden lg:inline-flex items-center justify-center p-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer shrink-0"
+            >
+              {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            </button>
             {routers.length > 0 && (
               <select
                 value={routerId || ''}
                 onChange={(e) => {
                   if (e.target.value) navigate(`/r/${e.target.value}/dashboard`);
                 }}
-                className="bg-slate-800 border border-slate-700 rounded-xs px-3 py-1.5 text-sm text-slate-200"
+                className="bg-slate-800 border border-slate-700 rounded-xs px-2 sm:px-3 py-1.5 text-xs sm:text-sm text-slate-200 min-w-0 max-w-[165px] sm:max-w-[260px] md:max-w-none truncate"
               >
                 <option value="">-- Pilih Router --</option>
                 {routers.map((r) => (
@@ -437,32 +547,35 @@ export const Layout: React.FC = () => {
             )}
           </div>
 
-          <div className="flex items-center gap-4 text-sm">
+          <div className="flex items-center gap-2 sm:gap-4 text-sm shrink-0">
             {authProfile && (
-              <div className="flex items-center gap-2 text-xs">
-                <span className="text-slate-300 font-medium">{authProfile.full_name || authProfile.username}</span>
+              <div className="hidden sm:flex items-center gap-2 text-xs">
+                <span className="text-slate-300 font-medium max-w-[120px] md:max-w-[180px] truncate">
+                  {authProfile.full_name || authProfile.username}
+                </span>
                 <span className="px-2 py-0.5 rounded-xs bg-sky-950 border border-sky-800 text-sky-300 uppercase font-semibold text-[10px]">
                   {authProfile.role}
                 </span>
               </div>
             )}
             {idleLeft !== null && (
-              <span className="flex items-center gap-1.5 text-slate-400" title="Auto Logout Idle Timer">
+              <span className="hidden md:flex items-center gap-1.5 text-slate-400" title="Auto Logout Idle Timer">
                 <Clock className="w-4 h-4" />
                 {fmtCountdown(idleLeft)}
               </span>
             )}
             <button
               onClick={handleLogout}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xs bg-slate-800 hover:bg-rose-900/60 text-slate-200 hover:text-rose-200 transition-colors cursor-pointer"
+              title="Logout"
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xs bg-slate-800 hover:bg-rose-900/60 text-slate-200 hover:text-rose-200 transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
-              Logout
+              <span className="hidden sm:inline">Logout</span>
             </button>
           </div>
         </header>
 
-        <main className="flex-1 p-6 overflow-y-auto">
+        <main className="flex-1 p-3 sm:p-4 lg:p-6 overflow-y-auto overflow-x-hidden">
           {(() => {
             if (authProfile?.is_suspended && location.pathname !== '/subscription' && !location.pathname.startsWith('/platform/')) {
               return (
