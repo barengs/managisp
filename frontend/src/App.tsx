@@ -1,12 +1,14 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
-import { getToken } from './lib/api';
+import { getAccountType, getToken } from './lib/api';
 import { ActivityLogsPage } from './pages/ActivityLogsPage';
+import { ClientPortalPage } from './pages/ClientPortalPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { HotspotActivePage } from './pages/HotspotActivePage';
 import { HotspotProfilesPage } from './pages/HotspotProfilesPage';
 import { HotspotUsersPage } from './pages/HotspotUsersPage';
+import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { NetworkToolsPage } from './pages/NetworkToolsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
@@ -27,29 +29,53 @@ import { SubscriptionPage } from './pages/SubscriptionPage';
 import { VlanPage } from './pages/VlanPage';
 import { VoucherBatchesPage } from './pages/VoucherBatchesPage';
 
-const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+const RequireAdminAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  if (!getToken()) {
+    return <Navigate to="/login" replace />;
+  }
+  if (getAccountType() === 'client') {
+    return <Navigate to="/client" replace />;
+  }
+  return <>{children}</>;
+};
+
+const RequireClientAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   if (!getToken()) {
     return <Navigate to="/login" replace />;
   }
   return <>{children}</>;
 };
 
+const HomeRoute: React.FC = () => {
+  if (getToken()) {
+    return <Navigate to={getAccountType() === 'client' ? '/client' : '/sessions'} replace />;
+  }
+  return <LandingPage />;
+};
+
 export function App() {
   return (
     <BrowserRouter>
       <Routes>
+        <Route path="/" element={<HomeRoute />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/status-check" element={<PublicStatusPage />} />
         <Route
-          path="/"
+          path="/client"
           element={
-            <RequireAuth>
+            <RequireClientAuth>
+              <ClientPortalPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          element={
+            <RequireAdminAuth>
               <Layout />
-            </RequireAuth>
+            </RequireAdminAuth>
           }
         >
-          <Route index element={<Navigate to="/sessions" replace />} />
           <Route path="sessions" element={<SessionsPage />} />
           <Route path="finance" element={<FinancePage />} />
           <Route path="finance/master" element={<FinanceMasterPage />} />

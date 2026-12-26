@@ -320,6 +320,8 @@ export interface CustomerInvoice {
   invoice_number: string;
   period_key: string;
   due_date: string;
+  gross_amount?: number;
+  discount_amount?: number;
   amount: number;
   paid_amount: number;
   status: 'unpaid' | 'partial' | 'paid' | 'overdue' | 'void';
@@ -435,8 +437,19 @@ export function setToken(token: string) {
   localStorage.setItem('managisp_token', token);
 }
 
+export type AccountType = 'admin' | 'client';
+
+export function getAccountType(): AccountType {
+  return localStorage.getItem('managisp_account_type') === 'client' ? 'client' : 'admin';
+}
+
+export function setAccountType(type: AccountType) {
+  localStorage.setItem('managisp_account_type', type);
+}
+
 export function clearToken() {
   localStorage.removeItem('managisp_token');
+  localStorage.removeItem('managisp_account_type');
 }
 
 export async function api<T = unknown>(path: string, init?: RequestInit): Promise<T> {

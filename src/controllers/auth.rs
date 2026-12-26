@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
 use crate::{
-    models::{tenants, users},
+    models::{ppp_secrets, routers, tenants, users},
     seed,
     services::{
         rbac_service::get_effective_menu_permissions_for_tenant,
@@ -45,6 +45,7 @@ pub struct LoginRes {
     pub token: String,
     pub username: String,
     pub role: String,
+    pub account_type: String,
     pub company_code: String,
     pub is_platform_admin: bool,
 }
@@ -104,26 +105,18 @@ async fn login(
     };
 
     let uname = body.username.trim();
-    let user = if let Some(ref t) = target_tenant {
-        match users::Entity::find()
+    let user_opt = if let Some(ref t) = target_tenant {
+        users::Entity::find()
             .filter(users::Column::TenantId.eq(t.id))
             .filter(users::Column::Username.eq(uname))
             .one(&ctx.db)
             .await?
-        {
-            Some(u) => u,
-            None => return invalid_login(),
-        }
     } else {
         let candidates = users::Entity::find()
             .filter(users::Column::Username.eq(uname))
             .all(&ctx.db)
             .await?;
-        if candidates.is_empty() {
-            return invalid_login();
-        } else if candidates.len() == 1 {
-            candidates.into_iter().next().unwrap()
-        } else {
+        if candidates.len() > 1 {
             return Ok((
                 StatusCode::UNAUTHORIZED,
                 axum::Json(serde_json::json!({
@@ -132,23 +125,8 @@ async fn login(
             )
                 .into_response());
         }
+        candidates.into_iter().next()
     };
-
-    if !hash::verify_password(&body.password, &user.password_hash) {
-        return invalid_login();
-    }
-    if !user.active {
-        return Ok((
-            StatusCode::FORBIDDEN,
-            axum::Json(serde_json::json!({ "error": "Akun pengguna sedang dinonaktifkan. Hubungi Administrator." })),
-        )
-            .into_response());
-    }
-
-    let tenant = tenants::Entity::find_by_id(user.tenant_id)
-        .one(&ctx.db)
-        .await?
-        .ok_or(Error::BadRequest("Tenant tidak ditemukan".into()))?;
 
     let jwt_cfg = ctx
         .config
@@ -157,33 +135,129 @@ async fn login(
         .and_then(|a| a.jwt.as_ref())
         .ok_or_else(|| Error::InternalServerError)?;
 
+    if let Some(user) = user_opt {
+        if !hash::verify_password(&body.password, &user.password_hash) {
+            return invalid_login();
+        }
+        if !user.active {
+            return Ok((
+                StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({ "error": "Akun pengguna sedang dinonaktifkan. Hubungi Administrator." })),
+            )
+                .into_response());
+        }
+
+        let tenant = tenants::Entity::find_by_id(user.tenant_id)
+            .one(&ctx.db)
+            .await?
+            .ok_or(Error::BadRequest("Tenant tidak ditemukan".into()))?;
+
+        let token = JWT::new(&jwt_cfg.secret)
+            .generate_token(jwt_cfg.expiration, user.pid.clone(), Map::new())
+            .map_err(|_| Error::InternalServerError)?;
+
+        let ip_addr = crate::services::activity_log_service::extract_client_ip(&headers);
+        crate::services::activity_log_service::record_activity(
+            &ctx.db,
+            user.tenant_id,
+            Some(user.id),
+            &user.username,
+            &user.role,
+            "AUTH",
+            "auth",
+            "login",
+            "/api/auth/login",
+            200,
+            "Login berhasil ke sistem",
+            ip_addr,
+        )
+        .await;
+
+        return format::json(LoginRes {
+            token,
+            username: user.username,
+            role: user.role,
+            account_type: "admin".to_string(),
+            company_code: tenant.company_code,
+            is_platform_admin: user.is_platform_admin,
+        });
+    }
+
+    // Fallback: authenticate PPPoE client on the same login page
+    let secrets = ppp_secrets::Entity::find()
+        .filter(ppp_secrets::Column::Name.eq(uname))
+        .filter(ppp_secrets::Column::SyncStatus.ne("pending_delete"))
+        .all(&ctx.db)
+        .await?;
+
+    let mut matched_clients: Vec<(ppp_secrets::Model, routers::Model, tenants::Model)> = Vec::new();
+    for s in secrets {
+        let Some(r) = routers::Entity::find_by_id(s.router_id).one(&ctx.db).await? else {
+            continue;
+        };
+        if let Some(ref t) = target_tenant {
+            if r.tenant_id != t.id {
+                continue;
+            }
+        }
+        let Some(t) = tenants::Entity::find_by_id(r.tenant_id).one(&ctx.db).await? else {
+            continue;
+        };
+        matched_clients.push((s, r, t));
+    }
+
+    if matched_clients.is_empty() {
+        return invalid_login();
+    }
+    if matched_clients.len() > 1 {
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            axum::Json(serde_json::json!({
+                "error": "Username pelanggan dimiliki oleh beberapa perusahaan. Masukkan Kode Perusahaan Anda."
+            })),
+        )
+            .into_response());
+    }
+
+    let (secret, router, tenant) = matched_clients.into_iter().next().unwrap();
+    if secret.password.is_empty() || secret.password != body.password {
+        return invalid_login();
+    }
+
+    let mut claims = Map::new();
+    claims.insert("kind".to_string(), serde_json::json!("client"));
+    claims.insert("secret_id".to_string(), serde_json::json!(secret.id));
+    claims.insert("tenant_id".to_string(), serde_json::json!(tenant.id));
+    claims.insert("router_id".to_string(), serde_json::json!(router.id));
+
     let token = JWT::new(&jwt_cfg.secret)
-        .generate_token(jwt_cfg.expiration, user.pid.clone(), Map::new())
+        .generate_token(jwt_cfg.expiration, format!("client:{}", secret.id), claims)
         .map_err(|_| Error::InternalServerError)?;
 
     let ip_addr = crate::services::activity_log_service::extract_client_ip(&headers);
     crate::services::activity_log_service::record_activity(
         &ctx.db,
-        user.tenant_id,
-        Some(user.id),
-        &user.username,
-        &user.role,
+        tenant.id,
+        None,
+        &secret.name,
+        "client",
         "AUTH",
         "auth",
-        "login",
+        "client_login",
         "/api/auth/login",
         200,
-        "Login berhasil ke sistem",
+        "Login pelanggan PPPoE berhasil",
         ip_addr,
     )
     .await;
 
     format::json(LoginRes {
         token,
-        username: user.username,
-        role: user.role,
+        username: secret.name,
+        role: "client".to_string(),
+        account_type: "client".to_string(),
         company_code: tenant.company_code,
-        is_platform_admin: user.is_platform_admin,
+        is_platform_admin: false,
     })
 }
 
@@ -253,6 +327,7 @@ async fn register(
         token,
         username: user.username,
         role: user.role,
+        account_type: "admin".to_string(),
         company_code: tenant.company_code,
         is_platform_admin: user.is_platform_admin,
     })
