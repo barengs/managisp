@@ -5,13 +5,14 @@ use axum::{
 };
 use loco_rs::{
     app::AppContext,
+    auth::jwt::JWT,
     controller::extractor::auth as auth_ext,
     Error, Result,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use crate::{
-    models::{routers, subscription_plans, tenant_subscriptions, tenants, users},
+    models::{ppp_secrets, routers, subscription_plans, tenant_subscriptions, tenants, users},
     services::saas_service::{
         check_quota_for_resource, get_tenant_active_subscription, parse_plan_modules,
     },
@@ -181,5 +182,100 @@ impl FromRequestParts<AppContext> for PlatformAdminAuth {
             ));
         }
         Ok(Self(ta))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ClientAuth {
+    pub secret: ppp_secrets::Model,
+    pub router: routers::Model,
+    pub tenant: tenants::Model,
+}
+
+impl FromRequestParts<AppContext> for ClientAuth {
+    type Rejection = AuthRejection;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppContext,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        let auth_header = parts
+            .headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim)
+            .ok_or_else(|| {
+                err_json(
+                    StatusCode::UNAUTHORIZED,
+                    "UNAUTHORIZED",
+                    "Token login pelanggan tidak ditemukan.",
+                )
+            })?;
+
+        let jwt_cfg = state
+            .config
+            .auth
+            .as_ref()
+            .and_then(|a| a.jwt.as_ref())
+            .ok_or_else(|| err_json(StatusCode::INTERNAL_SERVER_ERROR, "AUTH_CONFIG", "Konfigurasi auth tidak valid"))?;
+
+        let token_data = JWT::new(&jwt_cfg.secret)
+            .validate(auth_header)
+            .map_err(|_| {
+                err_json(
+                    StatusCode::UNAUTHORIZED,
+                    "UNAUTHORIZED",
+                    "Sesi login pelanggan tidak valid atau telah berakhir.",
+                )
+            })?;
+
+        let secret_id: i32 = token_data
+            .claims
+            .pid
+            .strip_prefix("client:")
+            .and_then(|s| s.parse::<i32>().ok())
+            .ok_or_else(|| {
+                err_json(
+                    StatusCode::FORBIDDEN,
+                    "CLIENT_ONLY",
+                    "Halaman ini khusus untuk akun pelanggan PPPoE.",
+                )
+            })?;
+
+        let secret = ppp_secrets::Entity::find_by_id(secret_id)
+            .filter(ppp_secrets::Column::SyncStatus.ne("pending_delete"))
+            .one(&state.db)
+            .await
+            .map_err(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "DB_ERROR", "Database error"))?
+            .ok_or_else(|| {
+                err_json(
+                    StatusCode::UNAUTHORIZED,
+                    "CLIENT_NOT_FOUND",
+                    "Data pelanggan tidak ditemukan atau sudah dihapus.",
+                )
+            })?;
+
+        let router = routers::Entity::find_by_id(secret.router_id)
+            .one(&state.db)
+            .await
+            .map_err(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "DB_ERROR", "Database error"))?
+            .ok_or_else(|| {
+                err_json(StatusCode::FORBIDDEN, "ROUTER_NOT_FOUND", "Data router pelanggan tidak ditemukan.")
+            })?;
+
+        let tenant = tenants::Entity::find_by_id(router.tenant_id)
+            .one(&state.db)
+            .await
+            .map_err(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "DB_ERROR", "Database error"))?
+            .ok_or_else(|| {
+                err_json(StatusCode::FORBIDDEN, "TENANT_NOT_FOUND", "Data perusahaan tidak ditemukan.")
+            })?;
+
+        Ok(Self {
+            secret,
+            router,
+            tenant,
+        })
     }
 }

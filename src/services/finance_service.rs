@@ -655,12 +655,23 @@ async fn insert_invoice_and_journal_in_txn(
     entry_date: &str,
     today_str: &str,
     inv_seq: u64,
-    amount: i64,
+    gross_amount: i64,
+    discount_amount: i64,
     ar_acc_id: i32,
     rev_acc_id: i32,
+    disc_acc_id: Option<i32>,
     created_by: &str,
     notes_override: Option<String>,
 ) -> Result<customer_invoices::Model> {
+    if discount_amount < 0 {
+        return Err(Error::BadRequest("Diskon pra-tagihan tidak boleh negatif".into()));
+    }
+    if discount_amount >= gross_amount {
+        return Err(Error::BadRequest(
+            "Diskon pra-tagihan harus lebih kecil dari nominal tagihan (gunakan status Bebas Biaya untuk tagihan Rp 0)".into(),
+        ));
+    }
+    let net_amount = gross_amount - discount_amount;
     let now = Utc::now().fixed_offset();
     let inv_num = unique_doc_number("INV", period_key, inv_seq);
     let display_name = secret
@@ -668,9 +679,12 @@ async fn insert_invoice_and_journal_in_txn(
         .as_deref()
         .filter(|n| !n.trim().is_empty())
         .unwrap_or(&secret.name);
-    let notes = notes_override
+    let mut notes = notes_override
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| format!("Tagihan PPPoE {display_name} ({pkg_label}) periode {period_key}"));
+    if discount_amount > 0 {
+        notes = format!("{notes} | Diskon pra-tagihan Rp {discount_amount}");
+    }
 
     let inv = customer_invoices::ActiveModel {
         tenant_id: Set(tenant_id),
@@ -680,7 +694,9 @@ async fn insert_invoice_and_journal_in_txn(
         invoice_number: Set(inv_num.clone()),
         period_key: Set(period_key.to_string()),
         due_date: Set(due_date.to_string()),
-        amount: Set(amount),
+        gross_amount: Set(gross_amount),
+        discount_amount: Set(discount_amount),
+        amount: Set(net_amount),
         paid_amount: Set(0),
         status: Set(if today_str > due_date {
             "overdue".to_string()
@@ -696,6 +712,29 @@ async fn insert_invoice_and_journal_in_txn(
     .insert(txn)
     .await?;
 
+    let mut j_lines = vec![JournalLineInput {
+        account_id: ar_acc_id,
+        debit: net_amount,
+        credit: 0,
+        memo: format!("Piutang {inv_num}"),
+    }];
+    if discount_amount > 0 {
+        let d_id = disc_acc_id
+            .ok_or_else(|| Error::BadRequest("Akun potongan/diskon (4104) tidak ditemukan".into()))?;
+        j_lines.push(JournalLineInput {
+            account_id: d_id,
+            debit: discount_amount,
+            credit: 0,
+            memo: format!("Diskon pra-tagihan {inv_num} ({})", secret.name),
+        });
+    }
+    j_lines.push(JournalLineInput {
+        account_id: rev_acc_id,
+        debit: 0,
+        credit: gross_amount,
+        memo: format!("Pendapatan PPPoE {pkg_label} {period_key} ({})", secret.name),
+    });
+
     let jrn = post_journal_in_txn(
         txn,
         PostJournalRequest {
@@ -708,20 +747,7 @@ async fn insert_invoice_and_journal_in_txn(
             transaction_type_code: Some("INV-PPPOE".to_string()),
             attachment_filename: None,
             created_by: created_by.to_string(),
-            lines: vec![
-                JournalLineInput {
-                    account_id: ar_acc_id,
-                    debit: amount,
-                    credit: 0,
-                    memo: format!("Piutang {inv_num}"),
-                },
-                JournalLineInput {
-                    account_id: rev_acc_id,
-                    debit: 0,
-                    credit: amount,
-                    memo: format!("Pendapatan PPPoE {pkg_label} {period_key} ({})", secret.name),
-                },
-            ],
+            lines: j_lines,
         },
     )
     .await?;
@@ -982,8 +1008,10 @@ pub async fn generate_invoices_for_router(
             &entry_date,
             inv_count,
             amount,
+            0,
             ar_acc.id,
             rev_acc.id,
+            None,
             created_by,
             None,
         )
@@ -1115,6 +1143,7 @@ pub async fn create_single_invoice_for_customer(
     period_key_opt: Option<String>,
     due_date_opt: Option<String>,
     amount_opt: Option<i64>,
+    discount_amount_opt: Option<i64>,
     notes: Option<String>,
     created_by: &str,
 ) -> Result<customer_invoices::Model> {
@@ -1170,6 +1199,15 @@ pub async fn create_single_invoice_for_customer(
             secret.profile, secret.name
         )));
     }
+    let discount_amount = discount_amount_opt.unwrap_or(0);
+    if discount_amount < 0 {
+        return Err(Error::BadRequest("Diskon pra-tagihan tidak boleh negatif".into()));
+    }
+    if discount_amount >= amount {
+        return Err(Error::BadRequest(
+            "Diskon pra-tagihan harus lebih kecil dari nominal tagihan (gunakan status Bebas Biaya untuk tagihan Rp 0)".into(),
+        ));
+    }
 
     let pkg_label = if secret.is_isolated {
         secret.original_profile.as_deref().unwrap_or(&secret.profile).to_string()
@@ -1183,6 +1221,11 @@ pub async fn create_single_invoice_for_customer(
     let txn = db.begin().await?;
     let ar_acc = get_account_by_code(&txn, tenant_id, CODE_AR_PPPOE).await?;
     let rev_acc = get_account_by_code(&txn, tenant_id, CODE_REV_PPPOE).await?;
+    let disc_acc_id = if discount_amount > 0 {
+        Some(get_account_by_code(&txn, tenant_id, CODE_REV_DISCOUNT).await?.id)
+    } else {
+        None
+    };
     let deposit_acc = get_account_by_code(&txn, tenant_id, CODE_CUSTOMER_DEPOSIT).await?;
     let inv_count = customer_invoices::Entity::find()
         .filter(customer_invoices::Column::TenantId.eq(tenant_id))
@@ -1207,8 +1250,10 @@ pub async fn create_single_invoice_for_customer(
         &entry_date,
         inv_count,
         amount,
+        discount_amount,
         ar_acc.id,
         rev_acc.id,
+        disc_acc_id,
         created_by,
         notes,
     )
@@ -2536,5 +2581,15 @@ mod tests {
         assert_eq!(deposit, 0);
         assert_eq!(rev, 200_000);
         assert_eq!(cash + ar, deposit + rev);
+    }
+
+    #[test]
+    fn validates_pre_billing_invoice_discount_journal_balance() {
+        let lines = vec![
+            JournalLineInput { account_id: 2, debit: 80_000, credit: 0, memo: "Piutang bersih".into() },
+            JournalLineInput { account_id: 5, debit: 20_000, credit: 0, memo: "Diskon pra-tagihan".into() },
+            JournalLineInput { account_id: 4, debit: 0, credit: 100_000, memo: "Pendapatan kotor".into() },
+        ];
+        assert_eq!(validate_balanced_lines(&lines).unwrap(), 100_000);
     }
 }

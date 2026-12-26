@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Building2, Globe, Lock, Router, User, UserPlus } from 'lucide-react';
-import { api, setToken } from '../lib/api';
+import { ArrowLeft, Building2, Globe, Lock, Router, User, UserPlus } from 'lucide-react';
+import { api, setAccountType, setToken } from '../lib/api';
 import { PasswordInput } from '../components';
 
 interface ResolveResp {
@@ -45,7 +45,12 @@ export const LoginPage: React.FC = () => {
     setError('');
     setLoading(true);
     try {
-      const res = await api<{ token: string; is_platform_admin?: boolean }>('/api/auth/login', {
+      const res = await api<{
+        token: string;
+        role?: string;
+        account_type?: 'admin' | 'client';
+        is_platform_admin?: boolean;
+      }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({
           company_code: companyCode.trim() || null,
@@ -53,8 +58,10 @@ export const LoginPage: React.FC = () => {
           password,
         }),
       });
+      const isClient = res.account_type === 'client' || res.role === 'client';
       setToken(res.token);
-      navigate('/sessions');
+      setAccountType(isClient ? 'client' : 'admin');
+      navigate(isClient ? '/client' : '/sessions');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Login gagal');
     } finally {
@@ -73,7 +80,8 @@ export const LoginPage: React.FC = () => {
             {resolvedTenant ? resolvedTenant.company_name : 'ManagISP'}
           </h1>
           <p className="text-xs text-slate-400 mt-1 text-center">
-            Platform Billing ISP Multi-Tenant &amp; Manajemen MikroTik / OLT
+            Login terpadu untuk <strong className="text-slate-200">Administrator</strong> maupun{' '}
+            <strong className="text-sky-300">Pelanggan PPPoE</strong>
           </p>
           {resolvedTenant && (
             <div className="mt-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-emerald-950/60 border border-emerald-800 text-emerald-300 text-xs">
@@ -157,6 +165,15 @@ export const LoginPage: React.FC = () => {
             </Link>
           </div>
         )}
+
+        <div className="mt-4 text-center">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-sky-300 transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" /> Kembali ke Halaman Utama
+          </Link>
+        </div>
       </div>
     </div>
   );

@@ -13,6 +13,8 @@ pub struct Model {
     pub invoice_number: String,
     pub period_key: String,
     pub due_date: String,
+    pub gross_amount: i64,
+    pub discount_amount: i64,
     pub amount: i64,
     pub paid_amount: i64,
     pub status: String,

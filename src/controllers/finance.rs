@@ -104,6 +104,7 @@ pub struct CreateSingleInvoicePayload {
     pub period_key: Option<String>,
     pub due_date: Option<String>,
     pub amount: Option<i64>,
+    pub discount_amount: Option<i64>,
     pub notes: Option<String>,
 }
 
@@ -1070,6 +1071,8 @@ async fn list_invoices(
                 "invoice_number": inv.invoice_number,
                 "period_key": inv.period_key,
                 "due_date": inv.due_date,
+                "gross_amount": if inv.gross_amount > 0 { inv.gross_amount } else { inv.amount },
+                "discount_amount": inv.discount_amount,
                 "amount": inv.amount,
                 "paid_amount": inv.paid_amount,
                 "status": inv.status,
@@ -1096,6 +1099,7 @@ async fn create_single_invoice(
         body.period_key,
         body.due_date,
         body.amount,
+        body.discount_amount,
         body.notes,
         &auth.user.username,
     )

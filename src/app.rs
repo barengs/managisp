@@ -63,6 +63,7 @@ impl Hooks for App {
             .add_route(controllers::notification::routes())
             .add_route(controllers::saas::routes())
             .add_route(controllers::activity_logs::routes())
+            .add_route(controllers::customer_portal::routes())
             .add_route(controllers::ws::routes())
     }
 

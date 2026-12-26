@@ -140,6 +140,8 @@ export const FinancePage: React.FC = () => {
     default_amount: '',
     secret_id: '',
     amount: '',
+    discountType: 'rp' as 'rp' | 'percent',
+    discountValue: '',
     due_date: '',
     notes: '',
   });
@@ -351,6 +353,8 @@ export const FinancePage: React.FC = () => {
       default_amount: '',
       secret_id: target ? String(target.secret_id) : '',
       amount: target?.monthly_price ? String(target.monthly_price) : '',
+      discountType: 'rp',
+      discountValue: '',
       due_date: '',
       notes: '',
     });
@@ -797,7 +801,14 @@ export const FinancePage: React.FC = () => {
                       </td>
                       <td className="p-3">{inv.period_key}</td>
                       <td className="p-3">{inv.due_date}</td>
-                      <td className="p-3 text-right">{formatCurrency(inv.amount, currency)}</td>
+                      <td className="p-3 text-right">
+                        <div>{formatCurrency(inv.amount, currency)}</div>
+                        {(inv.discount_amount || 0) > 0 && (
+                          <div className="text-[10px] text-amber-300">
+                            Kotor {formatCurrency(inv.gross_amount || inv.amount + (inv.discount_amount || 0), currency)} • Diskon {formatCurrency(inv.discount_amount || 0, currency)}
+                          </div>
+                        )}
+                      </td>
                       <td className="p-3 text-right text-emerald-300">{formatCurrency(inv.paid_amount, currency)}</td>
                       <td className="p-3">
                         <span
@@ -2114,6 +2125,12 @@ export const FinancePage: React.FC = () => {
                       period_key: genForm.period_key,
                       due_date: genForm.due_date || null,
                       amount: genForm.amount ? Number(genForm.amount) : null,
+                      discount_amount: (() => {
+                        const gross = Math.max(0, Number(genForm.amount) || 0);
+                        const raw = Math.max(0, Number(genForm.discountValue) || 0);
+                        const disc = genForm.discountType === 'percent' ? Math.round((gross * Math.min(100, raw)) / 100) : Math.round(raw);
+                        return disc > 0 ? disc : null;
+                      })(),
                       notes: genForm.notes || null,
                     }),
                   },
@@ -2319,6 +2336,78 @@ export const FinancePage: React.FC = () => {
                       onChange={(digits) => setGenForm({ ...genForm, amount: digits })}
                     />
                   </div>
+
+                  {(() => {
+                    const grossNum = Math.max(0, Number(genForm.amount) || 0);
+                    const rawDisc = Math.max(0, Number(genForm.discountValue) || 0);
+                    const computedDisc =
+                      genForm.discountType === 'percent'
+                        ? Math.round((grossNum * Math.min(100, rawDisc)) / 100)
+                        : Math.round(rawDisc);
+                    const discNum = Math.min(grossNum, computedDisc);
+                    const netNum = Math.max(0, grossNum - discNum);
+                    return (
+                      <div className="rounded-xs border border-amber-800/40 bg-amber-950/10 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-1.5 text-xs font-medium text-amber-300">
+                            <Percent className="w-3.5 h-3.5" /> Diskon Pra-Tagihan (Opsional)
+                          </label>
+                          <div className="flex rounded-xs overflow-hidden border border-slate-700 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => setGenForm((f) => ({ ...f, discountType: 'rp', discountValue: '' }))}
+                              className={`px-2 py-0.5 cursor-pointer ${
+                                genForm.discountType === 'rp' ? 'bg-amber-600 text-white font-semibold' : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              {currency}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setGenForm((f) => ({ ...f, discountType: 'percent', discountValue: '' }))}
+                              className={`px-2 py-0.5 cursor-pointer ${
+                                genForm.discountType === 'percent' ? 'bg-amber-600 text-white font-semibold' : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              %
+                            </button>
+                          </div>
+                        </div>
+
+                        {genForm.discountType === 'rp' ? (
+                          <RupiahInput
+                            min={0}
+                            placeholder="0 (kosongkan jika tanpa diskon)"
+                            value={genForm.discountValue}
+                            onChange={(digits) => setGenForm({ ...genForm, discountValue: digits })}
+                          />
+                        ) : (
+                          <input
+                            type="number"
+                            min={0}
+                            max={99}
+                            step="any"
+                            placeholder="0 - 99 (%)"
+                            value={genForm.discountValue}
+                            onChange={(e) => setGenForm({ ...genForm, discountValue: e.target.value })}
+                            className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                          />
+                        )}
+
+                        {discNum > 0 && (
+                          <div className="pt-1 border-t border-amber-800/30 text-[11px] flex items-center justify-between">
+                            <span className="text-slate-400">
+                              Kotor {formatCurrency(grossNum, currency)} − Diskon{' '}
+                              <span className="text-amber-300 font-semibold">{formatCurrency(discNum, currency)}</span>
+                            </span>
+                            <span className="text-emerald-300 font-semibold">
+                              Tagihan Bersih: {formatCurrency(netNum, currency)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <div>
                     <label className="block text-xs text-slate-400 mb-1">Catatan (opsional)</label>
