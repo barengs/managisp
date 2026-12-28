@@ -102,6 +102,7 @@ export const NotificationsPage: React.FC = () => {
   const [notifyPayment, setNotifyPayment] = useState(true);
   const [notifyIsolir, setNotifyIsolir] = useState(true);
   const [notifyOltLos, setNotifyOltLos] = useState(true);
+  const [notifyRouterDown, setNotifyRouterDown] = useState(true);
   const [templateInvoice, setTemplateInvoice] = useState('');
   const [templatePayment, setTemplatePayment] = useState('');
   const [templateIsolir, setTemplateIsolir] = useState('');
@@ -163,6 +164,7 @@ export const NotificationsPage: React.FC = () => {
       setNotifyPayment(cfg.notify_on_payment);
       setNotifyIsolir(cfg.notify_on_isolir);
       setNotifyOltLos(cfg.notify_on_olt_los);
+      setNotifyRouterDown(cfg.notify_on_router_down ?? true);
       setTemplateInvoice(cfg.template_invoice || '');
       setTemplatePayment(cfg.template_payment || '');
       setTemplateIsolir(cfg.template_isolir || '');
@@ -223,6 +225,7 @@ export const NotificationsPage: React.FC = () => {
           notify_on_payment: notifyPayment,
           notify_on_isolir: notifyIsolir,
           notify_on_olt_los: notifyOltLos,
+          notify_on_router_down: notifyRouterDown,
           template_invoice: templateInvoice,
           template_payment: templatePayment,
           template_isolir: templateIsolir,
@@ -922,6 +925,15 @@ export const NotificationsPage: React.FC = () => {
                     className="accent-sky-500"
                   />
                   <span>Peringatan OLT / ONU LOS</span>
+                </label>
+                <label className="flex items-center gap-2 p-2.5 rounded-xs bg-slate-950 border border-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={notifyRouterDown}
+                    onChange={(e) => setNotifyRouterDown(e.target.checked)}
+                    className="accent-sky-500"
+                  />
+                  <span>Peringatan NOC MikroTik Down / CPU / Suhu / Voltase</span>
                 </label>
               </div>
 

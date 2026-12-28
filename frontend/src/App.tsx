@@ -11,6 +11,7 @@ import { HotspotUsersPage } from './pages/HotspotUsersPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { NetworkToolsPage } from './pages/NetworkToolsPage';
+import { NocOverviewPage } from './pages/NocOverviewPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { OltPage } from './pages/OltPage';
 import { PlatformSaasPage } from './pages/PlatformSaasPage';
@@ -26,6 +27,7 @@ import { ReportsPage } from './pages/ReportsPage';
 import { SessionsPage } from './pages/SessionsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SubscriptionPage } from './pages/SubscriptionPage';
+import { TopologyMapPage } from './pages/TopologyMapPage';
 import { VlanPage } from './pages/VlanPage';
 import { VoucherBatchesPage } from './pages/VoucherBatchesPage';
 
@@ -48,7 +50,7 @@ const RequireClientAuth: React.FC<{ children: React.ReactNode }> = ({ children }
 
 const HomeRoute: React.FC = () => {
   if (getToken()) {
-    return <Navigate to={getAccountType() === 'client' ? '/client' : '/sessions'} replace />;
+    return <Navigate to={getAccountType() === 'client' ? '/client' : '/noc'} replace />;
   }
   return <LandingPage />;
 };
@@ -76,6 +78,8 @@ export function App() {
             </RequireAdminAuth>
           }
         >
+          <Route path="noc" element={<NocOverviewPage />} />
+          <Route path="topology" element={<TopologyMapPage />} />
           <Route path="sessions" element={<SessionsPage />} />
           <Route path="finance" element={<FinancePage />} />
           <Route path="finance/master" element={<FinanceMasterPage />} />

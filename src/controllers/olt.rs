@@ -15,6 +15,7 @@ use crate::{
         vendors::{poll_olt_device, pre_commands_for_vendor, test_olt_connection, vendor_catalog},
         OltVendor,
     },
+    services::noc_monitor_service::record_olt_optical_samples_and_alerts,
     tenant_ctx::TenantAuth,
 };
 
@@ -47,6 +48,8 @@ pub struct OltDevicePayload {
     pub cli_password: Option<String>,
     pub enable_password: Option<String>,
     pub notes: Option<String>,
+    pub lat: Option<f64>,
+    pub lng: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +129,8 @@ async fn create_olt(
         cli_password_enc: Set(enc_pass),
         enable_password_enc: Set(enc_enable),
         notes: Set(body.notes.unwrap_or_default()),
+        lat: Set(body.lat),
+        lng: Set(body.lng),
         last_polled_at: Set(None),
         last_status: Set("never".into()),
         last_message: Set(None),
@@ -208,6 +213,12 @@ async fn update_olt(
     }
     if let Some(n) = body.notes {
         am.notes = Set(n);
+    }
+    if body.lat.is_some() {
+        am.lat = Set(body.lat);
+    }
+    if body.lng.is_some() {
+        am.lng = Set(body.lng);
     }
     am.updated_at = Set(Utc::now().fixed_offset());
 
@@ -386,7 +397,11 @@ async fn sync_olt(
     am.onu_online_count = Set(poll.onu_online_count as i32);
     am.onu_offline_count = Set(poll.onu_offline_count as i32);
     am.updated_at = Set(now);
-    am.update(&ctx.db).await?;
+    let updated_olt = am.update(&ctx.db).await?;
+
+    if !poll.onus.is_empty() {
+        record_olt_optical_samples_and_alerts(&ctx.db, &updated_olt).await;
+    }
 
     format::json(poll)
 }

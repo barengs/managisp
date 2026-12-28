@@ -2,24 +2,32 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Activity,
+  Cable,
   Calendar,
   Cpu,
   DollarSign,
-  Plus,
+  LineChart as LineChartIcon,
+  MapPin,
+  Network,
   Power,
   RefreshCw,
   Search,
   Server,
   Shield,
+  Thermometer,
   Ticket,
   Users,
   Wifi,
   WifiOff,
+  Zap,
 } from 'lucide-react';
 import {
   Area,
   AreaChart,
   CartesianGrid,
+  Line,
+  LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -28,7 +36,14 @@ import {
 import { Badge, DataColumn, DataTable } from '../components';
 import { RebootReconnectModal } from '../components/RebootReconnectModal';
 import { useRouterTelemetry } from '../hooks/useRouterTelemetry';
-import { api, formatBps, formatCurrency, PppSecret, RouterItem } from '../lib/api';
+import {
+  api,
+  formatBps,
+  formatCurrency,
+  PppSecret,
+  RouterHistoryResponse,
+  RouterItem,
+} from '../lib/api';
 
 type InactiveFilter = 'all' | 'offline' | 'isolated' | 'disabled';
 
@@ -55,6 +70,10 @@ export const DashboardPage: React.FC = () => {
   const [rebooting, setRebooting] = useState(false);
   const [showRebootModal, setShowRebootModal] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [chartMode, setChartMode] = useState<'live' | 'history'>('live');
+  const [historyRange, setHistoryRange] = useState<'1h' | '6h' | '24h' | '7d' | '30d'>('24h');
+  const [historyData, setHistoryData] = useState<RouterHistoryResponse | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   const handleReboot = async () => {
     if (!rid) return;
@@ -113,6 +132,36 @@ export const DashboardPage: React.FC = () => {
     const timer = window.setInterval(() => loadInactivePpp(true), 30000);
     return () => window.clearInterval(timer);
   }, [rid, loadInactivePpp]);
+
+  useEffect(() => {
+    if (!rid || chartMode !== 'history') return;
+    setHistoryLoading(true);
+    api<RouterHistoryResponse>(`/api/noc/routers/${rid}/history?range=${historyRange}`)
+      .then(setHistoryData)
+      .catch(() => {})
+      .finally(() => setHistoryLoading(false));
+  }, [rid, chartMode, historyRange]);
+
+  const historyChartRows = useMemo(
+    () =>
+      (historyData?.samples || []).map((s) => {
+        const d = new Date(s.recorded_at);
+        const time =
+          historyRange === '7d' || historyRange === '30d'
+            ? d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short' })
+            : d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false });
+        return {
+          time,
+          tx: s.tx_bps ?? 0,
+          rx: s.rx_bps ?? 0,
+          cpu: s.cpu_load ?? 0,
+          mem: s.memory_used_pct ?? 0,
+          latency: s.latency_ms ?? 0,
+          temp: s.temperature_c ?? null,
+        };
+      }),
+    [historyData, historyRange],
+  );
 
   const cur = router?.currency || 'Rp';
 
@@ -322,29 +371,35 @@ export const DashboardPage: React.FC = () => {
           <div className="p-3 rounded-xs bg-emerald-500/10 text-emerald-400">
             <Cpu className="w-5 h-5" />
           </div>
-          <div className="text-sm">
-            <div className="text-slate-400 text-xs">Resources</div>
-            <div className="font-semibold">CPU Load: {resource ? `${resource.cpu_load}%` : '—'}</div>
+          <div className="text-sm min-w-0">
+            <div className="text-slate-400 text-xs">Resources &amp; Hardware Health</div>
+            <div className="font-semibold flex flex-wrap items-center gap-2">
+              <span>CPU: {resource ? `${resource.cpu_load}%` : router?.last_cpu_load != null ? `${router.last_cpu_load}%` : '—'}</span>
+              {(resource?.temperature_c ?? router?.last_temperature_c) != null && (
+                <span className="inline-flex items-center gap-0.5 text-amber-300 text-xs">
+                  <Thermometer className="w-3.5 h-3.5" />
+                  {(resource?.temperature_c ?? router?.last_temperature_c)!.toFixed(1)}°C
+                </span>
+              )}
+              {(resource?.voltage_v ?? router?.last_voltage_v) != null && (
+                <span className="inline-flex items-center gap-0.5 text-sky-300 text-xs">
+                  <Zap className="w-3.5 h-3.5" />
+                  {(resource?.voltage_v ?? router?.last_voltage_v)!.toFixed(1)}V
+                </span>
+              )}
+            </div>
             <div className="text-xs text-slate-400">
               RAM: {resource?.free_memory || '—'} | HDD: {resource?.free_hdd || '—'}
+              {router?.last_latency_ms != null ? ` | ${router.last_latency_ms} ms` : ''}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Row 2: Hotspot Action Cards & Live Income */}
+      {/* Row 2: Monitoring-First Action Cards & Traffic/History */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
-          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4">
-            <Link
-              to={`/r/${rid}/active`}
-              className="bg-sky-600/20 border border-sky-500/30 hover:border-sky-400 rounded-xs p-4 transition"
-            >
-              <div className="text-2xl font-bold">{stats.active_count}</div>
-              <div className="text-xs text-sky-300 flex items-center gap-1 mt-1">
-                <Wifi className="w-3.5 h-3.5" /> Hotspot Active
-              </div>
-            </Link>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <Link
               to={`/r/${rid}/ppp`}
               className="bg-indigo-600/20 border border-indigo-500/30 hover:border-indigo-400 rounded-xs p-4 transition"
@@ -355,87 +410,221 @@ export const DashboardPage: React.FC = () => {
               </div>
             </Link>
             <Link
-              to={`/r/${rid}/users`}
+              to={`/r/${rid}/vlans`}
+              className="bg-sky-600/20 border border-sky-500/30 hover:border-sky-400 rounded-xs p-4 transition"
+            >
+              <div className="text-lg font-bold">VLAN</div>
+              <div className="text-xs text-sky-300 flex items-center gap-1 mt-1">
+                <Network className="w-3.5 h-3.5" /> Monitoring VLAN
+              </div>
+            </Link>
+            <Link
+              to={`/r/${rid}/olts`}
               className="bg-emerald-600/20 border border-emerald-500/30 hover:border-emerald-400 rounded-xs p-4 transition"
             >
-              <div className="text-2xl font-bold">{stats.total_users}</div>
+              <div className="text-lg font-bold">OLT</div>
               <div className="text-xs text-emerald-300 flex items-center gap-1 mt-1">
-                <Users className="w-3.5 h-3.5" /> Hotspot Users
+                <Cable className="w-3.5 h-3.5" /> OLT &amp; Redaman ONU
               </div>
             </Link>
             <Link
-              to={`/r/${rid}/users?action=add`}
-              className="bg-amber-600/20 border border-amber-500/30 hover:border-amber-400 rounded-xs p-4 transition"
+              to="/topology"
+              className="bg-purple-600/20 border border-purple-500/30 hover:border-purple-400 rounded-xs p-4 transition"
             >
-              <div className="text-2xl font-bold">+</div>
-              <div className="text-xs text-amber-300 flex items-center gap-1 mt-1">
-                <Plus className="w-3.5 h-3.5" /> Add User
-              </div>
-            </Link>
-            <Link
-              to={`/r/${rid}/users?action=generate`}
-              className="bg-rose-600/20 border border-rose-500/30 hover:border-rose-400 rounded-xs p-4 transition"
-            >
-              <div className="text-2xl font-bold">500x</div>
-              <div className="text-xs text-rose-300 flex items-center gap-1 mt-1">
-                <Ticket className="w-3.5 h-3.5" /> Generate Voucher
+              <div className="text-lg font-bold">NOC</div>
+              <div className="text-xs text-purple-300 flex items-center gap-1 mt-1">
+                <MapPin className="w-3.5 h-3.5" /> Peta &amp; Topologi
               </div>
             </Link>
           </div>
 
-          {/* Live Traffic Chart via WebSocket */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xs p-5">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="font-semibold flex items-center gap-2">
-                <Activity className="w-4 h-4 text-sky-400" />
-                Live Traffic ({iface || 'Loading...'})
+          {router?.hotspot_enabled !== false && (
+            <div className="grid grid-cols-3 gap-3">
+              <Link
+                to={`/r/${rid}/active`}
+                className="bg-slate-900 border border-slate-800 hover:border-sky-500/50 rounded-xs p-3 flex items-center justify-between transition"
+              >
+                <span className="text-xs text-slate-400 flex items-center gap-1.5">
+                  <Wifi className="w-3.5 h-3.5 text-sky-400" /> Hotspot Active
+                </span>
+                <span className="font-bold text-white">{stats.active_count}</span>
+              </Link>
+              <Link
+                to={`/r/${rid}/users`}
+                className="bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-xs p-3 flex items-center justify-between transition"
+              >
+                <span className="text-xs text-slate-400 flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-emerald-400" /> Hotspot Users
+                </span>
+                <span className="font-bold text-white">{stats.total_users}</span>
+              </Link>
+              <Link
+                to={`/r/${rid}/users?action=generate`}
+                className="bg-slate-900 border border-slate-800 hover:border-rose-500/50 rounded-xs p-3 flex items-center justify-between transition"
+              >
+                <span className="text-xs text-slate-400 flex items-center gap-1.5">
+                  <Ticket className="w-3.5 h-3.5 text-rose-400" /> Voucher
+                </span>
+                <span className="text-xs text-rose-300 font-semibold">Generate →</span>
+              </Link>
+            </div>
+          )}
+
+          {/* Live vs Historical Traffic & Resource Chart */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold flex items-center gap-2 text-sm">
+                {chartMode === 'live' ? (
+                  <>
+                    <Activity className="w-4 h-4 text-sky-400" />
+                    Live Traffic ({iface || 'Loading...'})
+                  </>
+                ) : (
+                  <>
+                    <LineChartIcon className="w-4 h-4 text-indigo-400" />
+                    Grafik Historis ({historyRange.toUpperCase()})
+                  </>
+                )}
               </h2>
-              {interfaces.length > 0 && (
-                <select
-                  value={iface}
-                  onChange={(e) => switchInterface(e.target.value)}
-                  className="bg-slate-950 border border-slate-700 rounded-xs px-2.5 py-1 text-xs"
-                >
-                  {interfaces.map((name) => (
-                    <option key={name} value={name}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              )}
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <div className="flex bg-slate-950 p-0.5 rounded-xs border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setChartMode('live')}
+                    className={`px-2.5 py-1 rounded-xs cursor-pointer ${
+                      chartMode === 'live' ? 'bg-sky-600 text-white font-semibold' : 'text-slate-400'
+                    }`}
+                  >
+                    Live WS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartMode('history')}
+                    className={`px-2.5 py-1 rounded-xs cursor-pointer ${
+                      chartMode === 'history' ? 'bg-indigo-600 text-white font-semibold' : 'text-slate-400'
+                    }`}
+                  >
+                    Historis
+                  </button>
+                </div>
+
+                {chartMode === 'live' && interfaces.length > 0 && (
+                  <select
+                    value={iface}
+                    onChange={(e) => switchInterface(e.target.value)}
+                    className="bg-slate-950 border border-slate-700 rounded-xs px-2.5 py-1 text-xs"
+                  >
+                    {interfaces.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {chartMode === 'history' && (
+                  <div className="flex gap-1">
+                    {(['1h', '6h', '24h', '7d', '30d'] as const).map((rng) => (
+                      <button
+                        key={rng}
+                        type="button"
+                        onClick={() => setHistoryRange(rng)}
+                        className={`px-2 py-1 rounded-xs cursor-pointer ${
+                          historyRange === rng
+                            ? 'bg-sky-600 text-white font-semibold'
+                            : 'bg-slate-950 border border-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {rng}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div className="h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={traffic}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                  <XAxis dataKey="time" stroke="#64748b" fontSize={11} />
-                  <YAxis
-                    stroke="#64748b"
-                    fontSize={11}
-                    tickFormatter={(v) => formatBps(Number(v))}
-                  />
-                  <Tooltip
-                    contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155' }}
-                    formatter={(value: unknown) => formatBps(Number(value))}
-                  />
-                  <Area type="monotone" dataKey="tx" name="Tx" stroke="#38bdf8" fill="#38bdf8" fillOpacity={0.2} />
-                  <Area type="monotone" dataKey="rx" name="Rx" stroke="#34d399" fill="#34d399" fillOpacity={0.2} />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
+            {chartMode === 'live' ? (
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={traffic}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                    <XAxis dataKey="time" stroke="#64748b" fontSize={11} />
+                    <YAxis
+                      stroke="#64748b"
+                      fontSize={11}
+                      tickFormatter={(v) => formatBps(Number(v))}
+                    />
+                    <Tooltip
+                      contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155' }}
+                      formatter={(value: unknown) => formatBps(Number(value))}
+                    />
+                    <Area type="monotone" dataKey="tx" name="Tx" stroke="#38bdf8" fill="#38bdf8" fillOpacity={0.2} />
+                    <Area type="monotone" dataKey="rx" name="Rx" stroke="#34d399" fill="#34d399" fillOpacity={0.2} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            ) : historyLoading ? (
+              <div className="h-64 flex items-center justify-center text-xs text-slate-400">
+                Memuat data historis router...
+              </div>
+            ) : historyChartRows.length === 0 ? (
+              <div className="h-64 flex items-center justify-center text-xs text-slate-500 text-center px-6">
+                Belum ada sampel historis pada rentang ini. Background NOC Poller merekam otomatis setiap 60 detik.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {historyData?.summary && (
+                  <div className="flex flex-wrap gap-4 text-xs text-slate-300 bg-slate-950 border border-slate-800 rounded-xs px-3 py-2">
+                    <span>Uptime: <strong>{historyData.summary.uptime_pct ?? '—'}%</strong></span>
+                    <span>Avg Latency: <strong>{historyData.summary.avg_latency_ms ?? '—'} ms</strong></span>
+                    <span>Peak CPU: <strong>{historyData.summary.peak_cpu ?? '—'}%</strong></span>
+                    {historyData.summary.peak_temp_c != null && (
+                      <span>Peak Suhu: <strong>{historyData.summary.peak_temp_c.toFixed(1)}°C</strong></span>
+                    )}
+                  </div>
+                )}
+                <div className="h-48 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={historyChartRows}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                      <XAxis dataKey="time" stroke="#64748b" fontSize={10} />
+                      <YAxis stroke="#64748b" fontSize={10} tickFormatter={(v) => formatBps(Number(v))} />
+                      <Tooltip
+                        contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', fontSize: 12 }}
+                        formatter={(value: unknown) => formatBps(Number(value))}
+                      />
+                      <Area type="monotone" dataKey="tx" name="Tx" stroke="#38bdf8" fill="#38bdf8" fillOpacity={0.2} />
+                      <Area type="monotone" dataKey="rx" name="Rx" stroke="#34d399" fill="#34d399" fillOpacity={0.2} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="h-40 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={historyChartRows}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                      <XAxis dataKey="time" stroke="#64748b" fontSize={10} />
+                      <YAxis stroke="#64748b" fontSize={10} domain={[0, 100]} />
+                      <Tooltip contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', fontSize: 12 }} />
+                      <ReferenceLine y={85} stroke="#f43f5e" strokeDasharray="3 3" />
+                      <Line type="monotone" dataKey="cpu" name="CPU %" stroke="#f59e0b" dot={false} strokeWidth={2} />
+                      <Line type="monotone" dataKey="mem" name="RAM %" stroke="#818cf8" dot={false} strokeWidth={2} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Right Column: Live Income + Hotspot Logs */}
+        {/* Right Column: Optional Voucher Income + Router Logs */}
         <div className="space-y-6">
-          {router?.live_report !== false && (
+          {router?.hotspot_enabled !== false && router?.live_report !== false && (
             <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex items-center gap-3">
               <div className="p-3 rounded-xs bg-emerald-500/10 text-emerald-400">
                 <DollarSign className="w-5 h-5" />
               </div>
               <div className="text-sm">
-                <div className="text-slate-400 text-xs">Income (Local Synced DB)</div>
+                <div className="text-slate-400 text-xs">Income Voucher (Synced DB)</div>
                 <div className="font-semibold">
                   Hari ini ({income.today_count} vcr): {formatCurrency(income.today_income, cur)}
                 </div>

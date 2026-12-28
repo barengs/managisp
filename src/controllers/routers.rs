@@ -9,7 +9,7 @@ use crate::{
     crypto::{decrypt_secret, encrypt_secret},
     mikrotik::RouterosClient,
     models::routers,
-    services::sync_service::sync_router,
+    services::{noc_monitor_service::poll_router_health, sync_service::sync_router},
     tenant_ctx::TenantAuth,
 };
 
@@ -30,6 +30,12 @@ pub struct RouterPayload {
     pub live_report: Option<bool>,
     pub info_landing: Option<String>,
     pub sync_interval_sec: Option<i32>,
+    pub device_role: Option<String>,
+    pub parent_router_id: Option<i32>,
+    pub location_name: Option<String>,
+    pub lat: Option<f64>,
+    pub lng: Option<f64>,
+    pub hotspot_enabled: Option<bool>,
 }
 
 fn sanitize_session_name(raw: &str) -> Result<String> {
@@ -111,6 +117,24 @@ async fn create_router(
         last_synced_at: Set(None),
         last_sync_status: Set("never".to_string()),
         last_sync_error: Set(None),
+        device_role: Set(body.device_role.unwrap_or_else(|| "pop".to_string())),
+        parent_router_id: Set(body.parent_router_id.filter(|&p| p > 0)),
+        location_name: Set(body.location_name.unwrap_or_default().trim().to_string()),
+        lat: Set(body.lat),
+        lng: Set(body.lng),
+        health_status: Set("unknown".to_string()),
+        last_health_checked_at: Set(None),
+        last_latency_ms: Set(None),
+        consecutive_failures: Set(0),
+        last_cpu_load: Set(None),
+        last_memory_used_pct: Set(None),
+        last_temperature_c: Set(None),
+        last_voltage_v: Set(None),
+        last_uptime: Set(String::new()),
+        last_board_name: Set(String::new()),
+        last_ros_version: Set(String::new()),
+        last_health_error: Set(None),
+        hotspot_enabled: Set(body.hotspot_enabled.unwrap_or(true)),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
@@ -121,6 +145,7 @@ async fn create_router(
     let db_clone = ctx.db.clone();
     let rid = created.id;
     tokio::spawn(async move {
+        let _ = poll_router_health(&db_clone, rid).await;
         let _ = sync_router(&db_clone, rid).await;
     });
 
@@ -175,6 +200,26 @@ async fn update_router(
     }
     if let Some(si) = body.sync_interval_sec {
         am.sync_interval_sec = Set(si.max(0));
+    }
+    if let Some(dr) = body.device_role {
+        if matches!(dr.as_str(), "core" | "distribution" | "pop" | "cpe") {
+            am.device_role = Set(dr);
+        }
+    }
+    if body.parent_router_id.is_some() {
+        am.parent_router_id = Set(body.parent_router_id.filter(|&p| p > 0 && p != id));
+    }
+    if let Some(loc) = body.location_name {
+        am.location_name = Set(loc.trim().to_string());
+    }
+    if body.lat.is_some() {
+        am.lat = Set(body.lat);
+    }
+    if body.lng.is_some() {
+        am.lng = Set(body.lng);
+    }
+    if let Some(he) = body.hotspot_enabled {
+        am.hotspot_enabled = Set(he);
     }
     am.updated_at = Set(Utc::now().fixed_offset());
 

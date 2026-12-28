@@ -4,6 +4,7 @@ pub mod customer_portal;
 pub mod finance;
 pub mod hotspot;
 pub mod network_system;
+pub mod noc;
 pub mod notification;
 pub mod olt;
 pub mod quick_print;

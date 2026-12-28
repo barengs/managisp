@@ -330,7 +330,7 @@ async fn landing_info(
     } else {
         serde_json::json!({
             "code": "default",
-            "name": "ManagISP",
+            "name": "SabaLink",
             "phone": "",
             "address": "",
         })

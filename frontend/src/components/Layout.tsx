@@ -17,6 +17,7 @@ import {
   History,
   Layers,
   LogOut,
+  MapPin,
   Menu,
   MessageSquare,
   Network,
@@ -64,6 +65,7 @@ const ICON_MAP: Record<string, React.ReactNode> = {
   MessageSquare: <MessageSquare className="w-4 h-4" />,
   CreditCard: <CreditCard className="w-4 h-4" />,
   History: <History className="w-4 h-4" />,
+  MapPin: <MapPin className="w-4 h-4" />,
   Building2: <Building2 className="w-4 h-4" />,
 };
 
@@ -97,6 +99,7 @@ export const Layout: React.FC = () => {
   const authProfile = useAppSelector((s) => s.auth.profile);
   const [idleLeft, setIdleLeft] = useState<number | null>(null);
   const [expandedMenus, setExpandedMenus] = useState<Record<number, boolean>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [mobileOpen, setMobileOpen] = useState(false);
   const [activeRouterId, setActiveRouterId] = useState<string>(() => {
     try {
@@ -286,11 +289,11 @@ export const Layout: React.FC = () => {
         >
           <Link
             to="/sessions"
-            title="ManagISP"
+            title="SabaLink"
             className="flex items-center gap-2 font-bold text-lg tracking-tight text-sky-400"
           >
             <RouterIcon className="w-5 h-5 shrink-0" />
-            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>ManagISP</span>
+            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>SabaLink</span>
           </Link>
           <span
             className={`text-[10px] px-1.5 py-0.5 rounded-xs bg-sky-950 text-sky-300 border border-sky-800 hidden sm:inline-block ${
@@ -452,10 +455,12 @@ export const Layout: React.FC = () => {
               );
             };
 
-            const renderGroupRoots = (groupList: EffectiveMenuPermission[]) =>
-              groupList
-                .filter((m) => !m.parent_id || !visibleIds.has(m.parent_id))
+            const renderGroupRoots = (groupList: EffectiveMenuPermission[]) => {
+              const groupIds = new Set(groupList.map((m) => m.menu_id));
+              return groupList
+                .filter((m) => !m.parent_id || !groupIds.has(m.parent_id))
                 .map((m) => renderMenuNode(m, 0));
+            };
 
             if (!authProfile) {
               return (
@@ -471,21 +476,53 @@ export const Layout: React.FC = () => {
               );
             }
 
-            const mgmtMenus = visibleMenus.filter((m) => m.group_name === 'Manajemen');
-            const masterMenus = visibleMenus.filter((m) => m.group_name === 'Master Data Keuangan');
-            const routerMenus = visibleMenus.filter((m) => m.group_name === 'Router');
-            const customGroups = Array.from(
-              new Set(
-                visibleMenus
-                  .filter(
-                    (m) =>
-                      m.group_name !== 'Manajemen' &&
-                      m.group_name !== 'Master Data Keuangan' &&
-                      m.group_name !== 'Router',
-                  )
-                  .map((m) => m.group_name),
-              ),
-            );
+            // Build dynamic ordered groups directly from backend metadata (app_menu_groups)
+            type SidebarGroup = {
+              key: string;
+              name: string;
+              scope: string;
+              sortOrder: number;
+              isCollapsible: boolean;
+              menus: EffectiveMenuPermission[];
+            };
+            const groupMap = new Map<string, SidebarGroup>();
+            for (const m of visibleMenus) {
+              const requiresRouter = m.path_pattern.includes(':routerId');
+              if (requiresRouter && !effectiveRouterId) continue;
+
+              const gScope = m.group_scope || (m.group_name === 'Router' ? 'router' : 'global');
+              if (gScope === 'router' && !effectiveRouterId) continue;
+
+              const key = m.group_id != null ? `gid:${m.group_id}` : `gname:${m.group_name}`;
+              let bucket = groupMap.get(key);
+              if (!bucket) {
+                bucket = {
+                  key,
+                  name: m.group_name,
+                  scope: gScope,
+                  sortOrder: m.group_sort_order ?? 999,
+                  isCollapsible: Boolean(m.group_is_collapsible),
+                  menus: [],
+                };
+                groupMap.set(key, bucket);
+              }
+              bucket.menus.push(m);
+            }
+
+            const orderedGroups = Array.from(groupMap.values())
+              .filter((g) => g.menus.length > 0)
+              .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+
+            const activeRouterLabel = currentRouter?.session_name || (effectiveRouterId ? `#${effectiveRouterId}` : '');
+            const formatGroupTitle = (g: SidebarGroup) => {
+              if (g.name.includes('{router}')) {
+                return g.name.replace(/\{router\}/g, activeRouterLabel).trim();
+              }
+              if (g.scope === 'router' && activeRouterLabel) {
+                return `${g.name}: ${activeRouterLabel}`;
+              }
+              return g.name;
+            };
 
             return (
               <>
@@ -496,30 +533,41 @@ export const Layout: React.FC = () => {
                     <div className="my-2 border-t border-slate-800" />
                   </>
                 )}
-                {mgmtMenus.length > 0 && (
-                  <>
-                    {renderGroupHeader('Manajemen', 'text-slate-500 pt-1')}
-                    {renderGroupRoots(mgmtMenus)}
-                  </>
-                )}
-                {masterMenus.length > 0 && (
-                  <>
-                    {renderGroupHeader('Master Data Keuangan')}
-                    {renderGroupRoots(masterMenus)}
-                  </>
-                )}
-                {customGroups.map((grp) => (
-                  <React.Fragment key={grp}>
-                    {renderGroupHeader(grp)}
-                    {renderGroupRoots(visibleMenus.filter((m) => m.group_name === grp))}
-                  </React.Fragment>
-                ))}
-                {effectiveRouterId && routerMenus.length > 0 && (
-                  <>
-                    {renderGroupHeader(`Router: ${currentRouter?.session_name || `#${effectiveRouterId}`}`)}
-                    {renderGroupRoots(routerMenus)}
-                  </>
-                )}
+                {orderedGroups.map((grp, idx) => {
+                  const title = formatGroupTitle(grp);
+                  const isCollapsed = grp.isCollapsible && Boolean(collapsedGroups[grp.key]);
+                  const topPad = idx === 0 && !authProfile?.is_platform_admin ? 'text-slate-500 pt-1' : 'text-slate-500 pt-4';
+                  return (
+                    <React.Fragment key={grp.key}>
+                      {grp.isCollapsible ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCollapsedGroups((prev) => ({ ...prev, [grp.key]: !prev[grp.key] }))
+                            }
+                            className={`w-full flex items-center justify-between text-xs font-semibold uppercase tracking-wider px-4 pb-1.5 hover:text-slate-300 cursor-pointer ${topPad} ${
+                              sidebarCollapsed ? 'lg:hidden' : ''
+                            }`}
+                          >
+                            <span className="truncate">{title}</span>
+                            {isCollapsed ? (
+                              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                          </button>
+                          {sidebarCollapsed && (
+                            <div className="hidden lg:block my-2 mx-3 border-t border-slate-800/80" title={title} />
+                          )}
+                        </>
+                      ) : (
+                        renderGroupHeader(title, topPad)
+                      )}
+                      {(!isCollapsed || sidebarCollapsed) && renderGroupRoots(grp.menus)}
+                    </React.Fragment>
+                  );
+                })}
               </>
             );
           })()}

@@ -207,6 +207,7 @@ pub async fn get_or_create_global_settings_for_tenant(
         notify_on_payment: Set(true),
         notify_on_isolir: Set(true),
         notify_on_olt_los: Set(true),
+        notify_on_router_down: Set(true),
         template_invoice: Set(DEFAULT_TEMPLATE_INVOICE.to_string()),
         template_payment: Set(DEFAULT_TEMPLATE_PAYMENT.to_string()),
         template_isolir: Set(DEFAULT_TEMPLATE_ISOLIR.to_string()),
@@ -515,6 +516,7 @@ pub async fn dispatch_notification_for_event(
         "payment" => cfg.notify_on_payment,
         "isolir" => cfg.notify_on_isolir,
         "olt_alert" => cfg.notify_on_olt_los,
+        "router_alert" => cfg.notify_on_router_down,
         _ => true,
     };
     if !enabled_for_event {

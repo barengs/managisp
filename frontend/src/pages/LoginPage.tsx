@@ -61,7 +61,7 @@ export const LoginPage: React.FC = () => {
       const isClient = res.account_type === 'client' || res.role === 'client';
       setToken(res.token);
       setAccountType(isClient ? 'client' : 'admin');
-      navigate(isClient ? '/client' : '/sessions');
+      navigate(isClient ? '/client' : '/noc');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Login gagal');
     } finally {
@@ -77,7 +77,7 @@ export const LoginPage: React.FC = () => {
             <Router className="w-7 h-7" />
           </div>
           <h1 className="text-2xl font-bold text-white">
-            {resolvedTenant ? resolvedTenant.company_name : 'ManagISP'}
+            {resolvedTenant ? resolvedTenant.company_name : 'SabaLink'}
           </h1>
           <p className="text-xs text-slate-400 mt-1 text-center">
             Login terpadu untuk <strong className="text-slate-200">Administrator</strong> maupun{' '}
@@ -174,6 +174,10 @@ export const LoginPage: React.FC = () => {
             <ArrowLeft className="w-3.5 h-3.5" /> Kembali ke Halaman Utama
           </Link>
         </div>
+
+        <footer className="mt-5 pt-4 border-t border-slate-800/70 text-center text-[11px] text-slate-500">
+          &copy; {new Date().getFullYear()} PT. Unggul Mediatama Indonesia. All rights reserved.
+        </footer>
       </div>
     </div>
   );

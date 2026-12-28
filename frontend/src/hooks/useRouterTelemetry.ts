@@ -18,6 +18,8 @@ export interface SystemResourceState {
   cpu_load: string;
   free_memory: string;
   free_hdd: string;
+  temperature_c?: number | null;
+  voltage_v?: number | null;
 }
 
 export interface HotspotStatsState {
