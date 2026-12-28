@@ -1,6 +1,7 @@
 pub mod activity_log_service;
 pub mod finance_service;
 pub mod isolir_service;
+pub mod noc_monitor_service;
 pub mod notification_service;
 pub mod rbac_service;
 pub mod router_conn;

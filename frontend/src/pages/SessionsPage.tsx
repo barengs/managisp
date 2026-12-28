@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Activity, Edit3, ExternalLink, Image, Plus, Power, RefreshCw, Server, Trash2, Wifi } from 'lucide-react';
 import { api, RouterItem, SyncReport } from '../lib/api';
 import { AlertBanner, Badge, DataColumn, DataTable, Modal, PageHeader } from '../components';
+import { MapPicker } from '../components/MapPicker';
 import { RebootReconnectModal } from '../components/RebootReconnectModal';
 import { useAppDispatch, useAppSelector } from '../store';
 import { fetchRouters } from '../store/routersSlice';
@@ -23,6 +24,12 @@ const emptyForm = {
   idle_timeout_min: 10,
   live_report: true,
   sync_interval_sec: 300,
+  device_role: 'pop',
+  parent_router_id: '',
+  location_name: '',
+  lat: '',
+  lng: '',
+  hotspot_enabled: true,
 };
 
 export const SessionsPage: React.FC = () => {
@@ -48,15 +55,21 @@ export const SessionsPage: React.FC = () => {
     e.preventDefault();
     setStatusMsg(null);
     try {
+      const payload = {
+        ...form,
+        parent_router_id: form.parent_router_id ? Number(form.parent_router_id) : null,
+        lat: form.lat.trim() ? Number(form.lat) : null,
+        lng: form.lng.trim() ? Number(form.lng) : null,
+      };
       if (editingId) {
         await api(`/api/routers/${editingId}`, {
           method: 'PUT',
-          body: JSON.stringify(form),
+          body: JSON.stringify(payload),
         });
       } else {
         await api('/api/routers', {
           method: 'POST',
-          body: JSON.stringify(form),
+          body: JSON.stringify(payload),
         });
       }
       setShowForm(false);
@@ -85,6 +98,12 @@ export const SessionsPage: React.FC = () => {
       idle_timeout_min: r.idle_timeout_min,
       live_report: r.live_report,
       sync_interval_sec: r.sync_interval_sec ?? 300,
+      device_role: r.device_role || 'pop',
+      parent_router_id: r.parent_router_id ? String(r.parent_router_id) : '',
+      location_name: r.location_name || '',
+      lat: r.lat != null ? String(r.lat) : '',
+      lng: r.lng != null ? String(r.lng) : '',
+      hotspot_enabled: r.hotspot_enabled ?? true,
     });
     setShowForm(true);
   };
@@ -171,8 +190,16 @@ export const SessionsPage: React.FC = () => {
             </div>
           )}
           <div className="min-w-0">
-            <div className="font-semibold text-white truncate">{r.hotspot_name}</div>
-            <div className="text-[11px] text-slate-400 font-mono truncate">{r.session_name}</div>
+            <div className="font-semibold text-white truncate flex items-center gap-1.5">
+              <span>{r.hotspot_name}</span>
+              <span className="px-1.5 py-0.5 rounded-xs text-[10px] uppercase bg-slate-800 text-sky-300">
+                {r.device_role || 'pop'}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-400 font-mono truncate">
+              {r.session_name}
+              {r.location_name ? ` • ${r.location_name}` : ''}
+            </div>
           </div>
         </div>
       ),
@@ -233,12 +260,30 @@ export const SessionsPage: React.FC = () => {
     },
     {
       key: 'config',
-      header: 'DNS / Idle',
+      header: 'Kesehatan NOC',
       render: (r) => (
-        <div className="text-xs text-slate-300 whitespace-nowrap">
-          <div className="font-mono text-[11px]">{r.dns_name || '—'}</div>
-          <div className="text-[11px] text-slate-500">
-            Idle: {r.idle_timeout_min > 0 ? `${r.idle_timeout_min} mnt` : 'Off'}
+        <div className="text-xs text-slate-300 whitespace-nowrap space-y-1">
+          <div className="flex items-center gap-1.5">
+            <Badge
+              tone={
+                r.health_status === 'online'
+                  ? 'success'
+                  : r.health_status === 'degraded'
+                    ? 'warning'
+                    : r.health_status === 'down'
+                      ? 'danger'
+                      : 'neutral'
+              }
+            >
+              {(r.health_status || 'unknown').toUpperCase()}
+            </Badge>
+            {r.last_latency_ms != null && (
+              <span className="font-mono text-[11px] text-emerald-300">{r.last_latency_ms} ms</span>
+            )}
+          </div>
+          <div className="text-[11px] text-slate-400">
+            CPU: {r.last_cpu_load != null ? `${r.last_cpu_load}%` : '—'}
+            {r.last_temperature_c != null ? ` • ${r.last_temperature_c.toFixed(1)}°C` : ''}
           </div>
         </div>
       ),
@@ -316,8 +361,8 @@ export const SessionsPage: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Router Sessions"
-        subtitle="Kelola koneksi multi-router MikroTik (tersimpan aman di database dengan AES-256-GCM)."
+        title="Router / POP MikroTik"
+        subtitle="Kelola perangkat MikroTik, peran topologi, koordinat peta, dan koneksi API (terenkripsi AES-256-GCM)."
         actions={
           canCreate ? (
           <button
@@ -409,12 +454,51 @@ export const SessionsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-slate-400 mb-1">Hotspot Name</label>
+              <label className="block text-slate-400 mb-1">Nama Router / POP</label>
               <input
                 required
                 value={form.hotspot_name}
                 onChange={(e) => setForm({ ...form, hotspot_name: e.target.value })}
-                placeholder="WiFi Corner"
+                placeholder="POP Utama / Core CCR"
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Peran Perangkat (Topologi)</label>
+              <select
+                value={form.device_role}
+                onChange={(e) => setForm({ ...form, device_role: e.target.value })}
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+              >
+                <option value="core">Core Router</option>
+                <option value="distribution">Router Distribusi</option>
+                <option value="pop">Router POP / Access</option>
+                <option value="cpe">CPE / Router Cabang</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Uplink / Parent Router</label>
+              <select
+                value={form.parent_router_id}
+                onChange={(e) => setForm({ ...form, parent_router_id: e.target.value })}
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+              >
+                <option value="">-- Root / Tidak ada parent --</option>
+                {routers
+                  .filter((cand) => cand.id !== editingId)
+                  .map((cand) => (
+                    <option key={cand.id} value={cand.id}>
+                      {cand.hotspot_name} ({cand.session_name})
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Nama Lokasi / Tower POP</label>
+              <input
+                value={form.location_name}
+                onChange={(e) => setForm({ ...form, location_name: e.target.value })}
+                placeholder="mis. Tower Utara / Kantor Pusat"
                 className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
               />
             </div>
@@ -473,6 +557,26 @@ export const SessionsPage: React.FC = () => {
                 <option value={3600}>Setiap 1 jam</option>
               </select>
             </div>
+            <label className="md:col-span-3 flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={form.hotspot_enabled}
+                onChange={(e) => setForm({ ...form, hotspot_enabled: e.target.checked })}
+                className="rounded-xs accent-sky-500"
+              />
+              Aktifkan fitur Hotspot / Voucher pada Dashboard router ini (nonaktifkan jika murni PPPoE / Monitoring)
+            </label>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Lokasi Router di Peta Topologi (Opsional)
+            </label>
+            <MapPicker
+              lat={form.lat}
+              lang={form.lng}
+              onChange={(lat, lng) => setForm((f) => ({ ...f, lat, lng }))}
+            />
           </div>
 
           <div className="flex gap-2 justify-end pt-2 border-t border-slate-800">

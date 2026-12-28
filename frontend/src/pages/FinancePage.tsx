@@ -2597,7 +2597,7 @@ export const FinancePage: React.FC = () => {
                 <h2 className="text-lg font-bold flex items-center gap-1.5">
                   <FileText className="w-5 h-5 text-sky-600" /> Kwitansi Pembayaran
                 </h2>
-                <p className="text-xs text-slate-500">{activeRouter?.hotspot_name || 'ManagISP'}</p>
+                <p className="text-xs text-slate-500">{activeRouter?.hotspot_name || 'SabaLink'}</p>
               </div>
               <span className="font-mono text-xs font-bold">{receiptPayment.payment_number}</span>
             </div>

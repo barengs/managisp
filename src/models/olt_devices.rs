@@ -1,7 +1,7 @@
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "olt_devices")]
 pub struct Model {
     #[sea_orm(primary_key)]
@@ -23,6 +23,8 @@ pub struct Model {
     #[serde(skip_serializing)]
     pub enable_password_enc: String,
     pub notes: String,
+    pub lat: Option<f64>,
+    pub lng: Option<f64>,
     pub last_polled_at: Option<DateTimeWithTimeZone>,
     pub last_status: String,
     pub last_message: Option<String>,

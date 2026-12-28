@@ -4,6 +4,7 @@ import {
   Activity,
   Cable,
   Edit3,
+  LineChart as LineChartIcon,
   Plus,
   RefreshCw,
   Search,
@@ -12,10 +13,21 @@ import {
   Wifi,
 } from 'lucide-react';
 import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   api,
   OltConnectionTestResult,
   OltDevice,
   OltOnuRow,
+  OltOpticalHistoryResponse,
   OltVendorMeta,
   PppSecret,
 } from '../lib/api';
@@ -28,6 +40,7 @@ import {
   PageHeader,
   StatCard,
 } from '../components';
+import { MapPicker } from '../components/MapPicker';
 import { useAppDispatch, useAppSelector } from '../store';
 import { fetchRouters } from '../store/routersSlice';
 
@@ -48,6 +61,8 @@ const emptyOltForm = {
   cli_password: '',
   enable_password: '',
   notes: '',
+  lat: '',
+  lng: '',
 };
 
 function rxBadgeTone(rx: number | null): 'success' | 'warning' | 'danger' | 'neutral' {
@@ -89,6 +104,23 @@ export const OltPage: React.FC = () => {
   // ONU search/filter
   const [onuSearch, setOnuSearch] = useState('');
   const [onuStatusFilter, setOnuStatusFilter] = useState<'all' | 'online' | 'offline' | 'los' | 'dying_gasp'>('all');
+
+  // Optical Trend Modal
+  const [trendOnu, setTrendOnu] = useState<OltOnuRow | null>(null);
+  const [trendRange, setTrendRange] = useState<'24h' | '7d' | '30d'>('7d');
+  const [trendData, setTrendData] = useState<OltOpticalHistoryResponse | null>(null);
+  const [trendLoading, setTrendLoading] = useState(false);
+
+  useEffect(() => {
+    if (!trendOnu) return;
+    setTrendLoading(true);
+    api<OltOpticalHistoryResponse>(
+      `/api/noc/olts/${trendOnu.olt_id}/optical-history?onu_id=${trendOnu.id}&range=${trendRange}`,
+    )
+      .then(setTrendData)
+      .catch(() => setTrendData(null))
+      .finally(() => setTrendLoading(false));
+  }, [trendOnu, trendRange]);
 
   const loadDevices = async () => {
     const [vList, dList] = await Promise.all([
@@ -260,6 +292,8 @@ export const OltPage: React.FC = () => {
                 cli_password: '',
                 enable_password: '',
                 notes: o.notes || '',
+                lat: o.lat != null ? String(o.lat) : '',
+                lng: o.lng != null ? String(o.lng) : '',
               });
               setShowModal(true);
             }}
@@ -391,15 +425,28 @@ export const OltPage: React.FC = () => {
       key: 'optical',
       header: 'Redaman Rx / Tx',
       render: (o) => (
-        <div className="space-y-0.5">
-          {o.rx_power_dbm != null ? (
-            <Badge tone={rxBadgeTone(o.rx_power_dbm)}>Rx: {o.rx_power_dbm.toFixed(2)} dBm</Badge>
-          ) : (
-            <span className="text-slate-500">—</span>
-          )}
-          {o.tx_power_dbm != null && (
-            <div className="text-[10px] text-slate-400 font-mono">Tx: {o.tx_power_dbm.toFixed(2)} dBm</div>
-          )}
+        <div className="flex items-center gap-2">
+          <div className="space-y-0.5">
+            {o.rx_power_dbm != null ? (
+              <Badge tone={rxBadgeTone(o.rx_power_dbm)}>Rx: {o.rx_power_dbm.toFixed(2)} dBm</Badge>
+            ) : (
+              <span className="text-slate-500">—</span>
+            )}
+            {o.tx_power_dbm != null && (
+              <div className="text-[10px] text-slate-400 font-mono">Tx: {o.tx_power_dbm.toFixed(2)} dBm</div>
+            )}
+          </div>
+          <button
+            type="button"
+            title="Lihat Grafik Tren Redaman"
+            onClick={() => {
+              setTrendRange('7d');
+              setTrendOnu(o);
+            }}
+            className="p-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
+          >
+            <LineChartIcon className="w-3.5 h-3.5" />
+          </button>
         </div>
       ),
     },
@@ -621,6 +668,8 @@ export const OltPage: React.FC = () => {
                 cli_password: form.cli_password || null,
                 enable_password: form.enable_password || null,
                 notes: form.notes,
+                lat: form.lat.trim() ? Number(form.lat) : null,
+                lng: form.lng.trim() ? Number(form.lng) : null,
               };
               if (editId) {
                 await api(`/api/olts/${editId}`, { method: 'PUT', body: JSON.stringify(payload) });
@@ -800,6 +849,17 @@ export const OltPage: React.FC = () => {
             />
           </div>
 
+          <div className="sm:col-span-2">
+            <label className="block text-xs text-slate-400 mb-1">
+              Lokasi OLT di Peta Topologi (Opsional)
+            </label>
+            <MapPicker
+              lat={form.lat}
+              lang={form.lng}
+              onChange={(lat, lng) => setForm((f) => ({ ...f, lat, lng }))}
+            />
+          </div>
+
           <div className="sm:col-span-2 flex justify-end gap-2 pt-3 border-t border-slate-800">
             <button type="button" onClick={() => setShowModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
               Batal
@@ -931,6 +991,83 @@ export const OltPage: React.FC = () => {
             </pre>
           </div>
         )}
+      </Modal>
+
+      {/* MODAL TREN REDAMAN OPTIK ONU */}
+      <Modal
+        open={Boolean(trendOnu)}
+        onClose={() => setTrendOnu(null)}
+        title={`Tren Redaman Optik: ${trendOnu?.nama_pengguna || trendOnu?.name || trendOnu?.identifier || ''}`}
+        subtitle={trendOnu ? `PON ${trendOnu.pon_port}:${trendOnu.onu_index} • ${trendOnu.identifier}` : undefined}
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-1 bg-slate-950 p-1 rounded-xs border border-slate-800">
+              {(['24h', '7d', '30d'] as const).map((rng) => (
+                <button
+                  key={rng}
+                  type="button"
+                  onClick={() => setTrendRange(rng)}
+                  className={`px-2.5 py-1 rounded-xs cursor-pointer ${
+                    trendRange === rng ? 'bg-sky-600 text-white font-semibold' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {rng.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            {trendData?.summary && (
+              <div className="flex flex-wrap items-center gap-3 text-slate-300">
+                <span>Terbaru: <strong>{trendData.summary.latest_rx_dbm ?? '—'} dBm</strong></span>
+                <span>
+                  Delta:{' '}
+                  <strong className={(trendData.summary.delta_dbm ?? 0) <= -3 ? 'text-rose-400' : 'text-emerald-300'}>
+                    {trendData.summary.delta_dbm != null
+                      ? `${trendData.summary.delta_dbm > 0 ? '+' : ''}${trendData.summary.delta_dbm} dB`
+                      : '—'}
+                  </strong>
+                </span>
+                {trendData.summary.degraded_alert && <Badge tone="danger">Degradasi Optik</Badge>}
+              </div>
+            )}
+          </div>
+
+          {trendLoading ? (
+            <div className="py-10 text-center text-slate-400">Memuat riwayat redaman optik...</div>
+          ) : (trendData?.samples || []).length === 0 ? (
+            <div className="py-10 text-center text-slate-500">
+              Belum ada histori redaman tersimpan untuk ONU ini. Lakukan Sync OLT secara berkala untuk mulai merekam grafik tren dBm.
+            </div>
+          ) : (
+            <div className="h-60 bg-slate-950 border border-slate-800 rounded-xs p-3">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={(trendData?.samples || []).map((s) => ({
+                    time: new Date(s.recorded_at).toLocaleString('id-ID', {
+                      day: '2-digit',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }),
+                    rx: s.rx_power_dbm,
+                  }))}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                  <XAxis dataKey="time" stroke="#64748b" fontSize={10} />
+                  <YAxis stroke="#64748b" fontSize={10} domain={[-35, -10]} />
+                  <Tooltip
+                    contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', fontSize: 12 }}
+                    formatter={(v: unknown) => `${v} dBm`}
+                  />
+                  <ReferenceLine y={-25} stroke="#f59e0b" strokeDasharray="3 3" />
+                  <ReferenceLine y={-27} stroke="#f43f5e" strokeDasharray="3 3" />
+                  <Line type="monotone" dataKey="rx" name="RX Power (dBm)" stroke="#38bdf8" strokeWidth={2} dot={{ r: 2 }} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
       </Modal>
     </div>
   );

@@ -18,6 +18,24 @@ export interface RouterItem {
   last_synced_at: string | null;
   last_sync_status: string;
   last_sync_error: string | null;
+  device_role?: 'core' | 'distribution' | 'pop' | 'cpe' | string;
+  parent_router_id?: number | null;
+  location_name?: string;
+  lat?: number | null;
+  lng?: number | null;
+  health_status?: 'online' | 'degraded' | 'down' | 'unknown' | string;
+  last_health_checked_at?: string | null;
+  last_latency_ms?: number | null;
+  consecutive_failures?: number;
+  last_cpu_load?: number | null;
+  last_memory_used_pct?: number | null;
+  last_temperature_c?: number | null;
+  last_voltage_v?: number | null;
+  last_uptime?: string;
+  last_board_name?: string;
+  last_ros_version?: string;
+  last_health_error?: string | null;
+  hotspot_enabled?: boolean;
 }
 
 export interface SyncStatusInfo {
@@ -503,6 +521,279 @@ export function formatCurrency(val: number, _currency = 'Rp'): string {
   return `${sign}Rp ${Math.abs(num).toLocaleString('id-ID')}`;
 }
 
+export interface NetworkIncidentItem {
+  id: number;
+  tenant_id: number;
+  target_type: 'router' | 'vlan' | 'olt' | 'onu' | string;
+  target_id: number;
+  target_name: string;
+  router_id: number | null;
+  severity: 'critical' | 'warning' | 'info' | string;
+  event_code: string;
+  title: string;
+  message: string;
+  status: 'open' | 'acknowledged' | 'resolved' | string;
+  opened_at: string;
+  acknowledged_at: string | null;
+  acknowledged_by: string | null;
+  resolved_at: string | null;
+}
+
+export interface NocRouterRow {
+  id: number;
+  session_name: string;
+  name: string;
+  host: string;
+  port: number;
+  device_role: string;
+  parent_router_id: number | null;
+  parent_router_name: string | null;
+  location_name: string;
+  lat: number | null;
+  lng: number | null;
+  health_status: 'online' | 'degraded' | 'down' | 'unknown' | string;
+  last_health_checked_at: string | null;
+  last_latency_ms: number | null;
+  consecutive_failures: number;
+  last_cpu_load: number | null;
+  last_memory_used_pct: number | null;
+  last_temperature_c: number | null;
+  last_voltage_v: number | null;
+  last_uptime: string;
+  last_board_name: string;
+  last_ros_version: string;
+  last_health_error: string | null;
+  hotspot_enabled: boolean;
+  ppp_active_count: number | null;
+  hotspot_active_count: number | null;
+  tx_bps: number | null;
+  rx_bps: number | null;
+}
+
+export interface NocPonSummary {
+  olt_id: number;
+  olt_name: string;
+  pon_port: string;
+  total: number;
+  online: number;
+  los: number;
+  dying_gasp: number;
+  avg_rx_dbm: number | null;
+  mass_los: boolean;
+}
+
+export interface NocCriticalOpticalOnu {
+  onu_id: number;
+  olt_id: number;
+  olt_name: string;
+  pon_port: string;
+  onu_index: string;
+  identifier: string;
+  name: string;
+  customer_name: string;
+  secret_name: string;
+  status: string;
+  rx_power_dbm: number;
+}
+
+export interface NocOverviewResponse {
+  summary: {
+    routers_total: number;
+    routers_online: number;
+    routers_degraded: number;
+    routers_down: number;
+    vlans_total: number;
+    vlans_up: number;
+    vlans_down: number;
+    olts_total: number;
+    olts_online: number;
+    olts_error: number;
+    onus_total: number;
+    onus_online: number;
+    onus_offline: number;
+    onus_los: number;
+    onus_dying_gasp: number;
+    onus_optical_warning: number;
+    onus_optical_critical: number;
+    incidents_open: number;
+    incidents_critical: number;
+  };
+  routers: NocRouterRow[];
+  vlans: Array<{
+    id: number;
+    router_id: number | null;
+    router_name: string | null;
+    vlan_id: number;
+    name: string;
+    role: string;
+    parent_interface: string;
+    monitor_target_ip: string;
+    status: string;
+    last_latency_ms: number | null;
+    last_checked_at: string | null;
+  }>;
+  olts: Array<{
+    id: number;
+    router_id: number | null;
+    router_name: string | null;
+    name: string;
+    vendor: string;
+    pon_mode: string;
+    host: string;
+    last_status: string;
+    last_polled_at: string | null;
+    pon_port_count: number;
+    onu_online_count: number;
+    onu_offline_count: number;
+  }>;
+  pon_summaries: NocPonSummary[];
+  critical_optical_onus: NocCriticalOpticalOnu[];
+  incidents: NetworkIncidentItem[];
+}
+
+export interface RouterMetricSampleItem {
+  id: number;
+  router_id: number;
+  status: string;
+  latency_ms: number | null;
+  cpu_load: number | null;
+  memory_used_pct: number | null;
+  temperature_c: number | null;
+  voltage_v: number | null;
+  tx_bps: number | null;
+  rx_bps: number | null;
+  iface_name: string;
+  ppp_active_count: number | null;
+  hotspot_active_count: number | null;
+  recorded_at: string;
+}
+
+export interface RouterHistoryResponse {
+  router_id: number;
+  router_name: string;
+  range: string;
+  summary: {
+    total_samples: number;
+    uptime_pct: number | null;
+    avg_latency_ms: number | null;
+    peak_cpu: number | null;
+    peak_temp_c: number | null;
+  };
+  samples: RouterMetricSampleItem[];
+}
+
+export interface OltOpticalSampleItem {
+  id: number;
+  olt_id: number;
+  onu_id: number;
+  pon_port: string;
+  onu_index: string;
+  status: string;
+  rx_power_dbm: number | null;
+  tx_power_dbm: number | null;
+  distance_m: number | null;
+  recorded_at: string;
+}
+
+export interface OltOpticalHistoryResponse {
+  olt_id: number;
+  olt_name: string;
+  onu_id: number | null;
+  range: string;
+  summary: {
+    first_rx_dbm: number | null;
+    latest_rx_dbm: number | null;
+    min_rx_dbm: number | null;
+    max_rx_dbm: number | null;
+    delta_dbm: number | null;
+    degraded_alert: boolean;
+  };
+  samples: OltOpticalSampleItem[];
+}
+
+export interface TopologyRouterNode {
+  id: number;
+  name: string;
+  session_name: string;
+  host: string;
+  device_role: string;
+  parent_router_id: number | null;
+  location_name: string;
+  lat: number | null;
+  lng: number | null;
+  health_status: string;
+  last_latency_ms: number | null;
+  last_cpu_load: number | null;
+  last_temperature_c: number | null;
+  last_voltage_v: number | null;
+  last_uptime: string;
+}
+
+export interface TopologyOltNode {
+  id: number;
+  router_id: number | null;
+  name: string;
+  vendor: string;
+  pon_mode: string;
+  host: string;
+  lat: number | null;
+  lng: number | null;
+  last_status: string;
+  pon_port_count: number;
+  onu_online_count: number;
+  onu_offline_count: number;
+  onu_los_count: number;
+  onu_dying_gasp_count: number;
+}
+
+export interface TopologyVlanNode {
+  id: number;
+  router_id: number | null;
+  vlan_id: number;
+  name: string;
+  role: string;
+  parent_interface: string;
+  monitor_target_ip: string;
+  status: string;
+  last_latency_ms: number | null;
+}
+
+export interface TopologyCustomerNode {
+  id: number;
+  router_id: number;
+  secret_name: string;
+  nama_pengguna: string | null;
+  alamat: string | null;
+  no_hp: string | null;
+  profile: string;
+  lat: number | null;
+  lng: number | null;
+  is_isolated: boolean;
+  disabled: boolean;
+  olt_id: number | null;
+  olt_name: string | null;
+  pon_port: string | null;
+  onu_id: number | null;
+  onu_status: string;
+  rx_power_dbm: number | null;
+  health_color:
+    | 'healthy'
+    | 'optical_warning'
+    | 'optical_critical'
+    | 'critical'
+    | 'dying_gasp'
+    | 'offline'
+    | 'isolated'
+    | string;
+}
+
+export interface TopologyResponse {
+  routers: TopologyRouterNode[];
+  olts: TopologyOltNode[];
+  vlans: TopologyVlanNode[];
+  customers: TopologyCustomerNode[];
+}
+
 export function formatBps(bps: number): string {
   const units = ['bps', 'kbps', 'Mbps', 'Gbps', 'Tbps'];
   if (bps <= 0) return '0 bps';
@@ -545,6 +836,8 @@ export interface OltDevice {
   cli_port: number;
   cli_username: string;
   notes: string;
+  lat?: number | null;
+  lng?: number | null;
   last_polled_at: string | null;
   last_status: string;
   last_message: string | null;
@@ -682,12 +975,29 @@ export interface LiveVlanSnapshot {
   neighbors: LiveMikrotikNeighbor[];
 }
 
+export interface AppMenuGroupItem {
+  id: number;
+  code: string;
+  name: string;
+  scope: 'global' | 'router' | string;
+  sort_order: number;
+  is_collapsible: boolean;
+  is_active: boolean;
+  is_system: boolean;
+  menu_count?: number;
+}
+
 export interface EffectiveMenuPermission {
   menu_id: number;
   parent_id: number | null;
+  group_id?: number | null;
+  group_code?: string;
   code: string;
   name: string;
   group_name: string;
+  group_scope?: 'global' | 'router' | string;
+  group_sort_order?: number;
+  group_is_collapsible?: boolean;
   path_pattern: string;
   icon_name: string;
   sort_order: number;
@@ -798,6 +1108,7 @@ export interface AppRoleItem {
 export interface AppMenuItem {
   id: number;
   parent_id: number | null;
+  group_id?: number | null;
   code: string;
   name: string;
   group_name: string;
@@ -820,6 +1131,7 @@ export interface RoleMenuPermissionCell {
 
 export interface RoleMatrixResponse {
   roles: AppRoleItem[];
+  groups?: AppMenuGroupItem[];
   menus: AppMenuItem[];
   permissions: RoleMenuPermissionCell[];
 }
@@ -841,6 +1153,7 @@ export interface NotificationSettingsDto {
   notify_on_payment: boolean;
   notify_on_isolir: boolean;
   notify_on_olt_los: boolean;
+  notify_on_router_down?: boolean;
   template_invoice: string;
   template_payment: string;
   template_isolir: string;

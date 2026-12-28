@@ -7,6 +7,7 @@ use serde::Serialize;
 use tokio::sync::{broadcast, RwLock};
 
 use crate::mikrotik::format::{format_bytes, format_dtm};
+use crate::services::noc_monitor_service::parse_mikrotik_health;
 use crate::services::router_conn::connect_router;
 
 #[derive(Clone, Debug, Serialize)]
@@ -29,6 +30,8 @@ pub enum TelemetryEvent {
         cpu_load: String,
         free_memory: String,
         free_hdd: String,
+        temperature_c: Option<f64>,
+        voltage_v: Option<f64>,
     },
     HotspotStats {
         active_count: String,
@@ -190,6 +193,12 @@ impl TelemetryHub {
                             .map(|b| format_bytes(b, 2))
                             .unwrap_or_default();
 
+                        let health_rows = cli
+                            .comm("/system/health/print", &[])
+                            .await
+                            .unwrap_or_default();
+                        let (temperature_c, voltage_v) = parse_mikrotik_health(&health_rows);
+
                         let _ = tx.send(TelemetryEvent::SystemResource {
                             date: c.and_then(|m| m.get("date")).cloned().unwrap_or_default(),
                             time: c.and_then(|m| m.get("time")).cloned().unwrap_or_default(),
@@ -210,6 +219,8 @@ impl TelemetryHub {
                             cpu_load: r.and_then(|m| m.get("cpu-load")).cloned().unwrap_or_default(),
                             free_memory: free_mem,
                             free_hdd,
+                            temperature_c,
+                            voltage_v,
                         });
                     }
 

@@ -9,6 +9,7 @@ import {
   ChevronRight,
   CornerDownRight,
   Edit3,
+  FolderPlus,
   Grid3X3,
   GripVertical,
   ListChecks,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  AppMenuGroupItem,
   AppMenuItem,
   AppRoleItem,
   RoleMatrixResponse,
@@ -80,6 +82,7 @@ export const RbacPage: React.FC = () => {
 
   const [users, setUsers] = useState<UserAccountItem[]>([]);
   const [roles, setRoles] = useState<AppRoleItem[]>([]);
+  const [menuGroups, setMenuGroups] = useState<AppMenuGroupItem[]>([]);
   const [menus, setMenus] = useState<AppMenuItem[]>([]);
   const [matrixMap, setMatrixMap] = useState<Record<string, RoleMenuPermissionCell>>({});
   const [dirtyMatrix, setDirtyMatrix] = useState(false);
@@ -117,6 +120,7 @@ export const RbacPage: React.FC = () => {
   const [editMenuId, setEditMenuId] = useState<number | null>(null);
   const [menuForm, setMenuForm] = useState({
     parent_id: '',
+    group_id: '',
     code: '',
     name: '',
     group_name: 'Manajemen',
@@ -127,6 +131,22 @@ export const RbacPage: React.FC = () => {
     is_system: false,
   });
 
+  // Menu Group modal
+  const [showGroupModal, setShowGroupModal] = useState(false);
+  const [editGroupId, setEditGroupId] = useState<number | null>(null);
+  const [groupForm, setGroupForm] = useState({
+    code: '',
+    name: '',
+    scope: 'global' as 'global' | 'router',
+    sort_order: '40',
+    is_collapsible: false,
+    is_active: true,
+  });
+
+  // Delete Menu Group modal (when group has menus)
+  const [deleteGroupTarget, setDeleteGroupTarget] = useState<AppMenuGroupItem | null>(null);
+  const [moveMenusToGroupId, setMoveMenusToGroupId] = useState<string>('');
+
   // Drag & Drop menu hierarchy state
   const [dragMenuId, setDragMenuId] = useState<number | null>(null);
   const [dragStartX, setDragStartX] = useState<number>(0);
@@ -135,6 +155,7 @@ export const RbacPage: React.FC = () => {
     mode: 'before' | 'after' | 'child';
     outdent: boolean;
   } | null>(null);
+  const [dropGroupId, setDropGroupId] = useState<number | null>(null);
   const [collapsedMenuNodes, setCollapsedMenuNodes] = useState<Record<number, boolean>>({});
 
   const cellKey = (roleId: number, menuId: number) => `${roleId}:${menuId}`;
@@ -147,6 +168,9 @@ export const RbacPage: React.FC = () => {
     ]);
     setUsers(uList);
     setRoles(rList);
+    setMenuGroups(
+      [...(mRes.groups || [])].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
+    );
     setMenus(mRes.menus);
     const nextMap: Record<string, RoleMenuPermissionCell> = {};
     for (const r of mRes.roles) {
@@ -283,6 +307,7 @@ export const RbacPage: React.FC = () => {
     const ordered = buildMenuHierarchy(nextMenus).map((row, idx) => ({
       id: row.menu.id,
       parent_id: row.menu.parent_id,
+      group_id: row.menu.group_id ?? null,
       sort_order: (idx + 1) * 10,
       group_name: row.menu.group_name,
     }));
@@ -306,6 +331,54 @@ export const RbacPage: React.FC = () => {
       setErrMsg(err instanceof Error ? err.message : 'Gagal menyimpan urutan menu');
       await loadAll();
     }
+  };
+
+  const handleReorderGroup = async (groupId: number, direction: 'up' | 'down') => {
+    const sorted = [...menuGroups].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+    const idx = sorted.findIndex((g) => g.id === groupId);
+    if (idx < 0) return;
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= sorted.length) return;
+    const reordered = [...sorted];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(swapIdx, 0, moved);
+    const items = reordered.map((g, i) => ({ id: g.id, sort_order: (i + 1) * 10 }));
+    setMenuGroups(reordered.map((g, i) => ({ ...g, sort_order: (i + 1) * 10 })));
+    try {
+      await api('/api/rbac/menu-groups/reorder', {
+        method: 'PUT',
+        body: JSON.stringify({ items }),
+      });
+      setMsg(`Urutan grup "${moved.name}" diperbarui.`);
+      dispatch(fetchMyAuth());
+    } catch (err: unknown) {
+      setErrMsg(err instanceof Error ? err.message : 'Gagal mengubah urutan grup');
+      await loadAll();
+    }
+  };
+
+  const handleDropOnGroup = async (sourceId: number, targetGroup: AppMenuGroupItem) => {
+    const source = menus.find((m) => m.id === sourceId);
+    if (!source) return;
+    const nextMenus = menus.map((m) => {
+      if (m.id === sourceId) {
+        return {
+          ...m,
+          parent_id: null,
+          group_id: targetGroup.id,
+          group_name: targetGroup.name,
+        };
+      }
+      if (isDescendant(menus, m.id, sourceId)) {
+        return {
+          ...m,
+          group_id: targetGroup.id,
+          group_name: targetGroup.name,
+        };
+      }
+      return m;
+    });
+    await persistMenuOrder(nextMenus, `"${source.name}" dipindahkan ke grup "${targetGroup.name}".`);
   };
 
   const handleDropOnMenu = async (
@@ -333,10 +406,11 @@ export const RbacPage: React.FC = () => {
     const updatedSource: AppMenuItem = {
       ...source,
       parent_id: nextParentId,
+      group_id: target.group_id ?? null,
       group_name: target.group_name,
     };
 
-    // Move source and keep any direct children aligned in group_name
+    // Move source and keep any direct children aligned in group
     let insertAt = tIdx;
     if (mode === 'after' || mode === 'child') {
       insertAt = tIdx + 1;
@@ -347,7 +421,7 @@ export const RbacPage: React.FC = () => {
 
     const reorderedList = [...rest.slice(0, insertAt), updatedSource, ...rest.slice(insertAt)].map((m) => {
       if (isDescendant(menus, m.id, sourceId) && m.id !== sourceId) {
-        return { ...m, group_name: target.group_name };
+        return { ...m, group_id: target.group_id ?? null, group_name: target.group_name };
       }
       return m;
     });
@@ -364,10 +438,13 @@ export const RbacPage: React.FC = () => {
     await persistMenuOrder(withSequentialOrder, label);
   };
 
-  const groupedMenus = useMemo(() => {
-    const groups = new Map<string, Array<{ menu: AppMenuItem; depth: number; hasChildren: boolean }>>();
+  const groupedMenuSections = useMemo(() => {
     const q = search.trim().toLowerCase();
     const tree = buildMenuHierarchy(menus);
+    const sortedGroups = [...menuGroups].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+    const byGroupId = new Map<number, Array<{ menu: AppMenuItem; depth: number; hasChildren: boolean }>>();
+    const orphansByName = new Map<string, Array<{ menu: AppMenuItem; depth: number; hasChildren: boolean }>>();
+
     for (const row of tree) {
       const m = row.menu;
       if (
@@ -378,12 +455,44 @@ export const RbacPage: React.FC = () => {
       ) {
         continue;
       }
-      const list = groups.get(m.group_name) || [];
-      list.push(row);
-      groups.set(m.group_name, list);
+      if (m.group_id != null && sortedGroups.some((g) => g.id === m.group_id)) {
+        const list = byGroupId.get(m.group_id) || [];
+        list.push(row);
+        byGroupId.set(m.group_id, list);
+      } else {
+        const list = orphansByName.get(m.group_name) || [];
+        list.push(row);
+        orphansByName.set(m.group_name, list);
+      }
     }
-    return Array.from(groups.entries());
-  }, [menus, search]);
+
+    const sections: Array<{
+      key: string;
+      group: AppMenuGroupItem | null;
+      label: string;
+      rows: Array<{ menu: AppMenuItem; depth: number; hasChildren: boolean }>;
+    }> = [];
+
+    for (const g of sortedGroups) {
+      const rows = byGroupId.get(g.id) || [];
+      if (q && rows.length === 0 && !g.name.toLowerCase().includes(q) && !g.code.toLowerCase().includes(q)) {
+        continue;
+      }
+      sections.push({ key: `grp:${g.id}`, group: g, label: g.name, rows });
+    }
+    for (const [label, rows] of orphansByName.entries()) {
+      sections.push({ key: `orphan:${label}`, group: null, label, rows });
+    }
+    return sections;
+  }, [menus, menuGroups, search]);
+
+  const groupedMenus = useMemo(
+    () =>
+      groupedMenuSections
+        .filter((s) => s.rows.length > 0)
+        .map((s) => [s.label, s.rows] as [string, Array<{ menu: AppMenuItem; depth: number; hasChildren: boolean }>]),
+    [groupedMenuSections],
+  );
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -650,26 +759,48 @@ export const RbacPage: React.FC = () => {
               </button>
             )}
             {tab === 'menus' && isPlatformAdmin && (
-              <button
-                onClick={() => {
-                  setEditMenuId(null);
-                  setMenuForm({
-                    parent_id: '',
-                    code: '',
-                    name: '',
-                    group_name: 'Manajemen',
-                    path_pattern: '',
-                    icon_name: 'Layers',
-                    sort_order: '70',
-                    is_active: true,
-                    is_system: false,
-                  });
-                  setShowMenuModal(true);
-                }}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-xs font-semibold cursor-pointer"
-              >
-                <Plus className="w-4 h-4" /> Tambah Menu
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    const maxOrder = menuGroups.reduce((acc, g) => Math.max(acc, g.sort_order), 0);
+                    setEditGroupId(null);
+                    setGroupForm({
+                      code: '',
+                      name: '',
+                      scope: 'global',
+                      sort_order: String(maxOrder + 10),
+                      is_collapsible: false,
+                      is_active: true,
+                    });
+                    setShowGroupModal(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold cursor-pointer"
+                >
+                  <FolderPlus className="w-4 h-4" /> Tambah Grup
+                </button>
+                <button
+                  onClick={() => {
+                    const firstGrp = menuGroups[0];
+                    setEditMenuId(null);
+                    setMenuForm({
+                      parent_id: '',
+                      group_id: firstGrp ? String(firstGrp.id) : '',
+                      code: '',
+                      name: '',
+                      group_name: firstGrp?.name || 'Manajemen',
+                      path_pattern: '',
+                      icon_name: 'Layers',
+                      sort_order: '70',
+                      is_active: true,
+                      is_system: false,
+                    });
+                    setShowMenuModal(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" /> Tambah Menu
+                </button>
+              </div>
             )}
           </div>
         }
@@ -1029,21 +1160,195 @@ export const RbacPage: React.FC = () => {
             </div>
           )}
 
-          {groupedMenus.map(([group, rows]) => {
+          {groupedMenuSections.map((section, sectionIdx) => {
+            const grp = section.group;
+            const rows = section.rows;
             const visibleRows = rows.filter((r) => {
               if (!r.menu.parent_id) return true;
               return !collapsedMenuNodes[r.menu.parent_id];
             });
+            const isGroupDropHighlight = grp != null && dropGroupId === grp.id;
 
             return (
-              <div key={group} className="bg-slate-900 border border-slate-800 rounded-xs overflow-hidden">
-                <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
-                    Grup: {group} ({rows.length} menu)
-                  </span>
+              <div
+                key={section.key}
+                className={`bg-slate-900 border rounded-xs overflow-hidden transition-colors ${
+                  isGroupDropHighlight ? 'border-sky-400 ring-1 ring-sky-400/50' : 'border-slate-800'
+                } ${grp && !grp.is_active ? 'opacity-70' : ''}`}
+              >
+                <div
+                  onDragOver={(e) => {
+                    if (!isPlatformAdmin || !dragMenuId || !grp) return;
+                    e.preventDefault();
+                    setDropTarget(null);
+                    setDropGroupId(grp.id);
+                  }}
+                  onDragLeave={() => {
+                    if (grp && dropGroupId === grp.id) setDropGroupId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (isPlatformAdmin && dragMenuId && grp) {
+                      handleDropOnGroup(dragMenuId, grp);
+                    }
+                    setDragMenuId(null);
+                    setDropTarget(null);
+                    setDropGroupId(null);
+                  }}
+                  className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
+                      Grup: {section.label} ({rows.length} menu)
+                    </span>
+                    {grp && (
+                      <>
+                        <Badge tone={grp.scope === 'router' ? 'info' : 'neutral'}>
+                          {grp.scope === 'router' ? 'Scope: Router' : 'Scope: Global'}
+                        </Badge>
+                        {grp.is_collapsible && <Badge tone="neutral">Collapsible</Badge>}
+                        {!grp.is_active && <Badge tone="warning">Tersembunyi</Badge>}
+                        <span className="font-mono text-[10px] text-slate-500">
+                          {grp.code} • order: {grp.sort_order}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {isPlatformAdmin && grp && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        title="Naikkan Urutan Grup"
+                        disabled={sectionIdx === 0}
+                        onClick={() => handleReorderGroup(grp.id, 'up')}
+                        className="p-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Turunkan Urutan Grup"
+                        disabled={sectionIdx >= menuGroups.length - 1}
+                        onClick={() => handleReorderGroup(grp.id, 'down')}
+                        className="p-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Edit Grup"
+                        onClick={() => {
+                          setEditGroupId(grp.id);
+                          setGroupForm({
+                            code: grp.code,
+                            name: grp.name,
+                            scope: grp.scope === 'router' ? 'router' : 'global',
+                            sort_order: String(grp.sort_order),
+                            is_collapsible: grp.is_collapsible,
+                            is_active: grp.is_active,
+                          });
+                          setShowGroupModal(true);
+                        }}
+                        className="p-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-400 cursor-pointer ml-1"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title={grp.is_active ? 'Sembunyikan Seluruh Grup' : 'Tampilkan Grup'}
+                        onClick={async () => {
+                          setErrMsg(null);
+                          try {
+                            await api(`/api/rbac/menu-groups/${grp.id}`, {
+                              method: 'PUT',
+                              body: JSON.stringify({
+                                name: grp.name,
+                                scope: grp.scope,
+                                sort_order: grp.sort_order,
+                                is_collapsible: grp.is_collapsible,
+                                is_active: !grp.is_active,
+                              }),
+                            });
+                            setMsg(
+                              grp.is_active
+                                ? `Grup "${grp.name}" disembunyikan dari Sidebar.`
+                                : `Grup "${grp.name}" ditampilkan kembali di Sidebar.`,
+                            );
+                            await loadAll();
+                            dispatch(fetchMyAuth());
+                          } catch (err: unknown) {
+                            setErrMsg(err instanceof Error ? err.message : 'Gagal mengubah status grup');
+                          }
+                        }}
+                        className={`p-1 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer ${
+                          grp.is_active ? 'text-emerald-400' : 'text-amber-400'
+                        }`}
+                      >
+                        {grp.is_active ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        title="Hapus Grup"
+                        disabled={menuGroups.length <= 1}
+                        onClick={async () => {
+                          setErrMsg(null);
+                          if (rows.length > 0) {
+                            const fallbackTarget = menuGroups.find((g) => g.id !== grp.id);
+                            setMoveMenusToGroupId(fallbackTarget ? String(fallbackTarget.id) : '');
+                            setDeleteGroupTarget(grp);
+                            return;
+                          }
+                          if (!confirm(`Hapus grup kosong "${grp.name}"?`)) return;
+                          try {
+                            await api(`/api/rbac/menu-groups/${grp.id}`, { method: 'DELETE' });
+                            setMsg(`Grup "${grp.name}" berhasil dihapus.`);
+                            await loadAll();
+                            dispatch(fetchMyAuth());
+                          } catch (err: unknown) {
+                            setErrMsg(err instanceof Error ? err.message : 'Gagal menghapus grup');
+                          }
+                        }}
+                        className="p-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-rose-400 disabled:opacity-30 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="divide-y divide-slate-800">
+                  {visibleRows.length === 0 && (
+                    <div
+                      onDragOver={(e) => {
+                        if (!isPlatformAdmin || !dragMenuId || !grp) return;
+                        e.preventDefault();
+                        setDropTarget(null);
+                        setDropGroupId(grp.id);
+                      }}
+                      onDragLeave={() => {
+                        if (grp && dropGroupId === grp.id) setDropGroupId(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (isPlatformAdmin && dragMenuId && grp) {
+                          handleDropOnGroup(dragMenuId, grp);
+                        }
+                        setDragMenuId(null);
+                        setDropTarget(null);
+                        setDropGroupId(null);
+                      }}
+                      className={`px-4 py-5 text-center text-xs transition-colors ${
+                        isGroupDropHighlight
+                          ? 'bg-sky-950/50 text-sky-300 font-medium'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      {isGroupDropHighlight
+                        ? `Lepas menu di sini untuk memindahkan ke grup "${section.label}"`
+                        : 'Belum ada menu di grup ini. Seret menu ke sini atau tambah menu baru.'}
+                    </div>
+                  )}
                   {visibleRows.map(({ menu: m, depth, hasChildren }, rowIdx) => {
                     const isDragged = dragMenuId === m.id;
                     const activeDrop = dropTarget?.id === m.id ? dropTarget : null;
@@ -1066,6 +1371,7 @@ export const RbacPage: React.FC = () => {
                         onDragEnd={() => {
                           setDragMenuId(null);
                           setDropTarget(null);
+                          setDropGroupId(null);
                         }}
                         onDragOver={(e) => {
                           if (!isPlatformAdmin || !dragMenuId || dragMenuId === m.id || isDescendant(menus, m.id, dragMenuId)) {
@@ -1211,9 +1517,14 @@ export const RbacPage: React.FC = () => {
                             type="button"
                             title="Edit Menu"
                             onClick={() => {
+                              const resolvedGid =
+                                m.group_id ??
+                                menuGroups.find((g) => g.name.toLowerCase() === m.group_name.toLowerCase())?.id ??
+                                menuGroups[0]?.id;
                               setEditMenuId(m.id);
                               setMenuForm({
                                 parent_id: m.parent_id ? String(m.parent_id) : '',
+                                group_id: resolvedGid ? String(resolvedGid) : '',
                                 code: m.code,
                                 name: m.name,
                                 group_name: m.group_name,
@@ -1239,6 +1550,7 @@ export const RbacPage: React.FC = () => {
                                   method: 'PUT',
                                   body: JSON.stringify({
                                     parent_id: m.parent_id,
+                                    group_id: m.group_id ?? null,
                                     name: m.name,
                                     group_name: m.group_name,
                                     path_pattern: m.path_pattern,
@@ -1500,11 +1812,13 @@ export const RbacPage: React.FC = () => {
             e.preventDefault();
             setErrMsg(null);
             try {
+              const selectedGrp = menuGroups.find((g) => String(g.id) === menuForm.group_id);
               const payload = {
                 parent_id: menuForm.parent_id ? Number(menuForm.parent_id) : null,
+                group_id: menuForm.group_id ? Number(menuForm.group_id) : null,
                 code: menuForm.code,
                 name: menuForm.name,
-                group_name: menuForm.group_name,
+                group_name: selectedGrp?.name || menuForm.group_name,
                 path_pattern: menuForm.path_pattern,
                 icon_name: menuForm.icon_name,
                 sort_order: Number(menuForm.sort_order) || 50,
@@ -1551,7 +1865,13 @@ export const RbacPage: React.FC = () => {
             >
               <option value="">-- Menu Utama (Top Level) --</option>
               {menus
-                .filter((cand) => cand.id !== editMenuId && cand.group_name === menuForm.group_name)
+                .filter((cand) => {
+                  if (cand.id === editMenuId) return false;
+                  if (menuForm.group_id) {
+                    return String(cand.group_id ?? '') === menuForm.group_id;
+                  }
+                  return cand.group_name === menuForm.group_name;
+                })
                 .map((cand) => (
                   <option key={cand.id} value={cand.id}>
                     {cand.name} ({cand.code})
@@ -1572,13 +1892,24 @@ export const RbacPage: React.FC = () => {
             <div>
               <label className="block text-xs text-slate-400 mb-1">Grup Menu</label>
               <select
-                value={menuForm.group_name}
-                onChange={(e) => setMenuForm({ ...menuForm, group_name: e.target.value })}
+                value={menuForm.group_id}
+                onChange={(e) => {
+                  const nextGid = e.target.value;
+                  const g = menuGroups.find((item) => String(item.id) === nextGid);
+                  setMenuForm({
+                    ...menuForm,
+                    group_id: nextGid,
+                    group_name: g?.name || menuForm.group_name,
+                    parent_id: '',
+                  });
+                }}
                 className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
               >
-                <option value="Manajemen">Manajemen</option>
-                <option value="Master Data Keuangan">Master Data Keuangan</option>
-                <option value="Router">Router</option>
+                {menuGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.scope})
+                  </option>
+                ))}
               </select>
             </div>
             <div>
@@ -1632,6 +1963,186 @@ export const RbacPage: React.FC = () => {
             </button>
             <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
               Simpan Menu
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* MODAL TAMBAH / EDIT GRUP MENU */}
+      <Modal
+        open={showGroupModal}
+        onClose={() => setShowGroupModal(false)}
+        title={editGroupId ? 'Edit Grup Menu' : 'Tambah Grup Menu Baru'}
+        subtitle="Kelompokkan menu sidebar secara bebas. Gunakan {router} pada nama grup untuk menyisipkan nama router aktif."
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setErrMsg(null);
+            try {
+              const payload = {
+                code: groupForm.code.trim() || undefined,
+                name: groupForm.name.trim(),
+                scope: groupForm.scope,
+                sort_order: Number(groupForm.sort_order) || 10,
+                is_collapsible: groupForm.is_collapsible,
+                is_active: groupForm.is_active,
+              };
+              if (editGroupId) {
+                await api(`/api/rbac/menu-groups/${editGroupId}`, {
+                  method: 'PUT',
+                  body: JSON.stringify(payload),
+                });
+                setMsg(`Grup "${payload.name}" berhasil diperbarui.`);
+              } else {
+                await api('/api/rbac/menu-groups', {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+                setMsg(`Grup "${payload.name}" berhasil ditambahkan.`);
+              }
+              setShowGroupModal(false);
+              await loadAll();
+              dispatch(fetchMyAuth());
+            } catch (err: unknown) {
+              setErrMsg(err instanceof Error ? err.message : 'Gagal menyimpan grup menu');
+            }
+          }}
+          className="space-y-3 text-sm"
+        >
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Nama Tampilan Grup *</label>
+            <input
+              required
+              placeholder="mis. NOC & Monitoring atau Operasional: {router}"
+              value={groupForm.name}
+              onChange={(e) => setGroupForm({ ...groupForm, name: e.target.value })}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            />
+          </div>
+          {!editGroupId && (
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Kode Grup (opsional)</label>
+              <input
+                placeholder="otomatis dari nama jika dikosongkan"
+                value={groupForm.code}
+                onChange={(e) => setGroupForm({ ...groupForm, code: e.target.value })}
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono"
+              />
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Scope Grup</label>
+              <select
+                value={groupForm.scope}
+                onChange={(e) =>
+                  setGroupForm({ ...groupForm, scope: e.target.value as 'global' | 'router' })
+                }
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+              >
+                <option value="global">Global (Selalu Tampil)</option>
+                <option value="router">Router (Saat Router Dipilih)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Urutan Tampil</label>
+              <input
+                type="number"
+                value={groupForm.sort_order}
+                onChange={(e) => setGroupForm({ ...groupForm, sort_order: e.target.value })}
+                className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+              />
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={groupForm.is_collapsible}
+              onChange={(e) => setGroupForm({ ...groupForm, is_collapsible: e.target.checked })}
+              className="rounded-xs accent-sky-500"
+            />
+            Bisa dilipat (Collapsible) di Sidebar
+          </label>
+          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={groupForm.is_active}
+              onChange={(e) => setGroupForm({ ...groupForm, is_active: e.target.checked })}
+              className="rounded-xs accent-emerald-500"
+            />
+            Grup Aktif (nonaktifkan untuk menyembunyikan seluruh menu di grup ini)
+          </label>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button type="button" onClick={() => setShowGroupModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
+              Batal
+            </button>
+            <button type="submit" className="px-4 py-2 rounded-xs bg-indigo-600 hover:bg-indigo-500 font-semibold cursor-pointer">
+              Simpan Grup
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* MODAL HAPUS GRUP BERISI MENU */}
+      <Modal
+        open={Boolean(deleteGroupTarget)}
+        onClose={() => setDeleteGroupTarget(null)}
+        title={`Hapus Grup "${deleteGroupTarget?.name || ''}"`}
+        subtitle="Grup ini masih memiliki menu. Pilih grup tujuan untuk memindahkan seluruh menu sebelum grup dihapus."
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!deleteGroupTarget || !moveMenusToGroupId) return;
+            setErrMsg(null);
+            try {
+              await api(
+                `/api/rbac/menu-groups/${deleteGroupTarget.id}?move_to_group_id=${moveMenusToGroupId}`,
+                { method: 'DELETE' },
+              );
+              setMsg(`Grup "${deleteGroupTarget.name}" dihapus dan seluruh menunya dipindahkan.`);
+              setDeleteGroupTarget(null);
+              await loadAll();
+              dispatch(fetchMyAuth());
+            } catch (err: unknown) {
+              setErrMsg(err instanceof Error ? err.message : 'Gagal menghapus grup');
+            }
+          }}
+          className="space-y-4 text-sm"
+        >
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Pindahkan seluruh menu ke grup *</label>
+            <select
+              required
+              value={moveMenusToGroupId}
+              onChange={(e) => setMoveMenusToGroupId(e.target.value)}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+            >
+              {menuGroups
+                .filter((g) => g.id !== deleteGroupTarget?.id)
+                .map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.scope})
+                  </option>
+                ))}
+            </select>
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => setDeleteGroupTarget(null)}
+              className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xs bg-rose-600 hover:bg-rose-500 font-semibold cursor-pointer"
+            >
+              Pindahkan &amp; Hapus Grup
             </button>
           </div>
         </form>

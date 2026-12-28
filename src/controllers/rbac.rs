@@ -1,4 +1,4 @@
-use axum::http::StatusCode;
+use axum::{extract::Query, http::StatusCode};
 use chrono::Utc;
 use loco_rs::{hash, prelude::*};
 use sea_orm::{
@@ -10,8 +10,11 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::{
-    models::{app_menus, app_roles, role_menu_permissions, users},
-    services::rbac_service::{ensure_default_rbac_for_tenant, user_has_rbac_management},
+    models::{app_menu_groups, app_menus, app_roles, role_menu_permissions, users},
+    services::rbac_service::{
+        ensure_default_menu_groups, ensure_default_rbac_for_tenant, slugify_group_code,
+        user_has_rbac_management,
+    },
     tenant_ctx::TenantAuth,
 };
 
@@ -64,11 +67,38 @@ pub struct UpdateUserPayload {
 }
 
 #[derive(Deserialize)]
-pub struct MenuPayload {
-    pub parent_id: Option<i32>,
+pub struct MenuGroupPayload {
     pub code: Option<String>,
     pub name: String,
-    pub group_name: String,
+    pub scope: Option<String>,
+    pub sort_order: Option<i32>,
+    pub is_collapsible: Option<bool>,
+    pub is_active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct MenuGroupOrderItem {
+    pub id: i32,
+    pub sort_order: i32,
+}
+
+#[derive(Deserialize)]
+pub struct ReorderMenuGroupsPayload {
+    pub items: Vec<MenuGroupOrderItem>,
+}
+
+#[derive(Deserialize)]
+pub struct DeleteMenuGroupQuery {
+    pub move_to_group_id: Option<i32>,
+}
+
+#[derive(Deserialize)]
+pub struct MenuPayload {
+    pub parent_id: Option<i32>,
+    pub group_id: Option<i32>,
+    pub code: Option<String>,
+    pub name: String,
+    pub group_name: Option<String>,
     pub path_pattern: String,
     pub icon_name: Option<String>,
     pub sort_order: Option<i32>,
@@ -79,6 +109,7 @@ pub struct MenuPayload {
 pub struct MenuOrderItem {
     pub id: i32,
     pub parent_id: Option<i32>,
+    pub group_id: Option<i32>,
     pub sort_order: i32,
     pub group_name: Option<String>,
 }
@@ -317,6 +348,288 @@ async fn delete_user(
     format::json(serde_json::json!({ "deleted": true }))
 }
 
+// ---- MENU GROUP MANAGEMENT ----
+fn normalize_group_scope(raw: Option<&str>) -> std::result::Result<String, String> {
+    match raw.unwrap_or("global").trim().to_lowercase().as_str() {
+        "global" | "" => Ok("global".into()),
+        "router" => Ok("router".into()),
+        other => Err(format!(
+            "Scope grup tidak valid: '{other}'. Gunakan 'global' atau 'router'."
+        )),
+    }
+}
+
+async fn resolve_target_group(
+    db: &DatabaseConnection,
+    group_id: Option<i32>,
+    group_name: Option<&str>,
+) -> Result<Option<app_menu_groups::Model>> {
+    if let Some(gid) = group_id.filter(|&v| v > 0) {
+        let found = app_menu_groups::Entity::find_by_id(gid).one(db).await?;
+        return Ok(found);
+    }
+    if let Some(gname) = group_name.map(str::trim).filter(|s| !s.is_empty()) {
+        let groups = app_menu_groups::Entity::find().all(db).await?;
+        let code = slugify_group_code(gname);
+        if let Some(found) = groups
+            .into_iter()
+            .find(|g| g.name.eq_ignore_ascii_case(gname) || g.code == code)
+        {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+async fn serialize_menu_groups_with_counts(
+    db: &DatabaseConnection,
+) -> Result<Vec<serde_json::Value>> {
+    let groups = ensure_default_menu_groups(db).await?;
+    let menus = app_menus::Entity::find().all(db).await?;
+    let mut counts: HashMap<i32, usize> = HashMap::new();
+    for m in menus {
+        if let Some(gid) = m.group_id {
+            *counts.entry(gid).or_default() += 1;
+        }
+    }
+    Ok(groups
+        .into_iter()
+        .map(|g| {
+            let menu_count = counts.get(&g.id).copied().unwrap_or(0);
+            serde_json::json!({
+                "id": g.id,
+                "code": g.code,
+                "name": g.name,
+                "scope": g.scope,
+                "sort_order": g.sort_order,
+                "is_collapsible": g.is_collapsible,
+                "is_active": g.is_active,
+                "is_system": g.is_system,
+                "menu_count": menu_count,
+                "created_at": g.created_at,
+                "updated_at": g.updated_at,
+            })
+        })
+        .collect())
+}
+
+async fn list_menu_groups(auth: TenantAuth, State(ctx): State<AppContext>) -> Result<Response> {
+    auth.require_module("rbac")?;
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    ensure_default_rbac_for_tenant(&ctx.db, auth.tenant_id()).await?;
+    let out = serialize_menu_groups_with_counts(&ctx.db).await?;
+    format::json(out)
+}
+
+async fn create_menu_group(
+    auth: TenantAuth,
+    State(ctx): State<AppContext>,
+    Json(body): Json<MenuGroupPayload>,
+) -> Result<Response> {
+    if !auth.is_platform_admin() {
+        return forbidden("Hanya Super Admin Platform yang dapat menambah grup menu global");
+    }
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let existing = ensure_default_menu_groups(&ctx.db).await?;
+    let name = body.name.trim().to_string();
+    if name.is_empty() {
+        return bad_request("Nama grup menu wajib diisi");
+    }
+    let scope = match normalize_group_scope(body.scope.as_deref()) {
+        Ok(s) => s,
+        Err(msg) => return bad_request(msg),
+    };
+    let raw_code = body
+        .code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&name);
+    let base_code = slugify_group_code(raw_code);
+    if base_code.is_empty() {
+        return bad_request("Kode grup menu tidak valid");
+    }
+    if existing.iter().any(|g| g.code == base_code) {
+        return bad_request("Kode grup menu sudah terdaftar");
+    }
+    let default_order = existing.iter().map(|g| g.sort_order).max().unwrap_or(0) + 10;
+    let now = Utc::now().fixed_offset();
+    let created = app_menu_groups::ActiveModel {
+        code: Set(base_code),
+        name: Set(name),
+        scope: Set(scope),
+        sort_order: Set(body.sort_order.unwrap_or(default_order)),
+        is_collapsible: Set(body.is_collapsible.unwrap_or(false)),
+        is_active: Set(body.is_active.unwrap_or(true)),
+        is_system: Set(false),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&ctx.db)
+    .await?;
+
+    format::json(created)
+}
+
+async fn update_menu_group(
+    auth: TenantAuth,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<MenuGroupPayload>,
+) -> Result<Response> {
+    if !auth.is_platform_admin() {
+        return forbidden("Hanya Super Admin Platform yang dapat mengubah grup menu global");
+    }
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let existing = app_menu_groups::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    let name = body.name.trim().to_string();
+    if name.is_empty() {
+        return bad_request("Nama grup menu wajib diisi");
+    }
+    let scope = match normalize_group_scope(body.scope.as_deref().or(Some(&existing.scope))) {
+        Ok(s) => s,
+        Err(msg) => return bad_request(msg),
+    };
+
+    if body.is_active == Some(false) {
+        let has_protected = app_menus::Entity::find()
+            .filter(app_menus::Column::GroupId.eq(id))
+            .filter(app_menus::Column::Code.is_in(["rbac", "settings", "subscription"]))
+            .count(&ctx.db)
+            .await?
+            > 0;
+        if has_protected {
+            return bad_request(
+                "Grup yang memuat menu inti (RBAC, Settings, atau Langganan) tidak boleh disembunyikan. Pindahkan menu tersebut ke grup lain terlebih dahulu.",
+            );
+        }
+    }
+
+    let name_changed = existing.name != name;
+    let now = Utc::now().fixed_offset();
+    let txn = ctx.db.begin().await?;
+
+    let mut am: app_menu_groups::ActiveModel = existing.into_active_model();
+    am.name = Set(name.clone());
+    am.scope = Set(scope);
+    if let Some(so) = body.sort_order {
+        am.sort_order = Set(so);
+    }
+    if let Some(coll) = body.is_collapsible {
+        am.is_collapsible = Set(coll);
+    }
+    if let Some(act) = body.is_active {
+        am.is_active = Set(act);
+    }
+    am.updated_at = Set(now);
+    let updated = am.update(&txn).await?;
+
+    if name_changed {
+        let linked_menus = app_menus::Entity::find()
+            .filter(app_menus::Column::GroupId.eq(id))
+            .all(&txn)
+            .await?;
+        for m in linked_menus {
+            let mut m_am: app_menus::ActiveModel = m.into_active_model();
+            m_am.group_name = Set(name.clone());
+            m_am.updated_at = Set(now);
+            m_am.update(&txn).await?;
+        }
+    }
+
+    txn.commit().await?;
+    format::json(updated)
+}
+
+async fn delete_menu_group(
+    auth: TenantAuth,
+    Path(id): Path<i32>,
+    Query(q): Query<DeleteMenuGroupQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    if !auth.is_platform_admin() {
+        return forbidden("Hanya Super Admin Platform yang dapat menghapus grup menu global");
+    }
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let _existing = app_menu_groups::Entity::find_by_id(id)
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    let total_groups = app_menu_groups::Entity::find().count(&ctx.db).await?;
+    if total_groups <= 1 {
+        return bad_request("Minimal harus tersisa 1 grup menu di sistem");
+    }
+
+    let menus_in_group = app_menus::Entity::find()
+        .filter(app_menus::Column::GroupId.eq(id))
+        .all(&ctx.db)
+        .await?;
+
+    let txn = ctx.db.begin().await?;
+    if !menus_in_group.is_empty() {
+        let Some(target_gid) = q.move_to_group_id.filter(|&gid| gid > 0 && gid != id) else {
+            return bad_request(
+                "Grup masih memiliki menu. Pindahkan menu ke grup lain atau pilih grup tujuan pemindahan terlebih dahulu.",
+            );
+        };
+        let target_group = app_menu_groups::Entity::find_by_id(target_gid)
+            .one(&txn)
+            .await?
+            .ok_or_else(|| Error::BadRequest("Grup tujuan pemindahan tidak ditemukan".into()))?;
+        let now = Utc::now().fixed_offset();
+        for m in menus_in_group {
+            let mut m_am: app_menus::ActiveModel = m.into_active_model();
+            m_am.group_id = Set(Some(target_group.id));
+            m_am.group_name = Set(target_group.name.clone());
+            m_am.updated_at = Set(now);
+            m_am.update(&txn).await?;
+        }
+    }
+
+    app_menu_groups::Entity::delete_by_id(id).exec(&txn).await?;
+    txn.commit().await?;
+    format::json(serde_json::json!({ "deleted": true }))
+}
+
+async fn reorder_menu_groups(
+    auth: TenantAuth,
+    State(ctx): State<AppContext>,
+    Json(body): Json<ReorderMenuGroupsPayload>,
+) -> Result<Response> {
+    if !auth.is_platform_admin() {
+        return forbidden("Hanya Super Admin Platform yang dapat mengurutkan grup menu global");
+    }
+    if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
+        return Ok(resp);
+    }
+    let now = Utc::now().fixed_offset();
+    let txn = ctx.db.begin().await?;
+    for item in body.items {
+        if let Some(existing) = app_menu_groups::Entity::find_by_id(item.id).one(&txn).await? {
+            let mut am: app_menu_groups::ActiveModel = existing.into_active_model();
+            am.sort_order = Set(item.sort_order);
+            am.updated_at = Set(now);
+            am.update(&txn).await?;
+        }
+    }
+    txn.commit().await?;
+    format::json(serde_json::json!({ "reordered": true }))
+}
+
 // ---- MENU MANAGEMENT ----
 async fn list_menus(auth: TenantAuth, State(ctx): State<AppContext>) -> Result<Response> {
     auth.require_module("rbac")?;
@@ -343,6 +656,7 @@ async fn create_menu(
     if let Some(resp) = check_rbac_admin(&ctx.db, &auth.user).await? {
         return Ok(resp);
     }
+    let groups = ensure_default_menu_groups(&ctx.db).await?;
     let code = body
         .code
         .unwrap_or_default()
@@ -362,13 +676,20 @@ async fn create_menu(
     {
         return bad_request("Kode menu sudah terdaftar");
     }
+    let resolved_group = resolve_target_group(&ctx.db, body.group_id, body.group_name.as_deref())
+        .await?
+        .or_else(|| groups.into_iter().next());
+    let Some(target_group) = resolved_group else {
+        return bad_request("Grup menu tujuan tidak ditemukan");
+    };
     let parent_id = body.parent_id.filter(|&pid| pid > 0);
     let now = Utc::now().fixed_offset();
     let created = app_menus::ActiveModel {
         parent_id: Set(parent_id),
+        group_id: Set(Some(target_group.id)),
         code: Set(code),
         name: Set(name),
-        group_name: Set(body.group_name.trim().to_string()),
+        group_name: Set(target_group.name),
         path_pattern: Set(path),
         icon_name: Set(body.icon_name.unwrap_or_else(|| "Layers".into())),
         sort_order: Set(body.sort_order.unwrap_or(50)),
@@ -446,10 +767,18 @@ async fn update_menu(
         }
     }
 
+    let target_group =
+        resolve_target_group(&ctx.db, body.group_id, body.group_name.as_deref()).await?;
+
     let mut am: app_menus::ActiveModel = existing.into_active_model();
     am.parent_id = Set(body.parent_id.filter(|&v| v > 0));
     am.name = Set(body.name.trim().to_string());
-    am.group_name = Set(body.group_name.trim().to_string());
+    if let Some(grp) = target_group {
+        am.group_id = Set(Some(grp.id));
+        am.group_name = Set(grp.name);
+    } else if let Some(gn) = body.group_name.filter(|s| !s.trim().is_empty()) {
+        am.group_name = Set(gn.trim().to_string());
+    }
     if !is_sys {
         am.path_pattern = Set(body.path_pattern.trim().to_string());
     }
@@ -542,6 +871,13 @@ async fn reorder_menus(
         return bad_request(e);
     }
 
+    let groups_by_id: HashMap<i32, app_menu_groups::Model> = app_menu_groups::Entity::find()
+        .all(&ctx.db)
+        .await?
+        .into_iter()
+        .map(|g| (g.id, g))
+        .collect();
+
     let now = Utc::now().fixed_offset();
     let txn = ctx.db.begin().await?;
     for item in body.items {
@@ -549,8 +885,13 @@ async fn reorder_menus(
             let mut am: app_menus::ActiveModel = existing.into_active_model();
             am.parent_id = Set(item.parent_id.filter(|&p| p > 0));
             am.sort_order = Set(item.sort_order);
-            if let Some(grp) = item.group_name.filter(|s| !s.trim().is_empty()) {
-                am.group_name = Set(grp);
+            if let Some(gid) = item.group_id.filter(|&v| v > 0) {
+                if let Some(grp) = groups_by_id.get(&gid) {
+                    am.group_id = Set(Some(grp.id));
+                    am.group_name = Set(grp.name.clone());
+                }
+            } else if let Some(grp_name) = item.group_name.filter(|s| !s.trim().is_empty()) {
+                am.group_name = Set(grp_name);
             }
             am.updated_at = Set(now);
             am.update(&txn).await?;
@@ -726,6 +1067,7 @@ async fn get_role_matrix(auth: TenantAuth, State(ctx): State<AppContext>) -> Res
         .all(&ctx.db)
         .await?;
     let role_ids: Vec<i32> = roles.iter().map(|r| r.id).collect();
+    let groups = serialize_menu_groups_with_counts(&ctx.db).await?;
     let menus = app_menus::Entity::find()
         .order_by_asc(app_menus::Column::SortOrder)
         .order_by_asc(app_menus::Column::Id)
@@ -742,6 +1084,7 @@ async fn get_role_matrix(auth: TenantAuth, State(ctx): State<AppContext>) -> Res
 
     format::json(serde_json::json!({
         "roles": roles,
+        "groups": groups,
         "menus": menus,
         "permissions": permissions,
     }))
@@ -831,6 +1174,12 @@ pub fn routes() -> Routes {
         .prefix("api/rbac")
         .add("/users", get(list_users).post(create_user))
         .add("/users/{id}", put(update_user).delete(delete_user))
+        .add("/menu-groups", get(list_menu_groups).post(create_menu_group))
+        .add("/menu-groups/reorder", put(reorder_menu_groups))
+        .add(
+            "/menu-groups/{id}",
+            put(update_menu_group).delete(delete_menu_group),
+        )
         .add("/menus", get(list_menus).post(create_menu))
         .add("/menus/reorder", put(reorder_menus))
         .add("/menus/{id}", put(update_menu).delete(delete_menu))

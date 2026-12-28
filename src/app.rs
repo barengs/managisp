@@ -18,8 +18,8 @@ use crate::{
     services::{
         activity_log_service::{activity_log_middleware, ActivityLogConfig},
         finance_service::spawn_auto_invoice_loop, isolir_service::spawn_auto_isolir_loop,
-        saas_service::spawn_saas_subscription_loop, sync_service::spawn_auto_sync_loop,
-        telemetry::TelemetryHub,
+        noc_monitor_service::spawn_noc_monitor_loop, saas_service::spawn_saas_subscription_loop,
+        sync_service::spawn_auto_sync_loop, telemetry::TelemetryHub,
     },
 };
 
@@ -59,6 +59,7 @@ impl Hooks for App {
             .add_route(controllers::finance::routes())
             .add_route(controllers::olt::routes())
             .add_route(controllers::vlan::routes())
+            .add_route(controllers::noc::routes())
             .add_route(controllers::rbac::routes())
             .add_route(controllers::notification::routes())
             .add_route(controllers::saas::routes())
@@ -92,6 +93,7 @@ impl Hooks for App {
         spawn_auto_isolir_loop(ctx.db.clone());
         spawn_auto_invoice_loop(ctx.db.clone());
         spawn_saas_subscription_loop(ctx.db.clone());
+        spawn_noc_monitor_loop(ctx.db.clone());
         Ok(())
     }
 

@@ -45,7 +45,7 @@ export const LandingPage: React.FC = () => {
       .catch(() => {});
   }, []);
 
-  const brandName = data?.company?.name || 'ManagISP';
+  const brandName = data?.company?.name || 'SabaLink';
   const packages = data?.packages || [];
 
   return (
@@ -277,6 +277,11 @@ export const LandingPage: React.FC = () => {
             <Link to="/login" className="text-sky-400 hover:text-sky-300 font-semibold">
               Login Portal
             </Link>
+          </div>
+        </div>
+        <div className="border-t border-slate-900">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 text-center text-[11px] text-slate-500">
+            &copy; {new Date().getFullYear()} PT. Unggul Mediatama Indonesia. All rights reserved.
           </div>
         </div>
       </footer>

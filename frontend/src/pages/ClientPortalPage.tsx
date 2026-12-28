@@ -765,6 +765,12 @@ export const ClientPortalPage: React.FC = () => {
           </>
         ) : null}
       </main>
+
+      <footer className="mt-auto border-t border-slate-800 bg-slate-950">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-4 text-center text-[11px] text-slate-500">
+          &copy; {new Date().getFullYear()} PT. Unggul Mediatama Indonesia. All rights reserved.
+        </div>
+      </footer>
     </div>
   );
 };

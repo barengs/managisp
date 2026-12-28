@@ -20,6 +20,9 @@ mod m20261207_000017_compact_voucher_templates;
 mod m20261207_000018_create_multi_tenant_saas;
 mod m20261225_000019_create_activity_logs;
 mod m20261225_000020_add_pre_billing_discount;
+mod m20261226_000021_rename_default_isp_to_sabalink;
+mod m20261228_000022_create_app_menu_groups;
+mod m20261228_000023_create_noc_monitoring_tables;
 
 pub struct Migrator;
 
@@ -47,6 +50,9 @@ impl MigratorTrait for Migrator {
             Box::new(m20261207_000018_create_multi_tenant_saas::Migration),
             Box::new(m20261225_000019_create_activity_logs::Migration),
             Box::new(m20261225_000020_add_pre_billing_discount::Migration),
+            Box::new(m20261226_000021_rename_default_isp_to_sabalink::Migration),
+            Box::new(m20261228_000022_create_app_menu_groups::Migration),
+            Box::new(m20261228_000023_create_noc_monitoring_tables::Migration),
         ]
     }
 }

@@ -24,6 +24,7 @@ pub struct Model {
     pub notify_on_payment: bool,
     pub notify_on_isolir: bool,
     pub notify_on_olt_los: bool,
+    pub notify_on_router_down: bool,
     pub template_invoice: String,
     pub template_payment: String,
     pub template_isolir: String,

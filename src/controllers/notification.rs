@@ -48,6 +48,7 @@ pub struct SaveNotificationSettingsPayload {
     pub notify_on_payment: Option<bool>,
     pub notify_on_isolir: Option<bool>,
     pub notify_on_olt_los: Option<bool>,
+    pub notify_on_router_down: Option<bool>,
     pub template_invoice: Option<String>,
     pub template_payment: Option<String>,
     pub template_isolir: Option<String>,
@@ -108,6 +109,7 @@ async fn get_settings(
         "notify_on_payment": s.notify_on_payment,
         "notify_on_isolir": s.notify_on_isolir,
         "notify_on_olt_los": s.notify_on_olt_los,
+        "notify_on_router_down": s.notify_on_router_down,
         "template_invoice": if s.template_invoice.is_empty() { DEFAULT_TEMPLATE_INVOICE } else { &s.template_invoice },
         "template_payment": if s.template_payment.is_empty() { DEFAULT_TEMPLATE_PAYMENT } else { &s.template_payment },
         "template_isolir": if s.template_isolir.is_empty() { DEFAULT_TEMPLATE_ISOLIR } else { &s.template_isolir },
@@ -183,6 +185,9 @@ async fn save_settings(
         if let Some(v) = body.notify_on_olt_los {
             am.notify_on_olt_los = Set(v);
         }
+        if let Some(v) = body.notify_on_router_down {
+            am.notify_on_router_down = Set(v);
+        }
         if let Some(t) = body.template_invoice {
             am.template_invoice = Set(t);
         }
@@ -216,6 +221,7 @@ async fn save_settings(
             notify_on_payment: Set(body.notify_on_payment.unwrap_or(true)),
             notify_on_isolir: Set(body.notify_on_isolir.unwrap_or(true)),
             notify_on_olt_los: Set(body.notify_on_olt_los.unwrap_or(true)),
+            notify_on_router_down: Set(body.notify_on_router_down.unwrap_or(true)),
             template_invoice: Set(body.template_invoice.unwrap_or_else(|| DEFAULT_TEMPLATE_INVOICE.into())),
             template_payment: Set(body.template_payment.unwrap_or_else(|| DEFAULT_TEMPLATE_PAYMENT.into())),
             template_isolir: Set(body.template_isolir.unwrap_or_else(|| DEFAULT_TEMPLATE_ISOLIR.into())),
