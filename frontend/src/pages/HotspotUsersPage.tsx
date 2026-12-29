@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { Download, Lock, Plus, Printer, RefreshCw, RotateCcw, Search, Ticket, Trash2, Unlock } from 'lucide-react';
-import { api, formatCurrency, HotspotProfile, HotspotUser, RouterItem, SyncReport, SyncStatusInfo, VoucherTemplate } from '../lib/api';
-import { VoucherCard } from '../components/VoucherRenderer';
+import { api, formatCurrency, HotspotProfile, HotspotUser, RouterItem, SyncReport, SyncStatusInfo } from '../lib/api';
+import type { VoucherRenderData } from '../components/VoucherRenderer';
+import { VoucherPdfPreviewModal } from '../components/VoucherPdfPreviewModal';
 import { TablePagination, usePagination } from '../components/TablePagination';
 
 export const HotspotUsersPage: React.FC = () => {
@@ -14,7 +15,6 @@ export const HotspotUsersPage: React.FC = () => {
   const [users, setUsers] = useState<HotspotUser[]>([]);
   const [profiles, setProfiles] = useState<HotspotProfile[]>([]);
   const [servers, setServers] = useState<string[]>([]);
-  const [templates, setTemplates] = useState<VoucherTemplate[]>([]);
   const [syncInfo, setSyncInfo] = useState<SyncStatusInfo | null>(null);
   const [syncing, setSyncing] = useState(false);
 
@@ -26,8 +26,7 @@ export const HotspotUsersPage: React.FC = () => {
 
   const [modalMode, setModalMode] = useState<'none' | 'add' | 'generate' | 'print'>('none');
   const [printTargets, setPrintTargets] = useState<HotspotUser[]>([]);
-  const [selectedTplSlug, setSelectedTplSlug] = useState('default');
-  const [showQr, setShowQr] = useState(true);
+  const [printBatchLabel, setPrintBatchLabel] = useState<string>('');
   const [msg, setMsg] = useState<string | null>(null);
 
   const [addForm, setAddForm] = useState({
@@ -56,15 +55,13 @@ export const HotspotUsersPage: React.FC = () => {
   });
 
   const loadMeta = async () => {
-    const [r, profData, tpls] = await Promise.all([
+    const [r, profData] = await Promise.all([
       api<RouterItem>(`/api/routers/${rid}`),
       api<{ profiles: HotspotProfile[]; servers: string[]; sync?: SyncStatusInfo }>(`/api/routers/${rid}/hotspot/profiles`),
-      api<VoucherTemplate[]>('/api/templates'),
     ]);
     setRouter(r);
     setProfiles(profData.profiles);
     setServers(profData.servers);
-    setTemplates(tpls);
     if (profData.sync) setSyncInfo(profData.sync);
     if (profData.profiles.length > 0) {
       setAddForm((f) => ({ ...f, profile: f.profile || profData.profiles[0].name }));
@@ -189,13 +186,40 @@ export const HotspotUsersPage: React.FC = () => {
     a.click();
   };
 
-  const openPrint = (targets: HotspotUser[]) => {
+  const openPrint = (targets: HotspotUser[], batchLabel = '') => {
+    if (targets.length === 0) {
+      setMsg('Tidak ada voucher yang dapat dicetak pada pilihan ini.');
+      return;
+    }
     setPrintTargets(targets);
+    setPrintBatchLabel(batchLabel);
     setModalMode('print');
   };
 
-  const activeTpl = templates.find((t) => t.slug === selectedTplSlug) || templates[0];
   const profileMap = useMemo(() => new Map(profiles.map((p) => [p.name, p])), [profiles]);
+  const printVoucherData = useMemo<VoucherRenderData[]>(
+    () =>
+      printTargets.map((u, idx) => {
+        const prof = profileMap.get(u.profile);
+        const priceNum = prof ? (prof.selling_price > 0 ? prof.selling_price : prof.price) : 0;
+        return {
+          num: idx + 1,
+          username: u.name,
+          password: u.password,
+          profile: u.profile,
+          validity: prof?.validity || '',
+          time_limit: u.limit_uptime,
+          data_limit: u.limit_bytes_fmt,
+          price: priceNum > 0 ? formatCurrency(priceNum, router?.currency) : '',
+          comment: u.comment,
+          hotspot_name: router?.hotspot_name || 'Hotspot',
+          dns_name: router?.dns_name || 'hotspot.local',
+          logo_url: router?.logo_filename ? `/api/uploads/${router.logo_filename}` : null,
+          show_qr: true,
+        };
+      }),
+    [printTargets, profileMap, router],
+  );
   const usersPagination = usePagination(filteredUsers, 25);
 
   return (
@@ -312,10 +336,13 @@ export const HotspotUsersPage: React.FC = () => {
         {filterComment && (
           <>
             <button
-              onClick={() => openPrint(filteredUsers.filter((u) => u.uptime === '00:00:00' || u.uptime === ''))}
+              onClick={() => {
+                const unused = filteredUsers.filter((u) => u.uptime === '00:00:00' || u.uptime === '' || u.uptime === '0s');
+                openPrint(unused.length > 0 ? unused : filteredUsers, filterComment);
+              }}
               className="flex items-center gap-1 px-3 py-1.5 rounded-xs bg-emerald-600 hover:bg-emerald-500 cursor-pointer"
             >
-              <Printer className="w-4 h-4" /> Print Batch
+              <Printer className="w-4 h-4" /> Preview PDF Batch
             </button>
             <button
               onClick={async () => {
@@ -346,19 +373,30 @@ export const HotspotUsersPage: React.FC = () => {
         )}
 
         {selectedIds.length > 0 && (
-          <button
-            onClick={async () => {
-              if (!confirm(`Hapus ${selectedIds.length} user terpilih?`)) return;
-              await api(`/api/routers/${rid}/hotspot/users/bulk-remove`, {
-                method: 'POST',
-                body: JSON.stringify({ ids: selectedIds }),
-              });
-              await loadUsers();
-            }}
-            className="px-3 py-1.5 rounded-xs bg-rose-600 hover:bg-rose-500 cursor-pointer"
-          >
-            Hapus Terpilih ({selectedIds.length})
-          </button>
+          <>
+            <button
+              onClick={() => {
+                const chosen = filteredUsers.filter((u) => selectedIds.includes(u.id));
+                openPrint(chosen, filterComment || `terpilih-${chosen.length}`);
+              }}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-xs bg-emerald-600 hover:bg-emerald-500 cursor-pointer"
+            >
+              <Printer className="w-4 h-4" /> Preview PDF ({selectedIds.length})
+            </button>
+            <button
+              onClick={async () => {
+                if (!confirm(`Hapus ${selectedIds.length} user terpilih?`)) return;
+                await api(`/api/routers/${rid}/hotspot/users/bulk-remove`, {
+                  method: 'POST',
+                  body: JSON.stringify({ ids: selectedIds }),
+                });
+                await loadUsers();
+              }}
+              className="px-3 py-1.5 rounded-xs bg-rose-600 hover:bg-rose-500 cursor-pointer"
+            >
+              Hapus Terpilih ({selectedIds.length})
+            </button>
+          </>
         )}
       </div>
 
@@ -402,8 +440,8 @@ export const HotspotUsersPage: React.FC = () => {
                 </td>
                 <td className="p-3 flex items-center gap-2">
                   <button
-                    title="Print Voucher"
-                    onClick={() => openPrint([u])}
+                    title="Preview PDF Voucher"
+                    onClick={() => openPrint([u], u.comment || u.name)}
                     className="text-sky-400 hover:text-sky-300 cursor-pointer"
                   >
                     <Printer className="w-4 h-4" />
@@ -626,67 +664,16 @@ export const HotspotUsersPage: React.FC = () => {
         </div>
       )}
 
-      {/* Print Preview Modal */}
-      {modalMode === 'print' && activeTpl && (
-        <div className="fixed inset-0 bg-slate-950 z-50 overflow-y-auto p-6">
-          <div className="max-w-5xl mx-auto space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 p-4 rounded-xs border border-slate-800 no-print">
-              <div className="flex items-center gap-3">
-                <select
-                  value={selectedTplSlug}
-                  onChange={(e) => setSelectedTplSlug(e.target.value)}
-                  className="px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700 text-sm"
-                >
-                  {templates.map((t) => (
-                    <option key={t.slug} value={t.slug}>{t.name}</option>
-                  ))}
-                </select>
-                <label className="flex items-center gap-2 text-sm cursor-pointer">
-                  <input type="checkbox" checked={showQr} onChange={(e) => setShowQr(e.target.checked)} />
-                  Tampilkan QR Code
-                </label>
-              </div>
-              <div className="flex gap-2">
-                <button onClick={() => window.print()} className="px-4 py-1.5 rounded-xs bg-sky-600 text-sm font-semibold cursor-pointer">
-                  Cetak / Save PDF
-                </button>
-                <button onClick={() => setModalMode('none')} className="px-4 py-1.5 rounded-xs bg-slate-800 text-sm cursor-pointer">
-                  Tutup
-                </button>
-              </div>
-            </div>
-
-            <div className="bg-white p-4 rounded-xs text-black">
-              {printTargets.map((u, idx) => {
-                const prof = profileMap.get(u.profile);
-                const priceNum = prof ? (prof.selling_price > 0 ? prof.selling_price : prof.price) : 0;
-                return (
-                  <VoucherCard
-                    key={u.id}
-                    htmlBody={activeTpl.html_body}
-                    cssBody={activeTpl.css_body}
-                    data={{
-                      num: idx + 1,
-                      username: u.name,
-                      password: u.password,
-                      profile: u.profile,
-                      validity: prof?.validity || '',
-                      time_limit: u.limit_uptime,
-                      data_limit: u.limit_bytes_fmt,
-                      price: priceNum > 0 ? formatCurrency(priceNum, router?.currency) : '',
-                      comment: u.comment,
-                      hotspot_name: router?.hotspot_name || 'Hotspot',
-                      dns_name: router?.dns_name || 'hotspot.local',
-                      logo_url: router?.logo_filename ? `/api/uploads/${router.logo_filename}` : null,
-                      show_qr: showQr,
-                    }}
-                  />
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Direct A4 Multi-Page PDF Preview Modal */}
+      <VoucherPdfPreviewModal
+        open={modalMode === 'print'}
+        onClose={() => setModalMode('none')}
+        vouchers={printVoucherData}
+        initialTemplateSlug="default"
+        initialShowQr={true}
+        batchLabel={printBatchLabel || filterComment || undefined}
+        routerLabel={router?.hotspot_name || router?.session_name}
+      />
     </div>
   );
 };

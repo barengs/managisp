@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Edit3, Plus, Printer, Trash2 } from 'lucide-react';
-import { api, formatCurrency, HotspotProfile, QuickPrintPreset, RouterItem, VoucherTemplate } from '../lib/api';
-import { VoucherCard, VoucherRenderData } from '../components/VoucherRenderer';
+import { api, formatCurrency, HotspotProfile, QuickPrintPreset, RouterItem } from '../lib/api';
+import type { VoucherRenderData } from '../components/VoucherRenderer';
+import { VoucherPdfPreviewModal } from '../components/VoucherPdfPreviewModal';
 import { Modal } from '../components/Modal';
 
 const emptyPreset = {
@@ -27,24 +28,21 @@ export const QuickPrintPage: React.FC = () => {
   const [presets, setPresets] = useState<QuickPrintPreset[]>([]);
   const [profiles, setProfiles] = useState<HotspotProfile[]>([]);
   const [servers, setServers] = useState<string[]>([]);
-  const [templates, setTemplates] = useState<VoucherTemplate[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState(emptyPreset);
   const [printedVoucher, setPrintedVoucher] = useState<VoucherRenderData | null>(null);
 
   const load = async () => {
-    const [r, qp, profData, tpls] = await Promise.all([
+    const [r, qp, profData] = await Promise.all([
       api<RouterItem>(`/api/routers/${rid}`),
       api<QuickPrintPreset[]>(`/api/routers/${rid}/quick-prints`),
       api<{ profiles: HotspotProfile[]; servers: string[] }>(`/api/routers/${rid}/hotspot/profiles`),
-      api<VoucherTemplate[]>('/api/templates'),
     ]);
     setRouter(r);
     setPresets(qp);
     setProfiles(profData.profiles);
     setServers(profData.servers);
-    setTemplates(tpls);
     if (profData.profiles.length > 0) {
       setForm((f) => ({ ...f, profile_name: f.profile_name || profData.profiles[0].name }));
     }
@@ -99,8 +97,6 @@ export const QuickPrintPage: React.FC = () => {
       show_qr: true,
     });
   };
-
-  const thermalTpl = templates.find((t) => t.slug === 'thermal') || templates[0];
 
   return (
     <div className="space-y-6">
@@ -240,19 +236,15 @@ export const QuickPrintPage: React.FC = () => {
         ))}
       </div>
 
-      {printedVoucher && thermalTpl && (
-        <div className="bg-white text-black p-6 rounded-xs border border-slate-300 inline-block">
-          <VoucherCard htmlBody={thermalTpl.html_body} cssBody={thermalTpl.css_body} data={printedVoucher} />
-          <div className="mt-4 flex gap-2 no-print">
-            <button onClick={() => window.print()} className="px-4 py-1.5 rounded-xs bg-sky-600 text-white text-sm cursor-pointer">
-              Print Sekarang
-            </button>
-            <button onClick={() => setPrintedVoucher(null)} className="px-4 py-1.5 rounded-xs bg-slate-200 text-slate-800 text-sm cursor-pointer">
-              Tutup
-            </button>
-          </div>
-        </div>
-      )}
+      <VoucherPdfPreviewModal
+        open={Boolean(printedVoucher)}
+        onClose={() => setPrintedVoucher(null)}
+        vouchers={printedVoucher ? [printedVoucher] : []}
+        initialTemplateSlug="thermal"
+        initialShowQr={true}
+        batchLabel={printedVoucher?.username}
+        routerLabel={router?.hotspot_name || router?.session_name}
+      />
     </div>
   );
 };
