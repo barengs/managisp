@@ -203,7 +203,7 @@ export const Layout: React.FC = () => {
       setIdleLeft(seconds);
       if (seconds <= 0) {
         clearToken();
-        navigate('/login');
+        navigate('/', { replace: true });
       }
     }, 1000);
 
@@ -216,7 +216,7 @@ export const Layout: React.FC = () => {
 
   const handleLogout = () => {
     clearToken();
-    navigate('/login');
+    navigate('/', { replace: true });
   };
 
   const navLink = (to: string, label: string, icon: React.ReactNode) => {

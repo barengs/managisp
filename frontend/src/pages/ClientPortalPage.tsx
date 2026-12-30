@@ -132,7 +132,7 @@ export const ClientPortalPage: React.FC = () => {
 
   const handleLogout = () => {
     clearToken();
-    navigate('/login');
+    navigate('/', { replace: true });
   };
 
   const handleCopyAccount = (text: string) => {
