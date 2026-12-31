@@ -23,6 +23,8 @@ pub mod ppp_isolir_settings;
 pub mod ppp_profiles;
 pub mod ppp_secrets;
 pub mod quick_prints;
+pub mod recurring_expense_logs;
+pub mod recurring_expenses;
 pub mod role_menu_permissions;
 pub mod router_metric_samples;
 pub mod routers;

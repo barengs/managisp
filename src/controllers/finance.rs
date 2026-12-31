@@ -18,11 +18,17 @@ use crate::{
         create_single_invoice_for_customer, ensure_default_coa_for_tenant,
         ensure_default_transaction_types_for_tenant, generate_invoices_for_router,
         get_balance_sheet, get_cash_flow_statement, get_cash_summary,
-        get_customer_billing_overview, get_general_ledger, get_general_ledger_detail,
-        get_profit_and_loss, get_trial_balance, post_journal, post_journal_by_code,
-        record_customer_payment, sync_hotspot_sales_to_ledger, today_wib, update_manual_journal,
-        void_invoice, void_journal, JournalLineInput, PostJournalRequest, RecordPaymentInput,
-        UpdateManualJournalInput,
+        get_customer_billing_overview, get_financial_statistics, get_general_ledger,
+        get_general_ledger_detail, get_profit_and_loss, get_trial_balance, post_journal,
+        post_journal_by_code, record_customer_payment, sync_hotspot_sales_to_ledger, today_wib,
+        update_manual_journal, void_invoice, void_journal, JournalLineInput, PostJournalRequest,
+        RecordPaymentInput, UpdateManualJournalInput,
+    },
+    services::recurring_service::{
+        create_recurring_expense, delete_recurring_expense, get_recurring_overview,
+        post_recurring_expense_for_period, skip_recurring_expense_for_period,
+        unskip_recurring_expense_for_period, update_recurring_expense,
+        CreateRecurringExpenseInput, UpdateRecurringExpenseInput,
     },
     tenant_ctx::TenantAuth,
 };
@@ -95,6 +101,49 @@ pub struct ReportFilterQuery {
     pub source_type: Option<String>,
     pub status: Option<String>,
     pub search: Option<String>,
+    pub months: Option<i32>,
+}
+
+#[derive(Deserialize)]
+pub struct RecurringCreatePayload {
+    pub router_id: Option<i32>,
+    pub name: String,
+    pub pattern: String,
+    pub expense_account_id: i32,
+    pub payment_account_id: i32,
+    pub prepaid_account_id: Option<i32>,
+    pub default_amount: Option<i64>,
+    pub total_amount: Option<i64>,
+    pub total_months: Option<i32>,
+    pub post_initial_payment: Option<bool>,
+    pub initial_entry_date: Option<String>,
+    pub due_day: Option<i32>,
+    pub start_period: String,
+    pub end_period: Option<String>,
+    pub execution_mode: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct RecurringUpdatePayload {
+    pub router_id: Option<Option<i32>>,
+    pub name: Option<String>,
+    pub expense_account_id: Option<i32>,
+    pub payment_account_id: Option<i32>,
+    pub default_amount: Option<i64>,
+    pub due_day: Option<i32>,
+    pub end_period: Option<Option<String>>,
+    pub execution_mode: Option<String>,
+    pub notes: Option<String>,
+    pub active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct RecurringExecutePayload {
+    pub period_key: String,
+    pub amount: Option<i64>,
+    pub entry_date: Option<String>,
+    pub notes: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1162,6 +1211,175 @@ async fn report_cashflow_statement(
     format::json(report)
 }
 
+async fn report_statistics(
+    auth: TenantAuth,
+    Query(q): Query<ReportFilterQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    if let Some(rid) = q.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
+    let wib = today_wib();
+    let start = q
+        .start_date
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{}-01", wib.format("%Y-%m")));
+    let end = q
+        .end_date
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| wib.format("%Y-%m-%d").to_string());
+    let months = q.months.unwrap_or(6);
+    let report =
+        get_financial_statistics(&ctx.db, auth.tenant_id(), q.router_id, start, end, months)
+            .await?;
+    format::json(report)
+}
+
+async fn list_recurring_expenses_handler(
+    auth: TenantAuth,
+    Query(q): Query<ReportFilterQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    if let Some(rid) = q.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
+    let pk = q
+        .period_key
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| today_wib().format("%Y-%m").to_string());
+    let res = get_recurring_overview(&ctx.db, auth.tenant_id(), &pk, q.router_id).await?;
+    format::json(res)
+}
+
+async fn create_recurring_expense_handler(
+    auth: TenantAuth,
+    State(ctx): State<AppContext>,
+    Json(body): Json<RecurringCreatePayload>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    if let Some(rid) = body.router_id.filter(|&r| r > 0) {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
+    let created = create_recurring_expense(
+        &ctx.db,
+        auth.tenant_id(),
+        CreateRecurringExpenseInput {
+            router_id: body.router_id.filter(|&r| r > 0),
+            name: body.name,
+            pattern: body.pattern,
+            expense_account_id: body.expense_account_id,
+            payment_account_id: body.payment_account_id,
+            prepaid_account_id: body.prepaid_account_id,
+            default_amount: body.default_amount.unwrap_or(0),
+            total_amount: body.total_amount,
+            total_months: body.total_months,
+            post_initial_payment: body.post_initial_payment.unwrap_or(true),
+            initial_entry_date: body.initial_entry_date,
+            due_day: body.due_day.unwrap_or(1),
+            start_period: body.start_period,
+            end_period: body.end_period,
+            execution_mode: body.execution_mode.unwrap_or_else(|| "manual".into()),
+            notes: body.notes.unwrap_or_default(),
+            created_by: auth.user.username,
+        },
+    )
+    .await?;
+    format::json(created)
+}
+
+async fn update_recurring_expense_handler(
+    auth: TenantAuth,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<RecurringUpdatePayload>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    if let Some(Some(rid)) = body.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
+    let updated = update_recurring_expense(
+        &ctx.db,
+        auth.tenant_id(),
+        id,
+        UpdateRecurringExpenseInput {
+            router_id: body.router_id,
+            name: body.name,
+            expense_account_id: body.expense_account_id,
+            payment_account_id: body.payment_account_id,
+            default_amount: body.default_amount,
+            due_day: body.due_day,
+            end_period: body.end_period,
+            execution_mode: body.execution_mode,
+            notes: body.notes,
+            active: body.active,
+        },
+    )
+    .await?;
+    format::json(updated)
+}
+
+async fn delete_recurring_expense_handler(
+    auth: TenantAuth,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    delete_recurring_expense(&ctx.db, auth.tenant_id(), id).await?;
+    format::json(serde_json::json!({ "deleted": true }))
+}
+
+async fn post_recurring_expense_handler(
+    auth: TenantAuth,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<RecurringExecutePayload>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let res = post_recurring_expense_for_period(
+        &ctx.db,
+        auth.tenant_id(),
+        id,
+        &body.period_key,
+        body.amount,
+        body.entry_date,
+        body.notes,
+        &auth.user.username,
+    )
+    .await?;
+    format::json(res)
+}
+
+async fn skip_recurring_expense_handler(
+    auth: TenantAuth,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<RecurringExecutePayload>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let log = skip_recurring_expense_for_period(
+        &ctx.db,
+        auth.tenant_id(),
+        id,
+        &body.period_key,
+        body.notes,
+        &auth.user.username,
+    )
+    .await?;
+    format::json(log)
+}
+
+async fn unskip_recurring_expense_handler(
+    auth: TenantAuth,
+    Path((id, period_key)): Path<(i32, String)>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    unskip_recurring_expense_for_period(&ctx.db, auth.tenant_id(), id, &period_key).await?;
+    format::json(serde_json::json!({ "unskipped": true }))
+}
+
 async fn list_finance_customers(
     auth: TenantAuth,
     Path(router_id): Path<i32>,
@@ -1481,6 +1699,21 @@ pub fn routes() -> Routes {
         .add("/finance/reports/trial-balance", get(report_trial_balance))
         .add("/finance/reports/ledger", get(report_ledger))
         .add("/finance/reports/ledger-detail", get(report_ledger_detail))
+        .add("/finance/reports/statistics", get(report_statistics))
+        .add(
+            "/finance/recurring",
+            get(list_recurring_expenses_handler).post(create_recurring_expense_handler),
+        )
+        .add(
+            "/finance/recurring/{id}",
+            put(update_recurring_expense_handler).delete(delete_recurring_expense_handler),
+        )
+        .add("/finance/recurring/{id}/post", post(post_recurring_expense_handler))
+        .add("/finance/recurring/{id}/skip", post(skip_recurring_expense_handler))
+        .add(
+            "/finance/recurring/{id}/skip/{period_key}",
+            delete(unskip_recurring_expense_handler),
+        )
         .add("/routers/{router_id}/finance/customers", get(list_finance_customers))
         .add("/routers/{router_id}/finance/customers/{secret_id}/tariff", put(update_customer_tariff))
         .add("/routers/{router_id}/finance/customers/{secret_id}/free", put(update_customer_free_status))

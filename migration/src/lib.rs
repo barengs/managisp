@@ -23,6 +23,7 @@ mod m20261225_000020_add_pre_billing_discount;
 mod m20261226_000021_rename_default_isp_to_sabalink;
 mod m20261228_000022_create_app_menu_groups;
 mod m20261228_000023_create_noc_monitoring_tables;
+mod m20261231_000024_create_recurring_expenses;
 
 pub struct Migrator;
 
@@ -53,6 +54,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261226_000021_rename_default_isp_to_sabalink::Migration),
             Box::new(m20261228_000022_create_app_menu_groups::Migration),
             Box::new(m20261228_000023_create_noc_monitoring_tables::Migration),
+            Box::new(m20261231_000024_create_recurring_expenses::Migration),
         ]
     }
 }

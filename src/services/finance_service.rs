@@ -24,6 +24,7 @@ pub const CODE_CASH_OFFICE: &str = "1101";
 pub const CODE_CASH_COLLECTOR: &str = "1102";
 pub const CODE_BANK: &str = "1103";
 pub const CODE_QRIS: &str = "1104";
+pub const CODE_PREPAID_EXPENSE: &str = "1105";
 pub const CODE_AR_PPPOE: &str = "1201";
 pub const CODE_CUSTOMER_DEPOSIT: &str = "2101";
 pub const CODE_REV_PPPOE: &str = "4101";
@@ -57,6 +58,7 @@ pub async fn ensure_default_coa_for_tenant(db: &DatabaseConnection, tenant_id: i
         ("1102", "Kas Kolektor / Lapangan", "asset", "debit", Some("1100"), 3, false, true, true),
         ("1103", "Rekening Bank ISP", "asset", "debit", Some("1100"), 3, false, true, true),
         ("1104", "QRIS / E-Wallet", "asset", "debit", Some("1100"), 3, false, true, true),
+        ("1105", "Biaya Dibayar di Muka", "asset", "debit", Some("1100"), 3, false, false, true),
         ("1201", "Piutang Pelanggan PPPoE", "asset", "debit", Some("1200"), 3, false, false, true),
         ("2101", "Deposit / Titipan Pelanggan", "liability", "credit", Some("2100"), 3, false, false, true),
         ("2102", "Hutang Bandwidth / Supplier", "liability", "credit", Some("2100"), 3, false, false, true),
@@ -221,7 +223,7 @@ pub fn period_key_from_date(entry_date: &str) -> Result<String> {
     Ok(entry_date[..7].to_string())
 }
 
-async fn check_period_open(
+pub(crate) async fn check_period_open(
     txn: &DatabaseTransaction,
     tenant_id: i32,
     period_key: &str,
@@ -2842,7 +2844,7 @@ fn cash_flow_activity(account: &finance_accounts::Model) -> &'static str {
             }
         }
         "asset" => {
-            if account.code.starts_with("12") {
+            if account.code.starts_with("12") || account.code == CODE_PREPAID_EXPENSE {
                 "operating"
             } else {
                 "investing"
@@ -3050,6 +3052,411 @@ pub async fn get_cash_flow_statement(
         &lines,
         Some(&start_date),
         Some(&end_date),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+pub struct FinancialKpisDto {
+    pub total_revenue: i64,
+    pub prev_revenue: i64,
+    pub revenue_change_pct: Option<f64>,
+    pub total_expense: i64,
+    pub prev_expense: i64,
+    pub expense_change_pct: Option<f64>,
+    pub net_profit: i64,
+    pub prev_net_profit: i64,
+    pub profit_change_pct: Option<f64>,
+    pub profit_margin_pct: Option<f64>,
+    pub expense_ratio_pct: Option<f64>,
+    pub total_cash_balance: i64,
+    pub total_receivables: i64,
+    pub prepaid_balance: i64,
+    pub scheduled_monthly_recurring: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MonthlyTrendPoint {
+    pub period_key: String,
+    pub label: String,
+    pub revenue: i64,
+    pub expense: i64,
+    pub net_profit: i64,
+    pub cash_inflow: i64,
+    pub cash_outflow: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CategoryBreakdownRow {
+    pub account_id: i32,
+    pub code: String,
+    pub name: String,
+    pub amount: i64,
+    pub share_pct: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CashHealthDto {
+    pub period_inflow: i64,
+    pub period_outflow: i64,
+    pub net_cash_flow: i64,
+    pub operating_cash_flow: i64,
+    pub avg_monthly_expense: i64,
+    pub runway_months: Option<f64>,
+    pub status: String, // "sehat" | "waspada" | "kritis"
+}
+
+#[derive(Debug, Serialize)]
+pub struct FinancialStatisticsReport {
+    pub start_date: String,
+    pub end_date: String,
+    pub prev_start_date: String,
+    pub prev_end_date: String,
+    pub months_count: i32,
+    pub kpis: FinancialKpisDto,
+    pub monthly_trend: Vec<MonthlyTrendPoint>,
+    pub revenue_breakdown: Vec<CategoryBreakdownRow>,
+    pub expense_breakdown: Vec<CategoryBreakdownRow>,
+    pub cash_wallets: Vec<AccountBalanceRow>,
+    pub cash_health: CashHealthDto,
+    pub recurring_status: crate::services::recurring_service::RecurringExpenseSummaryDto,
+}
+
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+fn pct_change(current: i64, previous: i64) -> Option<f64> {
+    if previous == 0 {
+        return None;
+    }
+    Some(round1(((current - previous) as f64 / (previous.abs() as f64)) * 100.0))
+}
+
+fn short_month_label(period_key: &str) -> String {
+    let names = [
+        "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+    ];
+    if period_key.len() == 7 {
+        if let (Ok(y), Ok(m)) = (period_key[..4].parse::<i32>(), period_key[5..7].parse::<usize>()) {
+            if (1..=12).contains(&m) {
+                return format!("{} {:02}", names[m - 1], y.rem_euclid(100));
+            }
+        }
+    }
+    period_key.to_string()
+}
+
+fn previous_date_range(start_date: &str, end_date: &str) -> (String, String) {
+    let Ok(sd) = NaiveDate::parse_from_str(start_date, "%Y-%m-%d") else {
+        return (start_date.to_string(), end_date.to_string());
+    };
+    let Ok(ed) = NaiveDate::parse_from_str(end_date, "%Y-%m-%d") else {
+        return (start_date.to_string(), end_date.to_string());
+    };
+    let days = (ed - sd).num_days().max(0) + 1;
+    let prev_end = sd - chrono::Duration::days(1);
+    let prev_start = prev_end - chrono::Duration::days(days - 1);
+    (
+        prev_start.format("%Y-%m-%d").to_string(),
+        prev_end.format("%Y-%m-%d").to_string(),
+    )
+}
+
+pub fn compute_financial_statistics(
+    accounts: &[finance_accounts::Model],
+    entries: &[journal_entries::Model],
+    lines: &[journal_lines::Model],
+    start_date: &str,
+    end_date: &str,
+    months_count: i32,
+    recurring_status: crate::services::recurring_service::RecurringExpenseSummaryDto,
+) -> FinancialStatisticsReport {
+    let months = months_count.clamp(3, 24);
+    let (prev_start_date, prev_end_date) = previous_date_range(start_date, end_date);
+
+    let acc_map: HashMap<i32, &finance_accounts::Model> =
+        accounts.iter().map(|a| (a.id, a)).collect();
+    let cash_ids: std::collections::HashSet<i32> = accounts
+        .iter()
+        .filter(|a| !a.is_header && a.is_cash_bank)
+        .map(|a| a.id)
+        .collect();
+    let entry_map: HashMap<i32, &journal_entries::Model> =
+        entries.iter().map(|e| (e.id, e)).collect();
+
+    let mut cur_lines: Vec<(i32, i64, i64)> = Vec::new();
+    let mut prev_lines: Vec<(i32, i64, i64)> = Vec::new();
+    let mut as_of_lines: Vec<(i32, i64, i64)> = Vec::new();
+
+    // Per-month accumulators (rev, exp, cash_in, cash_out)
+    let mut month_acc: HashMap<String, (i64, i64, i64, i64)> = HashMap::new();
+
+    for l in lines {
+        let Some(e) = entry_map.get(&l.journal_entry_id) else {
+            continue;
+        };
+        let dt = e.entry_date.as_str();
+        if dt <= end_date {
+            as_of_lines.push((l.account_id, l.debit, l.credit));
+        }
+        if dt >= start_date && dt <= end_date {
+            cur_lines.push((l.account_id, l.debit, l.credit));
+        }
+        if dt >= prev_start_date.as_str() && dt <= prev_end_date.as_str() {
+            prev_lines.push((l.account_id, l.debit, l.credit));
+        }
+        if let Some(acc) = acc_map.get(&l.account_id) {
+            if !acc.is_header {
+                let slot = month_acc.entry(e.period_key.clone()).or_insert((0, 0, 0, 0));
+                if acc.account_type == "revenue" {
+                    slot.0 += l.credit - l.debit;
+                } else if acc.account_type == "expense" {
+                    slot.1 += l.debit - l.credit;
+                }
+                if cash_ids.contains(&l.account_id) {
+                    slot.2 += l.debit;
+                    slot.3 += l.credit;
+                }
+            }
+        }
+    }
+
+    let cur_balances = aggregate_account_balances(accounts, &cur_lines);
+    let prev_balances = aggregate_account_balances(accounts, &prev_lines);
+    let as_of_balances = aggregate_account_balances(accounts, &as_of_lines);
+
+    let total_revenue: i64 = cur_balances
+        .iter()
+        .filter(|r| r.account_type == "revenue")
+        .map(|r| r.balance)
+        .sum();
+    let total_expense: i64 = cur_balances
+        .iter()
+        .filter(|r| r.account_type == "expense")
+        .map(|r| r.balance)
+        .sum();
+    let net_profit = total_revenue - total_expense;
+
+    let prev_revenue: i64 = prev_balances
+        .iter()
+        .filter(|r| r.account_type == "revenue")
+        .map(|r| r.balance)
+        .sum();
+    let prev_expense: i64 = prev_balances
+        .iter()
+        .filter(|r| r.account_type == "expense")
+        .map(|r| r.balance)
+        .sum();
+    let prev_net_profit = prev_revenue - prev_expense;
+
+    let profit_margin_pct = if total_revenue > 0 {
+        Some(round1((net_profit as f64 / total_revenue as f64) * 100.0))
+    } else {
+        None
+    };
+    let expense_ratio_pct = if total_revenue > 0 {
+        Some(round1((total_expense as f64 / total_revenue as f64) * 100.0))
+    } else {
+        None
+    };
+
+    let cash_wallets: Vec<AccountBalanceRow> = as_of_balances
+        .iter()
+        .filter(|r| r.is_cash_bank)
+        .map(|r| AccountBalanceRow {
+            account_id: r.account_id,
+            code: r.code.clone(),
+            name: r.name.clone(),
+            account_type: r.account_type.clone(),
+            normal_balance: r.normal_balance.clone(),
+            is_cash_bank: r.is_cash_bank,
+            debit_total: r.debit_total,
+            credit_total: r.credit_total,
+            balance: r.balance,
+        })
+        .collect();
+    let total_cash_balance: i64 = cash_wallets.iter().map(|w| w.balance).sum();
+    let total_receivables: i64 = as_of_balances
+        .iter()
+        .filter(|r| r.account_type == "asset" && r.code.starts_with("12"))
+        .map(|r| r.balance)
+        .sum();
+    let prepaid_balance: i64 = as_of_balances
+        .iter()
+        .filter(|r| r.code == CODE_PREPAID_EXPENSE)
+        .map(|r| r.balance)
+        .sum();
+
+    // Revenue & Expense breakdown
+    let positive_rev_sum: i64 = cur_balances
+        .iter()
+        .filter(|r| r.account_type == "revenue" && r.balance > 0)
+        .map(|r| r.balance)
+        .sum();
+    let mut revenue_breakdown: Vec<CategoryBreakdownRow> = cur_balances
+        .iter()
+        .filter(|r| r.account_type == "revenue" && r.balance != 0)
+        .map(|r| CategoryBreakdownRow {
+            account_id: r.account_id,
+            code: r.code.clone(),
+            name: r.name.clone(),
+            amount: r.balance,
+            share_pct: if positive_rev_sum > 0 {
+                round1((r.balance as f64 / positive_rev_sum as f64) * 100.0)
+            } else {
+                0.0
+            },
+        })
+        .collect();
+    revenue_breakdown.sort_by(|a, b| b.amount.abs().cmp(&a.amount.abs()));
+
+    let mut expense_breakdown: Vec<CategoryBreakdownRow> = cur_balances
+        .iter()
+        .filter(|r| r.account_type == "expense" && r.balance != 0)
+        .map(|r| CategoryBreakdownRow {
+            account_id: r.account_id,
+            code: r.code.clone(),
+            name: r.name.clone(),
+            amount: r.balance,
+            share_pct: if total_expense > 0 {
+                round1((r.balance as f64 / total_expense as f64) * 100.0)
+            } else {
+                0.0
+            },
+        })
+        .collect();
+    expense_breakdown.sort_by(|a, b| b.amount.cmp(&a.amount));
+
+    // Monthly trend ending at end_date's YYYY-MM
+    let end_pk = if end_date.len() >= 7 {
+        &end_date[..7]
+    } else {
+        "2026-12"
+    };
+    let mut monthly_trend = Vec::with_capacity(months as usize);
+    let mut expense_months_sum = 0i64;
+    let mut expense_months_cnt = 0i64;
+    for offset in (0..months).rev() {
+        let pk = crate::services::recurring_service::add_months_period_key(end_pk, -offset)
+            .unwrap_or_else(|_| end_pk.to_string());
+        let (rev, exp, cin, cout) = month_acc.get(&pk).copied().unwrap_or((0, 0, 0, 0));
+        if exp > 0 {
+            expense_months_sum += exp;
+            expense_months_cnt += 1;
+        }
+        monthly_trend.push(MonthlyTrendPoint {
+            label: short_month_label(&pk),
+            period_key: pk,
+            revenue: rev,
+            expense: exp,
+            net_profit: rev - exp,
+            cash_inflow: cin,
+            cash_outflow: cout,
+        });
+    }
+
+    let cf = compute_cash_flow_statement(accounts, entries, lines, Some(start_date), Some(end_date));
+    let mut period_inflow = 0i64;
+    let mut period_outflow = 0i64;
+    for (aid, deb, cred) in &cur_lines {
+        if cash_ids.contains(aid) {
+            period_inflow += deb;
+            period_outflow += cred;
+        }
+    }
+    let avg_monthly_expense = if expense_months_cnt > 0 {
+        expense_months_sum / expense_months_cnt
+    } else {
+        total_expense.max(0)
+    };
+    let runway_months = if avg_monthly_expense > 0 && total_cash_balance >= 0 {
+        Some(round1(total_cash_balance as f64 / avg_monthly_expense as f64))
+    } else {
+        None
+    };
+    let health_status = if total_cash_balance < 0
+        || (runway_months.is_some_and(|m| m < 1.0) && cf.net_operating < 0)
+    {
+        "kritis"
+    } else if cf.net_operating < 0 || runway_months.is_some_and(|m| m < 2.0) {
+        "waspada"
+    } else {
+        "sehat"
+    }
+    .to_string();
+
+    let scheduled_monthly_recurring = recurring_status.scheduled_monthly_total;
+
+    FinancialStatisticsReport {
+        start_date: start_date.to_string(),
+        end_date: end_date.to_string(),
+        prev_start_date,
+        prev_end_date,
+        months_count: months,
+        kpis: FinancialKpisDto {
+            total_revenue,
+            prev_revenue,
+            revenue_change_pct: pct_change(total_revenue, prev_revenue),
+            total_expense,
+            prev_expense,
+            expense_change_pct: pct_change(total_expense, prev_expense),
+            net_profit,
+            prev_net_profit,
+            profit_change_pct: pct_change(net_profit, prev_net_profit),
+            profit_margin_pct,
+            expense_ratio_pct,
+            total_cash_balance,
+            total_receivables,
+            prepaid_balance,
+            scheduled_monthly_recurring,
+        },
+        monthly_trend,
+        revenue_breakdown,
+        expense_breakdown,
+        cash_wallets,
+        cash_health: CashHealthDto {
+            period_inflow,
+            period_outflow,
+            net_cash_flow: cf.net_change,
+            operating_cash_flow: cf.net_operating,
+            avg_monthly_expense,
+            runway_months,
+            status: health_status,
+        },
+        recurring_status,
+    }
+}
+
+pub async fn get_financial_statistics(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    router_id_opt: Option<i32>,
+    start_date: String,
+    end_date: String,
+    months_count: i32,
+) -> Result<FinancialStatisticsReport> {
+    let (accounts, entries, lines) =
+        load_posted_entries_and_lines(db, tenant_id, router_id_opt, None, Some(&end_date)).await?;
+    let end_pk = if end_date.len() >= 7 {
+        end_date[..7].to_string()
+    } else {
+        today_wib().format("%Y-%m").to_string()
+    };
+    let rec_ov = crate::services::recurring_service::get_recurring_overview(
+        db,
+        tenant_id,
+        &end_pk,
+        router_id_opt,
+    )
+    .await?;
+    Ok(compute_financial_statistics(
+        &accounts,
+        &entries,
+        &lines,
+        &start_date,
+        &end_date,
+        months_count,
+        rec_ov.summary,
     ))
 }
 
@@ -3408,5 +3815,92 @@ mod tests {
         assert_eq!(cf.closing_cash_balance, 1_120_000); // Kas 670k + Bank 450k
         assert_eq!(cf.internal_transfers.len(), 1);
         assert_eq!(cf.internal_transfers[0].amount, 400_000);
+    }
+
+    #[test]
+    fn computes_financial_statistics_margin_trend_and_breakdown() {
+        let accounts = vec![
+            mk_acc(1, "1101", "asset", "debit", true),
+            mk_acc(2, "1105", "asset", "debit", false),
+            mk_acc(3, "1201", "asset", "debit", false),
+            mk_acc(4, "4101", "revenue", "credit", false),
+            mk_acc(5, "4102", "revenue", "credit", false),
+            mk_acc(6, "5101", "expense", "debit", false),
+            mk_acc(7, "5102", "expense", "debit", false),
+        ];
+        let entries = vec![
+            // Prev month (Nov 2026): Rev 1,000,000, Exp 400,000, Net 600,000
+            mk_entry(1, "2026-11-10", "manual_income"),
+            mk_entry(2, "2026-11-15", "manual_expense"),
+            // Current month (Dec 2026): Rev 1,500,000 (1,000k PPPoE + 500k Hotspot), Exp 500,000 (300k + 200k), Net 1,000,000
+            mk_entry(3, "2026-12-05", "ppp_payment"),
+            mk_entry(4, "2026-12-06", "hotspot_sale"),
+            mk_entry(5, "2026-12-10", "manual_expense"),
+            mk_entry(6, "2026-12-12", "manual_expense"),
+            // Receivable 250,000 & Prepaid 600,000
+            mk_entry(7, "2026-12-15", "ppp_invoice"),
+            mk_entry(8, "2026-12-18", "prepaid_initial"),
+        ];
+        let lines = vec![
+            mk_line(1, 1, 1, 1_000_000, 0),
+            mk_line(2, 1, 4, 0, 1_000_000),
+            mk_line(3, 2, 6, 400_000, 0),
+            mk_line(4, 2, 1, 0, 400_000),
+            mk_line(5, 3, 1, 1_000_000, 0),
+            mk_line(6, 3, 4, 0, 1_000_000),
+            mk_line(7, 4, 1, 500_000, 0),
+            mk_line(8, 4, 5, 0, 500_000),
+            mk_line(9, 5, 6, 300_000, 0),
+            mk_line(10, 5, 1, 0, 300_000),
+            mk_line(11, 6, 7, 200_000, 0),
+            mk_line(12, 6, 1, 0, 200_000),
+            mk_line(13, 7, 3, 250_000, 0),
+            mk_line(14, 7, 4, 0, 250_000),
+            mk_line(15, 8, 2, 600_000, 0),
+            mk_line(16, 8, 1, 0, 600_000),
+        ];
+
+        let rec_summary = crate::services::recurring_service::RecurringExpenseSummaryDto {
+            period_key: "2026-12".into(),
+            total_templates: 2,
+            active_templates: 2,
+            due_count: 2,
+            posted_count: 1,
+            pending_count: 1,
+            skipped_count: 0,
+            scheduled_monthly_total: 500_000,
+            posted_total: 300_000,
+            pending_total: 200_000,
+        };
+
+        let stats = compute_financial_statistics(
+            &accounts,
+            &entries,
+            &lines,
+            "2026-12-01",
+            "2026-12-31",
+            6,
+            rec_summary,
+        );
+
+        assert_eq!(stats.kpis.total_revenue, 1_750_000);
+        assert_eq!(stats.kpis.total_expense, 500_000);
+        assert_eq!(stats.kpis.net_profit, 1_250_000);
+        assert_eq!(stats.kpis.prev_revenue, 1_000_000);
+        assert_eq!(stats.kpis.revenue_change_pct, Some(75.0));
+        assert_eq!(stats.kpis.expense_change_pct, Some(25.0));
+        assert_eq!(stats.kpis.profit_margin_pct, Some(71.4));
+        assert_eq!(stats.kpis.expense_ratio_pct, Some(28.6));
+        assert_eq!(stats.kpis.total_cash_balance, 1_000_000);
+        assert_eq!(stats.kpis.total_receivables, 250_000);
+        assert_eq!(stats.kpis.prepaid_balance, 600_000);
+        assert_eq!(stats.kpis.scheduled_monthly_recurring, 500_000);
+        assert_eq!(stats.monthly_trend.len(), 6);
+        assert_eq!(stats.monthly_trend.last().unwrap().period_key, "2026-12");
+        assert_eq!(stats.expense_breakdown.len(), 2);
+        assert_eq!(stats.expense_breakdown[0].share_pct, 60.0);
+        assert_eq!(stats.expense_breakdown[1].share_pct, 40.0);
+        // 1105 prepaid payment classified as operating cash flow!
+        assert_eq!(stats.cash_health.operating_cash_flow, 400_000);
     }
 }

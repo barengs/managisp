@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   FileText,
   Lock,
+  PieChart,
   Printer,
   RefreshCw,
   Scale,
@@ -26,12 +27,14 @@ import {
   CashFlowAccountRow,
   CashFlowStatementReport,
   FinanceAccount,
+  FinancialStatisticsReport,
   formatCurrency,
   GeneralLedgerReport,
   JournalEntryDto,
   ProfitAndLossReport,
   TrialBalanceReport,
 } from '../lib/api';
+import { FinanceStatisticsTab } from '../components/FinanceStatisticsTab';
 import {
   downloadCsv,
   exportAccountingPdf,
@@ -49,6 +52,7 @@ import { fetchRouters } from '../store/routersSlice';
 import { usePermission } from '../hooks/usePermission';
 
 type ReportTab =
+  | 'stats'
   | 'jurnal'
   | 'ledger'
   | 'trial'
@@ -138,7 +142,8 @@ export const FinanceReportsPage: React.FC = () => {
   const currency = 'Rp';
 
   const initialRange = monthRange(0);
-  const [tab, setTab] = useState<ReportTab>('pnl');
+  const [tab, setTab] = useState<ReportTab>('stats');
+  const [trendMonths, setTrendMonths] = useState<number>(6);
   const [routerFilter, setRouterFilter] = useState<string>(routerId || '');
   const [startDate, setStartDate] = useState(initialRange.start);
   const [endDate, setEndDate] = useState(initialRange.end);
@@ -147,6 +152,8 @@ export const FinanceReportsPage: React.FC = () => {
 
   const [accounts, setAccounts] = useState<FinanceAccount[]>([]);
   const [ledgerAccountId, setLedgerAccountId] = useState<number>(0);
+
+  const [statsReport, setStatsReport] = useState<FinancialStatisticsReport | null>(null);
 
   const [journals, setJournals] = useState<JournalEntryDto[]>([]);
   const [ledgerReport, setLedgerReport] = useState<GeneralLedgerReport | null>(null);
@@ -189,7 +196,7 @@ export const FinanceReportsPage: React.FC = () => {
     try {
       const statusQ =
         journalStatusFilter !== 'all' ? `&status=${encodeURIComponent(journalStatusFilter)}` : '';
-      const [accs, jrns, tb, pnl, cf, bs, prds] = await Promise.all([
+      const [accs, jrns, tb, pnl, cf, bs, prds, stats] = await Promise.all([
         api<FinanceAccount[]>('/api/finance/accounts'),
         api<JournalEntryDto[]>(
           `/api/finance/journals?start_date=${startDate}&end_date=${endDate}${routerQuery}${statusQ}`,
@@ -207,6 +214,9 @@ export const FinanceReportsPage: React.FC = () => {
           `/api/finance/reports/balance-sheet?as_of_date=${endDate}${routerQuery}`,
         ),
         api<AccountingPeriod[]>('/api/finance/periods'),
+        api<FinancialStatisticsReport>(
+          `/api/finance/reports/statistics?start_date=${startDate}&end_date=${endDate}&months=${trendMonths}${routerQuery}`,
+        ),
       ]);
 
       setAccounts(accs);
@@ -216,6 +226,7 @@ export const FinanceReportsPage: React.FC = () => {
       setCashFlowReport(cf);
       setBalanceReport(bs);
       setPeriods(prds);
+      setStatsReport(stats);
 
       let activeAccId = ledgerAccountId;
       if (!activeAccId || !accs.some((a) => a.id === activeAccId && !a.is_header)) {
@@ -241,7 +252,7 @@ export const FinanceReportsPage: React.FC = () => {
   useEffect(() => {
     loadAllReports();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startDate, endDate, routerFilter, journalStatusFilter]);
+  }, [startDate, endDate, routerFilter, journalStatusFilter, trendMonths]);
 
   useEffect(() => {
     if (!ledgerAccountId) return;
@@ -320,7 +331,20 @@ export const FinanceReportsPage: React.FC = () => {
   // --- CSV Export ---
   const handleExportCsv = () => {
     const rangeTag = `${startDate}_${endDate}`;
-    if (tab === 'jurnal') {
+    if (tab === 'stats' && statsReport) {
+      downloadCsv(
+        `statistik-keuangan-${rangeTag}.csv`,
+        ['Periode', 'Pendapatan', 'Beban', 'Laba Bersih', 'Kas Masuk', 'Kas Keluar'],
+        statsReport.monthly_trend.map((m) => [
+          m.period_key,
+          m.revenue,
+          m.expense,
+          m.net_profit,
+          m.cash_inflow,
+          m.cash_outflow,
+        ]),
+      );
+    } else if (tab === 'jurnal') {
       downloadCsv(
         `jurnal-umum-${rangeTag}.csv`,
         ['No Jurnal', 'Tanggal', 'Periode', 'Sumber', 'Referensi', 'Kode Trx', 'Status', 'Deskripsi', 'Kode Akun', 'Nama Akun', 'Memo', 'Debit', 'Kredit', 'Petugas'],
@@ -446,7 +470,57 @@ export const FinanceReportsPage: React.FC = () => {
   // --- PDF Export ---
   const handleExportPdf = () => {
     const rangeTag = `${startDate}_${endDate}`;
-    if (tab === 'jurnal') {
+    if (tab === 'stats' && statsReport) {
+      exportAccountingPdf({
+        companyName,
+        title: 'Statistik Keuangan',
+        subtitle: periodSubtitle,
+        filename: `statistik-keuangan-${rangeTag}.pdf`,
+        orientation: 'landscape',
+        summaryCards: [
+          { label: 'Total Pendapatan', value: fmtRpPlain(statsReport.kpis.total_revenue) },
+          { label: 'Total Beban', value: fmtRpPlain(statsReport.kpis.total_expense) },
+          { label: 'Laba / Rugi Bersih', value: fmtRpPlain(statsReport.kpis.net_profit) },
+          { label: 'Saldo Kas & Bank', value: fmtRpPlain(statsReport.kpis.total_cash_balance) },
+        ],
+        sections: [
+          {
+            title: `Tren Bulanan (${statsReport.months_count} Bulan)`,
+            columns: [
+              { header: 'Periode', width: 1.5 },
+              { header: 'Pendapatan', width: 2.0, align: 'right' },
+              { header: 'Beban', width: 2.0, align: 'right' },
+              { header: 'Laba Bersih', width: 2.0, align: 'right' },
+              { header: 'Kas Masuk', width: 2.0, align: 'right' },
+              { header: 'Kas Keluar', width: 2.0, align: 'right' },
+            ],
+            rows: statsReport.monthly_trend.map((m) => [
+              m.label,
+              fmtRpPlain(m.revenue),
+              fmtRpPlain(m.expense),
+              fmtRpPlain(m.net_profit),
+              fmtRpPlain(m.cash_inflow),
+              fmtRpPlain(m.cash_outflow),
+            ]),
+          },
+          {
+            title: 'Komposisi Beban per Akun COA',
+            columns: [
+              { header: 'Kode', width: 1.2 },
+              { header: 'Nama Akun', width: 4.0 },
+              { header: 'Nominal', width: 2.2, align: 'right' },
+              { header: 'Porsi (%)', width: 1.2, align: 'right' },
+            ],
+            rows: statsReport.expense_breakdown.map((r) => [
+              r.code,
+              r.name,
+              fmtRpPlain(r.amount),
+              `${r.share_pct}%`,
+            ]),
+          },
+        ],
+      });
+    } else if (tab === 'jurnal') {
       exportAccountingPdf({
         companyName,
         title: 'Jurnal Umum (General Journal)',
@@ -801,6 +875,7 @@ export const FinanceReportsPage: React.FC = () => {
   );
 
   const tabs: Array<[ReportTab, string, React.ReactNode]> = [
+    ['stats', 'Statistik Keuangan', <PieChart className="w-3.5 h-3.5" />],
     ['jurnal', 'Jurnal Umum', <FileText className="w-3.5 h-3.5" />],
     ['ledger', 'Buku Besar', <BookOpen className="w-3.5 h-3.5" />],
     ['trial', 'Neraca Saldo', <Scale className="w-3.5 h-3.5" />],
@@ -967,6 +1042,17 @@ export const FinanceReportsPage: React.FC = () => {
         <div className="text-sm font-semibold">{tabs.find(([k]) => k === tab)?.[1]}</div>
         <div className="text-xs">{periodSubtitle}</div>
       </div>
+
+      {/* TAB 0: STATISTIK KEUANGAN */}
+      {tab === 'stats' && statsReport && (
+        <FinanceStatisticsTab
+          data={statsReport}
+          currency={currency}
+          routerFilter={routerFilter}
+          trendMonths={trendMonths}
+          onChangeTrendMonths={setTrendMonths}
+        />
+      )}
 
       {/* TAB 1: JURNAL UMUM */}
       {tab === 'jurnal' && (
