@@ -17,10 +17,12 @@ use crate::{
     services::finance_service::{
         create_single_invoice_for_customer, ensure_default_coa_for_tenant,
         ensure_default_transaction_types_for_tenant, generate_invoices_for_router,
-        get_balance_sheet, get_cash_summary, get_customer_billing_overview, get_general_ledger,
-        get_profit_and_loss, post_journal, post_journal_by_code, record_customer_payment,
-        sync_hotspot_sales_to_ledger, today_wib, void_invoice, void_journal, JournalLineInput,
-        PostJournalRequest, RecordPaymentInput,
+        get_balance_sheet, get_cash_flow_statement, get_cash_summary,
+        get_customer_billing_overview, get_general_ledger, get_general_ledger_detail,
+        get_profit_and_loss, get_trial_balance, post_journal, post_journal_by_code,
+        record_customer_payment, sync_hotspot_sales_to_ledger, today_wib, update_manual_journal,
+        void_invoice, void_journal, JournalLineInput, PostJournalRequest, RecordPaymentInput,
+        UpdateManualJournalInput,
     },
     tenant_ctx::TenantAuth,
 };
@@ -90,6 +92,22 @@ pub struct ReportFilterQuery {
     pub as_of_date: Option<String>,
     pub account_id: Option<i32>,
     pub period_key: Option<String>,
+    pub source_type: Option<String>,
+    pub status: Option<String>,
+    pub search: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateJournalPayload {
+    pub entry_date: Option<String>,
+    pub description: Option<String>,
+    pub mode: Option<String>,
+    pub transaction_code: Option<String>,
+    pub cash_account_id: Option<i32>,
+    pub target_account_id: Option<i32>,
+    pub amount: Option<i64>,
+    pub attachment_filename: Option<Option<String>>,
+    pub lines: Option<Vec<JournalLinePayload>>,
 }
 
 #[derive(Deserialize)]
@@ -536,8 +554,15 @@ async fn list_journals(
     if let Some(ref pk) = q.period_key.filter(|s| !s.is_empty()) {
         query = query.filter(journal_entries::Column::PeriodKey.eq(pk.as_str()));
     }
+    if let Some(ref st) = q.source_type.filter(|s| !s.is_empty() && s.as_str() != "all") {
+        query = query.filter(journal_entries::Column::SourceType.eq(st.as_str()));
+    }
+    if let Some(ref status) = q.status.filter(|s| !s.is_empty() && s.as_str() != "all") {
+        query = query.filter(journal_entries::Column::Status.eq(status.as_str()));
+    }
 
     let entries = query.all(&ctx.db).await?;
+    let entry_ids: Vec<i32> = entries.iter().map(|e| e.id).collect();
     let accounts: HashMap<i32, finance_accounts::Model> = finance_accounts::Entity::find()
         .filter(finance_accounts::Column::TenantId.eq(tid))
         .all(&ctx.db)
@@ -545,24 +570,62 @@ async fn list_journals(
         .into_iter()
         .map(|a| (a.id, a))
         .collect();
-    let all_lines = journal_lines::Entity::find().all(&ctx.db).await?;
+    let all_lines = if entry_ids.is_empty() {
+        Vec::new()
+    } else {
+        journal_lines::Entity::find()
+            .filter(journal_lines::Column::JournalEntryId.is_in(entry_ids))
+            .order_by_asc(journal_lines::Column::Id)
+            .all(&ctx.db)
+            .await?
+    };
     let mut line_map: HashMap<i32, Vec<serde_json::Value>> = HashMap::new();
+    let mut line_text_map: HashMap<i32, String> = HashMap::new();
 
     for l in all_lines {
         let acc = accounts.get(&l.account_id);
+        let acc_code = acc.map(|a| a.code.as_str()).unwrap_or("");
+        let acc_name = acc.map(|a| a.name.as_str()).unwrap_or("");
+        line_text_map
+            .entry(l.journal_entry_id)
+            .or_default()
+            .push_str(&format!(" {} {} {}", acc_code, acc_name, l.memo));
         line_map.entry(l.journal_entry_id).or_default().push(serde_json::json!({
             "id": l.id,
             "account_id": l.account_id,
-            "account_code": acc.map(|a| a.code.as_str()).unwrap_or(""),
-            "account_name": acc.map(|a| a.name.as_str()).unwrap_or(""),
+            "account_code": acc_code,
+            "account_name": acc_name,
             "debit": l.debit,
             "credit": l.credit,
             "memo": l.memo,
         }));
     }
 
+    let search_q = q
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+
     let out: Vec<serde_json::Value> = entries
         .into_iter()
+        .filter(|e| {
+            let Some(ref sq) = search_q else {
+                return true;
+            };
+            let line_txt = line_text_map.get(&e.id).map(String::as_str).unwrap_or("");
+            e.entry_number.to_lowercase().contains(sq)
+                || e.description.to_lowercase().contains(sq)
+                || e.created_by.to_lowercase().contains(sq)
+                || e.source_type.to_lowercase().contains(sq)
+                || e.transaction_type_code
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(sq)
+                || line_txt.to_lowercase().contains(sq)
+        })
         .map(|e| {
             let lines = line_map.remove(&e.id).unwrap_or_default();
             let total_debit: i64 = lines
@@ -725,6 +788,133 @@ async fn create_journal(
     .await?;
 
     format::json(entry)
+}
+
+async fn update_journal_handler(
+    auth: TenantAuth,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<UpdateJournalPayload>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let tid = auth.tenant_id();
+    let description = body.description.clone().unwrap_or_default();
+
+    let (lines_opt, next_source, next_code) = match body.mode.as_deref() {
+        Some("by_code") => {
+            let code = body
+                .transaction_code
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_uppercase)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| Error::BadRequest("Kode transaksi wajib dipilih".into()))?;
+            let amt = body.amount.unwrap_or(0);
+            if amt <= 0 {
+                return bad_request("Nominal transaksi harus lebih dari 0");
+            }
+            let trx = transaction_types::Entity::find()
+                .filter(transaction_types::Column::TenantId.eq(tid))
+                .filter(transaction_types::Column::Code.eq(&code))
+                .one(&ctx.db)
+                .await?
+                .ok_or_else(|| Error::BadRequest(format!("Kode transaksi '{code}' tidak ditemukan")))?;
+            let memo = if description.trim().is_empty() {
+                trx.description_template.clone()
+            } else {
+                description.clone()
+            };
+            (
+                Some(vec![
+                    JournalLineInput {
+                        account_id: trx.debit_account_id,
+                        debit: amt,
+                        credit: 0,
+                        memo: memo.clone(),
+                    },
+                    JournalLineInput {
+                        account_id: trx.credit_account_id,
+                        debit: 0,
+                        credit: amt,
+                        memo,
+                    },
+                ]),
+                Some(format!("trx_{}", trx.category)),
+                Some(trx.code),
+            )
+        }
+        Some(mode @ ("manual_income" | "manual_expense" | "cash_transfer")) => {
+            let amt = body.amount.unwrap_or(0);
+            if amt <= 0 {
+                return bad_request("Nominal transaksi harus lebih dari 0");
+            }
+            let cash_id = body
+                .cash_account_id
+                .ok_or_else(|| Error::BadRequest("Akun kas/bank wajib dipilih".into()))?;
+            let target_id = body
+                .target_account_id
+                .ok_or_else(|| Error::BadRequest("Akun kategori/tujuan wajib dipilih".into()))?;
+            let lines = match mode {
+                "manual_income" => vec![
+                    JournalLineInput { account_id: cash_id, debit: amt, credit: 0, memo: description.clone() },
+                    JournalLineInput { account_id: target_id, debit: 0, credit: amt, memo: description.clone() },
+                ],
+                "manual_expense" => vec![
+                    JournalLineInput { account_id: target_id, debit: amt, credit: 0, memo: description.clone() },
+                    JournalLineInput { account_id: cash_id, debit: 0, credit: amt, memo: description.clone() },
+                ],
+                _ => vec![
+                    JournalLineInput { account_id: target_id, debit: amt, credit: 0, memo: format!("Transfer masuk: {}", description) },
+                    JournalLineInput { account_id: cash_id, debit: 0, credit: amt, memo: format!("Transfer keluar: {}", description) },
+                ],
+            };
+            (Some(lines), Some(mode.to_string()), None)
+        }
+        Some("custom") => {
+            let lines = body.lines.map(|ls| {
+                ls.into_iter()
+                    .map(|l| JournalLineInput {
+                        account_id: l.account_id,
+                        debit: l.debit,
+                        credit: l.credit,
+                        memo: l.memo.unwrap_or_default(),
+                    })
+                    .collect()
+            });
+            (lines, Some("custom".to_string()), None)
+        }
+        _ => (
+            body.lines.map(|ls| {
+                ls.into_iter()
+                    .map(|l| JournalLineInput {
+                        account_id: l.account_id,
+                        debit: l.debit,
+                        credit: l.credit,
+                        memo: l.memo.unwrap_or_default(),
+                    })
+                    .collect()
+            }),
+            None,
+            None,
+        ),
+    };
+
+    let updated = update_manual_journal(
+        &ctx.db,
+        tid,
+        id,
+        UpdateManualJournalInput {
+            entry_date: body.entry_date,
+            description: body.description,
+            attachment_filename: body.attachment_filename,
+            lines: lines_opt,
+            transaction_type_code: next_code,
+            source_type: next_source,
+        },
+        &auth.user.username,
+    )
+    .await?;
+    format::json(updated)
 }
 
 async fn void_journal_handler(
@@ -900,6 +1090,76 @@ async fn report_ledger(
         .ok_or_else(|| Error::BadRequest("account_id wajib dipilih".into()))?;
     let rows = get_general_ledger(&ctx.db, auth.tenant_id(), acc_id, q.router_id, q.start_date, q.end_date).await?;
     format::json(rows)
+}
+
+async fn report_ledger_detail(
+    auth: TenantAuth,
+    Query(q): Query<ReportFilterQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    if let Some(rid) = q.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
+    let acc_id = q
+        .account_id
+        .ok_or_else(|| Error::BadRequest("account_id wajib dipilih".into()))?;
+    let report = get_general_ledger_detail(
+        &ctx.db,
+        auth.tenant_id(),
+        acc_id,
+        q.router_id,
+        q.start_date,
+        q.end_date,
+    )
+    .await?;
+    format::json(report)
+}
+
+async fn report_trial_balance(
+    auth: TenantAuth,
+    Query(q): Query<ReportFilterQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    if let Some(rid) = q.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
+    let wib = today_wib();
+    let start = q
+        .start_date
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{}-01", wib.format("%Y-%m")));
+    let end = q
+        .end_date
+        .or(q.as_of_date)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| wib.format("%Y-%m-%d").to_string());
+    let report = get_trial_balance(&ctx.db, auth.tenant_id(), q.router_id, start, end).await?;
+    format::json(report)
+}
+
+async fn report_cashflow_statement(
+    auth: TenantAuth,
+    Query(q): Query<ReportFilterQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    if let Some(rid) = q.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
+    let wib = today_wib();
+    let start = q
+        .start_date
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{}-01", wib.format("%Y-%m")));
+    let end = q
+        .end_date
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| wib.format("%Y-%m-%d").to_string());
+    let report =
+        get_cash_flow_statement(&ctx.db, auth.tenant_id(), q.router_id, start, end).await?;
+    format::json(report)
 }
 
 async fn list_finance_customers(
@@ -1209,6 +1469,7 @@ pub fn routes() -> Routes {
         .add("/finance/transaction-types", get(list_transaction_types).post(create_transaction_type))
         .add("/finance/transaction-types/{id}", put(update_transaction_type).delete(delete_transaction_type))
         .add("/finance/journals", get(list_journals).post(create_journal))
+        .add("/finance/journals/{id}", put(update_journal_handler))
         .add("/finance/journals/{id}/void", post(void_journal_handler))
         .add("/finance/attachments", post(upload_attachment))
         .add("/finance/periods", get(list_periods))
@@ -1216,7 +1477,10 @@ pub fn routes() -> Routes {
         .add("/finance/reports/pnl", get(report_pnl))
         .add("/finance/reports/balance-sheet", get(report_balance_sheet))
         .add("/finance/reports/cashflow", get(report_cashflow))
+        .add("/finance/reports/cashflow-statement", get(report_cashflow_statement))
+        .add("/finance/reports/trial-balance", get(report_trial_balance))
         .add("/finance/reports/ledger", get(report_ledger))
+        .add("/finance/reports/ledger-detail", get(report_ledger_detail))
         .add("/routers/{router_id}/finance/customers", get(list_finance_customers))
         .add("/routers/{router_id}/finance/customers/{secret_id}/tariff", put(update_customer_tariff))
         .add("/routers/{router_id}/finance/customers/{secret_id}/free", put(update_customer_free_status))

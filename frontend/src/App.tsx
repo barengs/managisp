@@ -19,6 +19,7 @@ import { PppPage } from './pages/PppPage';
 import { AutoIsolirPage } from './pages/AutoIsolirPage';
 import { FinancePage } from './pages/FinancePage';
 import { FinanceMasterPage } from './pages/FinanceMasterPage';
+import { FinanceReportsPage } from './pages/FinanceReportsPage';
 import { PublicStatusPage } from './pages/PublicStatusPage';
 import { QuickPrintPage } from './pages/QuickPrintPage';
 import { RbacPage } from './pages/RbacPage';
@@ -82,6 +83,7 @@ export function App() {
           <Route path="topology" element={<TopologyMapPage />} />
           <Route path="sessions" element={<SessionsPage />} />
           <Route path="finance" element={<FinancePage />} />
+          <Route path="finance/reports" element={<FinanceReportsPage />} />
           <Route path="finance/master" element={<FinanceMasterPage />} />
           <Route path="olts" element={<OltPage />} />
           <Route path="vlans" element={<VlanPage />} />
@@ -102,6 +104,7 @@ export function App() {
           <Route path="r/:routerId/vlans" element={<VlanPage />} />
           <Route path="r/:routerId/auto-isolir" element={<AutoIsolirPage />} />
           <Route path="r/:routerId/finance" element={<FinancePage />} />
+          <Route path="r/:routerId/finance/reports" element={<FinanceReportsPage />} />
           <Route path="r/:routerId/network" element={<NetworkToolsPage />} />
           <Route path="r/:routerId/reports" element={<ReportsPage />} />
         </Route>

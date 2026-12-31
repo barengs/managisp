@@ -74,9 +74,8 @@ pub fn menu_required_module(menu_code: &str) -> Option<&'static str> {
         "r_users" | "r_profiles" | "r_quick_print" | "r_vouchers" | "r_reports" => Some("hotspot"),
         "r_ppp" => Some("pppoe"),
         "r_auto_isolir" => Some("auto_isolir"),
-        "finance" | "finance_types" | "finance_coa" | "finance_mapping" | "r_finance" => {
-            Some("finance")
-        }
+        "finance" | "finance_reports" | "finance_types" | "finance_coa" | "finance_mapping"
+        | "r_finance" => Some("finance"),
         "olts" | "r_olts" => Some("olt"),
         "vlans" | "r_vlans" => Some("vlan"),
         "notifications" => Some("notifications"),
