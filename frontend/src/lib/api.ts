@@ -523,6 +523,127 @@ export interface CashFlowStatementReport {
   wallets: CashFlowWalletRow[];
 }
 
+export interface RecurringExpenseItemDto {
+  id: number;
+  router_id: number | null;
+  name: string;
+  pattern: 'fixed' | 'variable' | 'prepaid';
+  expense_account_id: number;
+  expense_account_code: string;
+  expense_account_name: string;
+  payment_account_id: number;
+  payment_account_code: string;
+  payment_account_name: string;
+  prepaid_account_id: number | null;
+  prepaid_account_code: string | null;
+  prepaid_account_name: string | null;
+  default_amount: number;
+  total_amount: number | null;
+  total_months: number | null;
+  initial_journal_entry_id: number | null;
+  due_day: number;
+  start_period: string;
+  end_period: string | null;
+  execution_mode: 'manual' | 'auto';
+  notes: string;
+  active: boolean;
+  created_by: string;
+  is_due_in_period: boolean;
+  due_date_in_period: string;
+  suggested_amount: number;
+  period_status: 'not_due' | 'pending' | 'posted' | 'skipped';
+  period_log_id: number | null;
+  period_actual_amount: number | null;
+  period_entry_date: string | null;
+  period_journal_entry_id: number | null;
+  period_journal_number: string | null;
+  period_notes: string | null;
+  period_executed_by: string | null;
+  amortized_months: number;
+  amortized_amount: number;
+  remaining_prepaid_amount: number;
+}
+
+export interface RecurringExpenseSummaryDto {
+  period_key: string;
+  total_templates: number;
+  active_templates: number;
+  due_count: number;
+  posted_count: number;
+  pending_count: number;
+  skipped_count: number;
+  scheduled_monthly_total: number;
+  posted_total: number;
+  pending_total: number;
+}
+
+export interface RecurringOverviewResponse {
+  period_key: string;
+  summary: RecurringExpenseSummaryDto;
+  items: RecurringExpenseItemDto[];
+}
+
+export interface FinancialKpisDto {
+  total_revenue: number;
+  prev_revenue: number;
+  revenue_change_pct: number | null;
+  total_expense: number;
+  prev_expense: number;
+  expense_change_pct: number | null;
+  net_profit: number;
+  prev_net_profit: number;
+  profit_change_pct: number | null;
+  profit_margin_pct: number | null;
+  expense_ratio_pct: number | null;
+  total_cash_balance: number;
+  total_receivables: number;
+  prepaid_balance: number;
+  scheduled_monthly_recurring: number;
+}
+
+export interface MonthlyTrendPoint {
+  period_key: string;
+  label: string;
+  revenue: number;
+  expense: number;
+  net_profit: number;
+  cash_inflow: number;
+  cash_outflow: number;
+}
+
+export interface CategoryBreakdownRow {
+  account_id: number;
+  code: string;
+  name: string;
+  amount: number;
+  share_pct: number;
+}
+
+export interface CashHealthDto {
+  period_inflow: number;
+  period_outflow: number;
+  net_cash_flow: number;
+  operating_cash_flow: number;
+  avg_monthly_expense: number;
+  runway_months: number | null;
+  status: 'sehat' | 'waspada' | 'kritis';
+}
+
+export interface FinancialStatisticsReport {
+  start_date: string;
+  end_date: string;
+  prev_start_date: string;
+  prev_end_date: string;
+  months_count: number;
+  kpis: FinancialKpisDto;
+  monthly_trend: MonthlyTrendPoint[];
+  revenue_breakdown: CategoryBreakdownRow[];
+  expense_breakdown: CategoryBreakdownRow[];
+  cash_wallets: AccountBalanceRow[];
+  cash_health: CashHealthDto;
+  recurring_status: RecurringExpenseSummaryDto;
+}
+
 export interface AccountingPeriod {
   id: number;
   period_key: string;

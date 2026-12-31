@@ -40,11 +40,12 @@ import {
   TablePagination,
   usePagination,
 } from '../components';
+import { RecurringExpensesTab } from '../components/RecurringExpensesTab';
 import { useAppDispatch, useAppSelector } from '../store';
 import { fetchFinanceOverview } from '../store/financeSlice';
 import { fetchRouters, setSelectedRouterId } from '../store/routersSlice';
 
-type FinanceTab = 'customers' | 'invoices' | 'journal';
+type FinanceTab = 'customers' | 'invoices' | 'journal' | 'recurring';
 
 const MANUAL_JOURNAL_SOURCES = new Set([
   'manual_income',
@@ -534,6 +535,7 @@ export const FinancePage: React.FC = () => {
                   ['customers', 'Pelanggan & Tunggakan'],
                   ['invoices', 'Invoice & Bayar'],
                   ['journal', 'Transaksi & Kas'],
+                  ['recurring', 'Beban Berulang'],
                 ] as [FinanceTab, string][]
               ).map(([k, label]) => (
                 <button
@@ -1787,6 +1789,18 @@ export const FinancePage: React.FC = () => {
             </form>
           </Modal>
         </div>
+      )}
+
+      {/* TAB 4: BEBAN BERULANG & AMORTISASI BIAYA DIBAYAR DI MUKA */}
+      {tab === 'recurring' && (
+        <RecurringExpensesTab
+          accounts={accounts}
+          routerId={selectedRid}
+          currency={currency}
+          onChanged={() => load()}
+          onMessage={(m) => setMsg(m)}
+          onError={(e) => setErrMsg(e)}
+        />
       )}
 
       {/* MODAL CATAT PEMBAYARAN PELANGGAN */}
