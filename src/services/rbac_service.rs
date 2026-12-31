@@ -182,6 +182,7 @@ fn default_menus() -> &'static [(&'static str, &'static str, &'static str, &'sta
         ("olts", "OLT Multi-Vendor", "Manajemen", "/olts", "Cable", 20),
         ("vlans", "Monitoring VLAN", "Manajemen", "/vlans", "Network", 30),
         ("finance", "Transaksi Keuangan", "Manajemen", "/finance", "Wallet", 40),
+        ("finance_reports", "Laporan Keuangan", "Manajemen", "/finance/reports", "BarChart3", 45),
         ("rbac", "User, Menu & Role Matrix", "Manajemen", "/rbac", "UserCog", 50),
         ("notifications", "Setting WA & Telegram", "Manajemen", "/notifications", "MessageSquare", 55),
         ("subscription", "Langganan & Paket", "Manajemen", "/subscription", "CreditCard", 58),
@@ -210,7 +211,9 @@ fn preset_allow(role_slug: &str, menu_code: &str) -> (bool, bool, bool, bool) {
     match role_slug {
         "admin" => (true, true, true, true),
         "kasir" => match menu_code {
-            "sessions" | "r_dashboard" | "r_ppp" | "r_reports" => (true, false, false, false),
+            "sessions" | "r_dashboard" | "r_ppp" | "r_reports" | "finance_reports" => {
+                (true, false, false, false)
+            }
             "finance" | "finance_types" | "finance_coa" | "finance_mapping" | "r_finance"
             | "r_quick_print" | "r_vouchers" => (true, true, true, false),
             _ => (false, false, false, false),
@@ -313,8 +316,11 @@ pub async fn ensure_default_rbac_for_tenant(db: &DatabaseConnection, tenant_id: 
     let roles_with_any: HashSet<i32> = perm_keys.iter().map(|&(rid, _)| rid).collect();
 
     for (slug, role) in &role_map {
-        let is_default_seeded_role =
-            slug == "admin" || slug == "noc" || slug == "teknisi" || !roles_with_any.contains(&role.id);
+        let is_default_seeded_role = slug == "admin"
+            || slug == "kasir"
+            || slug == "noc"
+            || slug == "teknisi"
+            || !roles_with_any.contains(&role.id);
         if !is_default_seeded_role {
             continue;
         }
@@ -448,9 +454,11 @@ mod tests {
     fn default_role_matrix_grants_full_access_to_admin_and_scopes_kasir_noc() {
         assert_eq!(preset_allow("admin", "rbac"), (true, true, true, true));
         assert_eq!(preset_allow("kasir", "finance"), (true, true, true, false));
+        assert_eq!(preset_allow("kasir", "finance_reports"), (true, false, false, false));
         assert_eq!(preset_allow("kasir", "rbac"), (false, false, false, false));
         assert_eq!(preset_allow("noc", "olts"), (true, true, true, true));
         assert_eq!(preset_allow("noc", "finance"), (false, false, false, false));
+        assert_eq!(preset_allow("noc", "finance_reports"), (false, false, false, false));
         assert_eq!(preset_allow("teknisi", "vlans"), (true, false, true, false));
     }
 

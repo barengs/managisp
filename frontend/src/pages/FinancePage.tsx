@@ -1,15 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import {
-  ArrowLeftRight,
-  BookOpen,
+  BarChart3,
   CheckCircle2,
   CreditCard,
   Download,
+  Eye,
   FileText,
   Gift,
-  Lock,
   Paperclip,
+  Pencil,
   Percent,
   Plus,
   Printer,
@@ -19,7 +19,6 @@ import {
   Settings,
   ShieldAlert,
   Ticket,
-  Unlock,
   Users,
   Wallet,
   X,
@@ -29,8 +28,9 @@ import {
   CustomerFinanceRow,
   CustomerPayment,
   formatCurrency,
-  LedgerLineRow,
+  JournalEntryDto,
 } from '../lib/api';
+import { downloadCsv } from '../lib/financeExport';
 import {
   AlertBanner,
   Modal,
@@ -44,8 +44,36 @@ import { useAppDispatch, useAppSelector } from '../store';
 import { fetchFinanceOverview } from '../store/financeSlice';
 import { fetchRouters, setSelectedRouterId } from '../store/routersSlice';
 
-type FinanceTab = 'customers' | 'invoices' | 'journal' | 'reports';
-type ReportView = 'pnl' | 'balance' | 'ledger' | 'closing';
+type FinanceTab = 'customers' | 'invoices' | 'journal';
+
+const MANUAL_JOURNAL_SOURCES = new Set([
+  'manual_income',
+  'manual_expense',
+  'cash_transfer',
+  'custom',
+  'by_code',
+  'trx_income',
+  'trx_expense',
+  'trx_transfer',
+  'trx_adjustment',
+]);
+
+const JOURNAL_SOURCE_LABELS: Record<string, string> = {
+  manual_income: 'Pemasukan Manual',
+  manual_expense: 'Pengeluaran Manual',
+  cash_transfer: 'Transfer Antar Kas',
+  by_code: 'Transaksi Berkode',
+  trx_income: 'Pemasukan',
+  trx_expense: 'Pengeluaran',
+  trx_transfer: 'Transfer',
+  trx_adjustment: 'Penyesuaian',
+  ppp_invoice: 'Invoice PPPoE',
+  ppp_payment: 'Pembayaran PPPoE',
+  saldo_auto_deduct: 'Auto Potong Saldo',
+  hotspot_sale: 'Voucher Hotspot',
+  reversal: 'Jurnal Pembalik',
+  custom: 'Jurnal Manual',
+};
 
 function todayStr(): string {
   const d = new Date();
@@ -88,7 +116,6 @@ export const FinancePage: React.FC = () => {
   const setSelectedRid = (rid: number) => dispatch(setSelectedRouterId(rid));
 
   const [tab, setTab] = useState<FinanceTab>('customers');
-  const [reportView, setReportView] = useState<ReportView>('pnl');
 
   const {
     accounts,
@@ -98,16 +125,20 @@ export const FinancePage: React.FC = () => {
     invoices,
     payments,
     journals,
-    periods,
     cashSummary,
     pnlReport,
-    balanceReport,
   } = useAppSelector((s) => s.finance);
-  const [ledgerRows, setLedgerRows] = useState<LedgerLineRow[]>([]);
 
   const [startDate, setStartDate] = useState(monthStartStr());
   const [endDate, setEndDate] = useState(todayStr());
-  const [ledgerAccountId, setLedgerAccountId] = useState<number>(0);
+
+  const [jrnSearch, setJrnSearch] = useState('');
+  const [jrnSourceFilter, setJrnSourceFilter] = useState('all');
+  const [jrnStatusFilter, setJrnStatusFilter] = useState<'all' | 'posted' | 'voided'>('all');
+  const [detailJrn, setDetailJrn] = useState<JournalEntryDto | null>(null);
+  const [voidTarget, setVoidTarget] = useState<JournalEntryDto | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [editingJrn, setEditingJrn] = useState<JournalEntryDto | null>(null);
 
   const [searchText, setSearchText] = useState('');
   const [custFilter, setCustFilter] = useState<
@@ -171,8 +202,6 @@ export const FinancePage: React.FC = () => {
     attachment_filename: '',
   });
 
-  const [closePeriodInput, setClosePeriodInput] = useState(currentPeriodKey());
-
   useEffect(() => {
     if (routerId) dispatch(setSelectedRouterId(Number(routerId)));
   }, [routerId, dispatch]);
@@ -186,29 +215,14 @@ export const FinancePage: React.FC = () => {
     const activeRid = selectedRid || (routerId ? Number(routerId) : rList[0]?.id || 0);
     if (!selectedRid && activeRid) dispatch(setSelectedRouterId(activeRid));
 
-    const res = await dispatch(
+    await dispatch(
       fetchFinanceOverview({ routerId: activeRid, startDate, endDate }),
     ).unwrap();
-
-    if (!ledgerAccountId && res.accounts.length > 0) {
-      const firstPosting = res.accounts.find((a) => !a.is_header);
-      if (firstPosting) setLedgerAccountId(firstPosting.id);
-    }
   };
 
   useEffect(() => {
     load().catch((e) => setErrMsg(typeof e === 'string' ? e : 'Gagal memuat data keuangan'));
   }, [selectedRid, startDate, endDate]);
-
-  useEffect(() => {
-    if (tab === 'reports' && reportView === 'ledger' && ledgerAccountId) {
-      api<LedgerLineRow[]>(
-        `/api/finance/reports/ledger?account_id=${ledgerAccountId}&start_date=${startDate}&end_date=${endDate}`,
-      )
-        .then(setLedgerRows)
-        .catch(() => {});
-    }
-  }, [tab, reportView, ledgerAccountId, startDate, endDate]);
 
   const activeRouter = routers.find((r) => r.id === selectedRid);
   const currency = 'Rp';
@@ -288,11 +302,61 @@ export const FinancePage: React.FC = () => {
     });
   }, [customers, searchText, custFilter]);
 
+  const cashAccountIds = useMemo(() => new Set(cashAccounts.map((a) => a.id)), [cashAccounts]);
+
+  const dailyCashSummary = useMemo(() => {
+    const today = todayStr();
+    let inflowToday = 0;
+    let outflowToday = 0;
+    let txCountToday = 0;
+    for (const j of journals) {
+      if (j.entry_date !== today) continue;
+      let touchesCash = false;
+      for (const l of j.lines) {
+        if (cashAccountIds.has(l.account_id)) {
+          touchesCash = true;
+          inflowToday += l.debit;
+          outflowToday += l.credit;
+        }
+      }
+      if (touchesCash) txCountToday += 1;
+    }
+    return {
+      today,
+      inflowToday,
+      outflowToday,
+      netToday: inflowToday - outflowToday,
+      txCountToday,
+    };
+  }, [journals, cashAccountIds]);
+
+  const filteredJournals = useMemo(() => {
+    const q = jrnSearch.trim().toLowerCase();
+    return journals.filter((j) => {
+      if (jrnSourceFilter !== 'all' && j.source_type !== jrnSourceFilter) return false;
+      if (jrnStatusFilter !== 'all' && j.status !== jrnStatusFilter) return false;
+      if (!q) return true;
+      const accHit = j.lines.some(
+        (l) =>
+          l.account_code.toLowerCase().includes(q) ||
+          l.account_name.toLowerCase().includes(q) ||
+          (l.memo || '').toLowerCase().includes(q),
+      );
+      return (
+        j.entry_number.toLowerCase().includes(q) ||
+        j.description.toLowerCase().includes(q) ||
+        j.created_by.toLowerCase().includes(q) ||
+        (j.transaction_type_code || '').toLowerCase().includes(q) ||
+        j.source_type.toLowerCase().includes(q) ||
+        accHit
+      );
+    });
+  }, [journals, jrnSearch, jrnSourceFilter, jrnStatusFilter]);
+
   const customersPagination = usePagination(filteredCustomers, 10);
   const invoicesPagination = usePagination(invoices, 10);
   const paymentsPagination = usePagination(payments, 10);
-  const journalsPagination = usePagination(journals, 10);
-  const ledgerPagination = usePagination(ledgerRows, 10);
+  const journalsPagination = usePagination(filteredJournals, 10);
 
   // Live billing breakdown grouped by PPPoE Secret package for the Generate Invoice modal
   const billingPackageSummary = useMemo(() => {
@@ -369,30 +433,78 @@ export const FinancePage: React.FC = () => {
   };
 
   const handleExportJournalCsv = () => {
-    const rows = [
-      ['No Jurnal', 'Tanggal', 'Periode', 'Sumber', 'Status', 'Deskripsi', 'Akun', 'Debit', 'Kredit', 'Petugas'].join(','),
-      ...journals.flatMap((j) =>
-        j.lines.map((l) =>
-          [
-            j.entry_number,
-            j.entry_date,
-            j.period_key,
-            j.source_type,
-            j.status,
-            `"${j.description.replace(/"/g, '""')}"`,
-            `"${l.account_code} ${l.account_name}"`,
-            l.debit,
-            l.credit,
-            j.created_by,
-          ].join(','),
-        ),
+    downloadCsv(
+      `transaksi-keuangan-${startDate}-${endDate}.csv`,
+      ['No Jurnal', 'Tanggal', 'Periode', 'Sumber', 'Kode Trx', 'Status', 'Deskripsi', 'Kode Akun', 'Nama Akun', 'Debit', 'Kredit', 'Petugas'],
+      filteredJournals.flatMap((j) =>
+        j.lines.map((l) => [
+          j.entry_number,
+          j.entry_date,
+          j.period_key,
+          JOURNAL_SOURCE_LABELS[j.source_type] || j.source_type,
+          j.transaction_type_code || '',
+          j.status,
+          j.description,
+          l.account_code,
+          l.account_name,
+          l.debit,
+          l.credit,
+          j.created_by,
+        ]),
       ),
-    ];
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `jurnal-keuangan-${startDate}-${endDate}.csv`;
-    a.click();
+    );
+  };
+
+  const openEditJournal = (j: JournalEntryDto) => {
+    setEditingJrn(j);
+    const firstDebit = j.lines.find((l) => l.debit > 0);
+    const firstCredit = j.lines.find((l) => l.credit > 0);
+    if (j.transaction_type_code) {
+      setJrnForm({
+        mode: 'by_code',
+        transaction_code: j.transaction_type_code,
+        entry_date: j.entry_date,
+        cash_account_id: cashAccounts[0] ? String(cashAccounts[0].id) : '',
+        target_account_id: expenseAccounts[0] ? String(expenseAccounts[0].id) : '',
+        amount: String(j.total_amount),
+        description: j.description,
+        attachment_filename: j.attachment_filename || '',
+      });
+    } else if (j.source_type === 'manual_income') {
+      setJrnForm({
+        mode: 'manual_income',
+        transaction_code: '',
+        entry_date: j.entry_date,
+        cash_account_id: firstDebit ? String(firstDebit.account_id) : '',
+        target_account_id: firstCredit ? String(firstCredit.account_id) : '',
+        amount: String(j.total_amount),
+        description: j.description,
+        attachment_filename: j.attachment_filename || '',
+      });
+    } else if (j.source_type === 'cash_transfer') {
+      setJrnForm({
+        mode: 'cash_transfer',
+        transaction_code: '',
+        entry_date: j.entry_date,
+        cash_account_id: firstCredit ? String(firstCredit.account_id) : '',
+        target_account_id: firstDebit ? String(firstDebit.account_id) : '',
+        amount: String(j.total_amount),
+        description: j.description,
+        attachment_filename: j.attachment_filename || '',
+      });
+    } else {
+      setJrnForm({
+        mode: 'manual_expense',
+        transaction_code: '',
+        entry_date: j.entry_date,
+        cash_account_id: firstCredit ? String(firstCredit.account_id) : '',
+        target_account_id: firstDebit ? String(firstDebit.account_id) : '',
+        amount: String(j.total_amount),
+        description: j.description,
+        attachment_filename: j.attachment_filename || '',
+      });
+    }
+    setShowJrnForm(true);
   };
 
   return (
@@ -421,8 +533,7 @@ export const FinancePage: React.FC = () => {
                 [
                   ['customers', 'Pelanggan & Tunggakan'],
                   ['invoices', 'Invoice & Bayar'],
-                  ['journal', 'Jurnal & Kas'],
-                  ['reports', 'Laporan Akuntansi'],
+                  ['journal', 'Transaksi & Kas'],
                 ] as [FinanceTab, string][]
               ).map(([k, label]) => (
                 <button
@@ -436,6 +547,12 @@ export const FinancePage: React.FC = () => {
                 </button>
               ))}
             </div>
+            <Link
+              to={routerId ? `/r/${routerId}/finance/reports` : '/finance/reports'}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-950/70 hover:bg-sky-900/70 border border-sky-800/70 text-sky-300 text-xs font-medium"
+            >
+              <BarChart3 className="w-3.5 h-3.5" /> Laporan Keuangan
+            </Link>
             <button
               onClick={() => load().catch((e) => setErrMsg(typeof e === 'string' ? e : 'Gagal memuat'))}
               className="flex items-center gap-1 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer"
@@ -968,16 +1085,53 @@ export const FinancePage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: JURNAL AKUNTANSI & BUKU KAS */}
+      {/* TAB 3: TRANSAKSI KEUANGAN & BUKU KAS */}
       {tab === 'journal' && (
         <div className="space-y-5">
+          {/* Ringkasan Kas Harian */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="bg-slate-900 border border-emerald-900/60 rounded-xs p-3.5">
+              <div className="text-slate-400">Kas Masuk Hari Ini ({dailyCashSummary.today})</div>
+              <div className="text-base font-bold text-emerald-400 font-mono mt-1">
+                {formatCurrency(dailyCashSummary.inflowToday, currency)}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                {dailyCashSummary.txCountToday} transaksi kas tercatat
+              </div>
+            </div>
+            <div className="bg-slate-900 border border-rose-900/60 rounded-xs p-3.5">
+              <div className="text-slate-400">Kas Keluar Hari Ini ({dailyCashSummary.today})</div>
+              <div className="text-base font-bold text-rose-400 font-mono mt-1">
+                {formatCurrency(dailyCashSummary.outflowToday, currency)}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Pengeluaran &amp; transfer keluar
+              </div>
+            </div>
+            <div className="bg-slate-900 border border-sky-900/60 rounded-xs p-3.5">
+              <div className="text-slate-400">Arus Kas Bersih Hari Ini</div>
+              <div className={`text-base font-bold font-mono mt-1 ${dailyCashSummary.netToday >= 0 ? 'text-sky-300' : 'text-rose-300'}`}>
+                {dailyCashSummary.netToday >= 0 ? '+' : ''}
+                {formatCurrency(dailyCashSummary.netToday, currency)}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Masuk dikurangi keluar hari ini</div>
+            </div>
+            <div className="bg-slate-900 border border-slate-800 rounded-xs p-3.5">
+              <div className="text-slate-400">Total Saldo Kas &amp; Bank</div>
+              <div className="text-base font-bold text-white font-mono mt-1">
+                {formatCurrency(cashSummary?.total_cash_balance || 0, currency)}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Akumulasi seluruh dompet kas</div>
+            </div>
+          </div>
+
           {/* Saldo Dompet Kas & Bank */}
           {cashSummary && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
               {cashSummary.wallets.map((w) => (
-                <div key={w.account_id} className="bg-slate-900 border border-slate-800 rounded-xs p-3.5">
+                <div key={w.account_id} className="bg-slate-900/70 border border-slate-800 rounded-xs p-3">
                   <div className="text-slate-400">{w.code} — {w.name}</div>
-                  <div className="text-base font-bold text-white mt-1">
+                  <div className="text-sm font-bold text-white font-mono mt-1">
                     {formatCurrency(w.balance, currency)}
                   </div>
                 </div>
@@ -985,10 +1139,40 @@ export const FinancePage: React.FC = () => {
             </div>
           )}
 
-          {/* Filter & Action */}
+          {/* Filter, Cari & Action */}
           <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-slate-400">Periode:</span>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
+                <input
+                  type="text"
+                  placeholder="Cari uraian, no jurnal, kode, akun..."
+                  value={jrnSearch}
+                  onChange={(e) => setJrnSearch(e.target.value)}
+                  className="pl-8 pr-3 py-1.5 w-56 rounded-xs bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <select
+                value={jrnSourceFilter}
+                onChange={(e) => setJrnSourceFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
+              >
+                <option value="all">Semua Kategori</option>
+                {Object.entries(JOURNAL_SOURCE_LABELS).map(([k, lbl]) => (
+                  <option key={k} value={k}>
+                    {lbl}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={jrnStatusFilter}
+                onChange={(e) => setJrnStatusFilter(e.target.value as typeof jrnStatusFilter)}
+                className="px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
+              >
+                <option value="all">Semua Status</option>
+                <option value="posted">Posted</option>
+                <option value="voided">Voided</option>
+              </select>
               <input
                 type="date"
                 value={startDate}
@@ -1016,13 +1200,17 @@ export const FinancePage: React.FC = () => {
                   const defaultCash = cashAccounts[0] ? String(cashAccounts[0].id) : '';
                   const defaultExp = expenseAccounts[0] ? String(expenseAccounts[0].id) : '';
                   const defaultCode = activeTransactionTypes[0]?.code || '';
-                  setJrnForm((f) => ({
-                    ...f,
+                  setEditingJrn(null);
+                  setJrnForm({
                     mode: 'by_code',
-                    transaction_code: f.transaction_code || defaultCode,
-                    cash_account_id: f.cash_account_id || defaultCash,
-                    target_account_id: f.target_account_id || defaultExp,
-                  }));
+                    transaction_code: defaultCode,
+                    entry_date: todayStr(),
+                    cash_account_id: defaultCash,
+                    target_account_id: defaultExp,
+                    amount: '',
+                    description: '',
+                    attachment_filename: '',
+                  });
                   setShowJrnForm(true);
                 }}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer"
@@ -1034,9 +1222,16 @@ export const FinancePage: React.FC = () => {
 
           <Modal
             open={showJrnForm}
-            onClose={() => setShowJrnForm(false)}
-            title="Catat Transaksi Keuangan"
-            subtitle="Pilih Kode Transaksi untuk otomatis mengisi mapping COA Debit & Kredit, atau gunakan mode manual."
+            onClose={() => {
+              setShowJrnForm(false);
+              setEditingJrn(null);
+            }}
+            title={editingJrn ? `Edit Transaksi ${editingJrn.entry_number}` : 'Catat Transaksi Keuangan'}
+            subtitle={
+              editingJrn
+                ? 'Jika nominal/tanggal/akun diubah, sistem otomatis membuat jurnal pembalik & posting ulang agar audit tetap akurat.'
+                : 'Pilih Kode Transaksi untuk otomatis mengisi mapping COA Debit & Kredit, atau gunakan mode manual.'
+            }
             maxWidthClass="max-w-2xl"
           >
             <form
@@ -1065,16 +1260,25 @@ export const FinancePage: React.FC = () => {
                           description: jrnForm.description,
                           attachment_filename: jrnForm.attachment_filename || null,
                         };
-                  await api('/api/finance/journals', {
-                    method: 'POST',
-                    body: JSON.stringify(body),
-                  });
+                  if (editingJrn) {
+                    await api(`/api/finance/journals/${editingJrn.id}`, {
+                      method: 'PUT',
+                      body: JSON.stringify(body),
+                    });
+                    setMsg(`Transaksi ${editingJrn.entry_number} berhasil diperbarui.`);
+                  } else {
+                    await api('/api/finance/journals', {
+                      method: 'POST',
+                      body: JSON.stringify(body),
+                    });
+                    setMsg('Transaksi berhasil dibukukan dengan jurnal Debit = Kredit seimbang.');
+                  }
                   setShowJrnForm(false);
+                  setEditingJrn(null);
                   setJrnForm({ ...jrnForm, amount: '', description: '', attachment_filename: '' });
-                  setMsg('Transaksi berhasil dibukukan dengan jurnal Debit = Kredit seimbang.');
                   await load();
                 } catch (err: unknown) {
-                  setErrMsg(err instanceof Error ? err.message : 'Gagal membukukan transaksi');
+                  setErrMsg(err instanceof Error ? err.message : 'Gagal menyimpan transaksi');
                 }
               }}
               className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm"
@@ -1301,20 +1505,27 @@ export const FinancePage: React.FC = () => {
               </div>
 
               <div className="md:col-span-2 flex justify-end gap-2 pt-3 border-t border-slate-800">
-                <button type="button" onClick={() => setShowJrnForm(false)} className="px-4 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowJrnForm(false);
+                    setEditingJrn(null);
+                  }}
+                  className="px-4 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                >
                   Batal
                 </button>
                 <button type="submit" className="px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 font-semibold cursor-pointer">
-                  Posting ke Jurnal
+                  {editingJrn ? 'Simpan Perubahan' : 'Posting ke Jurnal'}
                 </button>
               </div>
             </form>
           </Modal>
 
-          {/* Tabel Jurnal Umum */}
+          {/* Tabel Transaksi Keuangan */}
           <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-hidden">
             <div className="p-3.5 border-b border-slate-800 flex items-center justify-between text-xs">
-              <span className="font-semibold text-sm text-white">Daftar Jurnal Transaksi Keuangan ({journals.length})</span>
+              <span className="font-semibold text-sm text-white">Daftar Transaksi Keuangan ({filteredJournals.length})</span>
               <span className="text-slate-400">
                 Halaman {journalsPagination.page} / {journalsPagination.totalPages} ({journalsPagination.pageSize} baris/hal)
               </span>
@@ -1326,7 +1537,7 @@ export const FinancePage: React.FC = () => {
                   <th className="p-3">No. Jurnal &amp; Tanggal</th>
                   <th className="p-3">Keterangan &amp; Rincian Akun (Debit / Kredit)</th>
                   <th className="p-3 text-right">Nilai</th>
-                  <th className="p-3">Status &amp; Audit</th>
+                  <th className="p-3">Status &amp; Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
@@ -1337,7 +1548,7 @@ export const FinancePage: React.FC = () => {
                       <div className="text-slate-400">{j.entry_date}</div>
                       <div className="flex flex-wrap gap-1 mt-1">
                         <span className="px-1.5 py-0.5 rounded-xs bg-slate-800 text-[10px] text-slate-300">
-                          {j.source_type}
+                          {JOURNAL_SOURCE_LABELS[j.source_type] || j.source_type}
                         </span>
                         {j.transaction_type_code && (
                           <span className="px-1.5 py-0.5 rounded-xs bg-sky-950 text-sky-300 border border-sky-800/60 font-mono text-[10px]">
@@ -1364,10 +1575,10 @@ export const FinancePage: React.FC = () => {
                         <div className="text-rose-400 mt-1">Alasan Void: {j.void_reason} (oleh {j.voided_by})</div>
                       )}
                     </td>
-                    <td className="p-3 align-top text-right font-semibold whitespace-nowrap">
+                    <td className="p-3 align-top text-right font-semibold whitespace-nowrap font-mono">
                       {formatCurrency(j.total_amount, currency)}
                     </td>
-                    <td className="p-3 align-top space-y-1.5">
+                    <td className="p-3 align-top space-y-1.5 whitespace-nowrap">
                       <div>
                         <span
                           className={`px-1.5 py-0.5 rounded-xs font-medium ${
@@ -1378,44 +1589,50 @@ export const FinancePage: React.FC = () => {
                         </span>
                       </div>
                       <div className="text-slate-400">Oleh: {j.created_by}</div>
-                      {j.attachment_filename && (
-                        <a
-                          href={`/api/uploads/${j.attachment_filename}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="flex items-center gap-1 text-amber-300 hover:underline"
-                        >
-                          <Paperclip className="w-3 h-3" /> Nota
-                        </a>
-                      )}
-                      {j.status === 'posted' && j.source_type !== 'reversal' && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         <button
-                          onClick={async () => {
-                            const reason = prompt(`Alasan koreksi / void jurnal ${j.entry_number}:`);
-                            if (reason === null) return;
-                            try {
-                              await api(`/api/finance/journals/${j.id}/void`, {
-                                method: 'POST',
-                                body: JSON.stringify({ reason }),
-                              });
-                              setMsg(`Jurnal ${j.entry_number} dibatalkan via jurnal pembalik.`);
-                              await load();
-                            } catch (err: unknown) {
-                              setErrMsg(err instanceof Error ? err.message : 'Gagal void jurnal');
-                            }
-                          }}
-                          className="flex items-center gap-1 text-rose-400 hover:underline cursor-pointer"
+                          onClick={() => setDetailJrn(j)}
+                          className="flex items-center gap-1 text-sky-400 hover:underline cursor-pointer"
                         >
-                          <RotateCcw className="w-3 h-3" /> Void / Balik
+                          <Eye className="w-3 h-3" /> Detail
                         </button>
-                      )}
+                        {j.attachment_filename && (
+                          <a
+                            href={`/api/uploads/${j.attachment_filename}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="flex items-center gap-1 text-amber-300 hover:underline"
+                          >
+                            <Paperclip className="w-3 h-3" /> Nota
+                          </a>
+                        )}
+                        {j.status === 'posted' && MANUAL_JOURNAL_SOURCES.has(j.source_type) && (
+                          <button
+                            onClick={() => openEditJournal(j)}
+                            className="flex items-center gap-1 text-emerald-400 hover:underline cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" /> Edit
+                          </button>
+                        )}
+                        {j.status === 'posted' && j.source_type !== 'reversal' && (
+                          <button
+                            onClick={() => {
+                              setVoidTarget(j);
+                              setVoidReason('');
+                            }}
+                            className="flex items-center gap-1 text-rose-400 hover:underline cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" /> Void
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
-                {journals.length === 0 && (
+                {filteredJournals.length === 0 && (
                   <tr>
                     <td colSpan={4} className="p-6 text-center text-slate-500">
-                      Belum ada entri jurnal pada rentang tanggal ini.
+                      Belum ada transaksi yang sesuai filter pada rentang tanggal ini.
                     </td>
                   </tr>
                 )}
@@ -1433,291 +1650,142 @@ export const FinancePage: React.FC = () => {
               onPageSizeChange={journalsPagination.setPageSize}
             />
           </div>
-        </div>
-      )}
 
-      {/* TAB 4: LAPORAN AKUNTANSI, TUTUP BUKU & COA */}
-      {tab === 'reports' && (
-        <div className="space-y-5">
-          <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
-            <div className="flex gap-1 bg-slate-950 p-1 rounded-xs border border-slate-800">
-              {(
-                [
-                  ['pnl', 'Laba Rugi'],
-                  ['balance', 'Neraca (Balance Sheet)'],
-                  ['ledger', 'Buku Besar (Ledger)'],
-                  ['closing', 'Tutup Buku Periode'],
-                ] as [ReportView, string][]
-              ).map(([v, lbl]) => (
-                <button
-                  key={v}
-                  onClick={() => setReportView(v)}
-                  className={`px-3 py-1.5 rounded-xs cursor-pointer ${
-                    reportView === v ? 'bg-sky-600 text-white font-medium' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
-              />
-              <span>s/d</span>
-              <input
-                type="date"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
-              />
-              <button
-                onClick={() => window.print()}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" /> Cetak Laporan
-              </button>
-            </div>
-          </div>
-
-          {reportView === 'pnl' && pnlReport && (
-            <div className="bg-slate-900 border border-slate-800 rounded-xs p-6 space-y-5 text-sm">
-              <div className="border-b border-slate-800 pb-3">
-                <h2 className="text-lg font-bold">Laporan Laba Rugi (Profit &amp; Loss)</h2>
-                <p className="text-xs text-slate-400">Periode {pnlReport.start_date} s/d {pnlReport.end_date}</p>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div>
-                  <h3 className="font-semibold text-emerald-400 mb-2">Pendapatan (Revenue)</h3>
-                  <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs">
-                    {pnlReport.revenues.map((r) => (
-                      <div key={r.account_id} className="flex justify-between p-2.5 text-xs">
-                        <span>{r.code} — {r.name}</span>
-                        <span className="font-mono">{formatCurrency(r.balance, currency)}</span>
-                      </div>
-                    ))}
-                    <div className="flex justify-between p-2.5 text-xs font-bold bg-slate-950">
-                      <span>Total Pendapatan</span>
-                      <span className="text-emerald-300">{formatCurrency(pnlReport.total_revenue, currency)}</span>
-                    </div>
-                  </div>
-                </div>
-                <div>
-                  <h3 className="font-semibold text-rose-400 mb-2">Beban &amp; Pengeluaran (Expense)</h3>
-                  <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs">
-                    {pnlReport.expenses.map((r) => (
-                      <div key={r.account_id} className="flex justify-between p-2.5 text-xs">
-                        <span>{r.code} — {r.name}</span>
-                        <span className="font-mono">{formatCurrency(r.balance, currency)}</span>
-                      </div>
-                    ))}
-                    <div className="flex justify-between p-2.5 text-xs font-bold bg-slate-950">
-                      <span>Total Beban</span>
-                      <span className="text-rose-300">{formatCurrency(pnlReport.total_expense, currency)}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div className="p-4 rounded-xs bg-slate-950 border border-slate-800 flex items-center justify-between">
-                <span className="font-bold text-base">Laba / Rugi Bersih (Net Profit)</span>
-                <span className={`text-xl font-bold ${pnlReport.net_profit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                  {formatCurrency(pnlReport.net_profit, currency)}
-                </span>
-              </div>
-            </div>
-          )}
-
-          {reportView === 'balance' && balanceReport && (
-            <div className="bg-slate-900 border border-slate-800 rounded-xs p-6 space-y-5 text-sm">
-              <div className="border-b border-slate-800 pb-3 flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-bold">Neraca Posisi Keuangan (Balance Sheet)</h2>
-                  <p className="text-xs text-slate-400">Per tanggal {balanceReport.as_of_date}</p>
-                </div>
-                <span
-                  className={`px-2.5 py-1 rounded-xs text-xs font-semibold ${
-                    balanceReport.is_balanced ? 'bg-emerald-950 text-emerald-300' : 'bg-rose-950 text-rose-300'
-                  }`}
-                >
-                  {balanceReport.is_balanced ? 'SEIMBANG (Aset = Kewajiban + Ekuitas)' : 'TIDAK SEIMBANG'}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div>
-                  <h3 className="font-semibold text-sky-400 mb-2">Aset (Assets)</h3>
-                  <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs">
-                    {balanceReport.assets.map((r) => (
-                      <div key={r.account_id} className="flex justify-between p-2.5 text-xs">
-                        <span>{r.code} — {r.name}</span>
-                        <span className="font-mono">{formatCurrency(r.balance, currency)}</span>
-                      </div>
-                    ))}
-                    <div className="flex justify-between p-2.5 text-xs font-bold bg-slate-950">
-                      <span>Total Aset</span>
-                      <span className="text-sky-300">{formatCurrency(balanceReport.total_assets, currency)}</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="space-y-4">
+          {/* Modal Detail Transaksi */}
+          <Modal
+            open={Boolean(detailJrn)}
+            onClose={() => setDetailJrn(null)}
+            title={detailJrn ? `Detail Transaksi ${detailJrn.entry_number}` : ''}
+            subtitle={detailJrn ? `${detailJrn.entry_date} • ${JOURNAL_SOURCE_LABELS[detailJrn.source_type] || detailJrn.source_type}` : ''}
+            maxWidthClass="max-w-xl"
+          >
+            {detailJrn && (
+              <div className="space-y-4 text-xs">
+                <div className="grid grid-cols-2 gap-3 bg-slate-950 border border-slate-800 rounded-xs p-3">
                   <div>
-                    <h3 className="font-semibold text-amber-400 mb-2">Kewajiban (Liabilities)</h3>
-                    <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs">
-                      {balanceReport.liabilities.map((r) => (
-                        <div key={r.account_id} className="flex justify-between p-2.5 text-xs">
-                          <span>{r.code} — {r.name}</span>
-                          <span className="font-mono">{formatCurrency(r.balance, currency)}</span>
-                        </div>
-                      ))}
-                    </div>
+                    <div className="text-slate-400">Status</div>
+                    <div className="font-semibold text-white uppercase mt-0.5">{detailJrn.status}</div>
                   </div>
                   <div>
-                    <h3 className="font-semibold text-emerald-400 mb-2">Ekuitas (Equity &amp; Laba Berjalan)</h3>
-                    <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs">
-                      {balanceReport.equities.map((r) => (
-                        <div key={r.account_id} className="flex justify-between p-2.5 text-xs">
-                          <span>{r.code} — {r.name}</span>
-                          <span className="font-mono">{formatCurrency(r.balance, currency)}</span>
-                        </div>
-                      ))}
-                      <div className="flex justify-between p-2.5 text-xs text-emerald-300">
-                        <span>Laba / Rugi Berjalan</span>
-                        <span className="font-mono">{formatCurrency(balanceReport.current_net_profit, currency)}</span>
-                      </div>
-                      <div className="flex justify-between p-2.5 text-xs font-bold bg-slate-950">
-                        <span>Total Kewajiban + Ekuitas</span>
-                        <span>{formatCurrency(balanceReport.total_liabilities_and_equity, currency)}</span>
-                      </div>
-                    </div>
+                    <div className="text-slate-400">Petugas</div>
+                    <div className="text-white mt-0.5">{detailJrn.created_by}</div>
                   </div>
+                  <div className="col-span-2">
+                    <div className="text-slate-400">Keterangan</div>
+                    <div className="text-white mt-0.5">{detailJrn.description}</div>
+                  </div>
+                  {detailJrn.void_reason && (
+                    <div className="col-span-2 text-rose-300">
+                      Void oleh {detailJrn.voided_by}: {detailJrn.void_reason}
+                    </div>
+                  )}
                 </div>
-              </div>
-            </div>
-          )}
-
-          {reportView === 'ledger' && (
-            <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
-              <div className="flex items-center gap-3 text-sm">
-                <BookOpen className="w-4 h-4 text-sky-400" />
-                <span className="font-semibold">Pilih Akun Buku Besar:</span>
-                <select
-                  value={ledgerAccountId}
-                  onChange={(e) => setLedgerAccountId(Number(e.target.value))}
-                  className="px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700 text-xs"
-                >
-                  {accounts.filter((a) => !a.is_header).map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.code} — {a.name} ({a.account_type})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="border border-slate-800 rounded-xs overflow-hidden">
-                <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
-                    <tr>
-                      <th className="p-2.5">Tanggal</th>
-                      <th className="p-2.5">No. Jurnal</th>
-                      <th className="p-2.5">Uraian</th>
-                      <th className="p-2.5 text-right">Debit</th>
-                      <th className="p-2.5 text-right">Kredit</th>
-                      <th className="p-2.5 text-right">Saldo Berjalan</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {ledgerPagination.paginatedItems.map((l, idx) => (
-                      <tr key={`${l.entry_id}-${idx}`}>
-                        <td className="p-2.5">{l.entry_date}</td>
-                        <td className="p-2.5 font-mono">{l.entry_number}</td>
-                        <td className="p-2.5">{l.description}</td>
-                        <td className="p-2.5 text-right font-mono">{l.debit > 0 ? formatCurrency(l.debit, currency) : '—'}</td>
-                        <td className="p-2.5 text-right font-mono">{l.credit > 0 ? formatCurrency(l.credit, currency) : '—'}</td>
-                        <td className="p-2.5 text-right font-mono font-semibold">
-                          {formatCurrency(l.running_balance, currency)}
-                        </td>
-                      </tr>
-                    ))}
-                    {ledgerRows.length === 0 && (
+                <div className="border border-slate-800 rounded-xs overflow-hidden">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
                       <tr>
-                        <td colSpan={6} className="p-6 text-center text-slate-500">
-                          Belum ada mutasi pada akun ini di rentang tanggal terpilih.
-                        </td>
+                        <th className="p-2.5">Akun COA</th>
+                        <th className="p-2.5 text-right">Debit</th>
+                        <th className="p-2.5 text-right">Kredit</th>
                       </tr>
-                    )}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {detailJrn.lines.map((l) => (
+                        <tr key={l.id}>
+                          <td className="p-2.5">
+                            <span className="font-mono text-slate-400 mr-1.5">{l.account_code}</span>
+                            {l.account_name}
+                          </td>
+                          <td className="p-2.5 text-right font-mono text-emerald-300">
+                            {l.debit > 0 ? formatCurrency(l.debit, currency) : '—'}
+                          </td>
+                          <td className="p-2.5 text-right font-mono text-sky-300">
+                            {l.credit > 0 ? formatCurrency(l.credit, currency) : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-                <TablePagination
-                  page={ledgerPagination.page}
-                  pageSize={ledgerPagination.pageSize}
-                  totalItems={ledgerPagination.totalItems}
-                  totalPages={ledgerPagination.totalPages}
-                  startItem={ledgerPagination.startItem}
-                  endItem={ledgerPagination.endItem}
-                  onPageChange={ledgerPagination.setPage}
-                  onPageSizeChange={ledgerPagination.setPageSize}
-                />
+                <div className="flex items-center justify-between pt-2">
+                  {detailJrn.attachment_filename ? (
+                    <a
+                      href={`/api/uploads/${detailJrn.attachment_filename}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-1.5 text-amber-300 hover:underline"
+                    >
+                      <Paperclip className="w-3.5 h-3.5" /> Lihat Lampiran Nota
+                    </a>
+                  ) : (
+                    <span className="text-slate-500">Tanpa lampiran</span>
+                  )}
+                  <button
+                    onClick={() => setDetailJrn(null)}
+                    className="px-4 py-1.5 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </Modal>
 
-          {reportView === 'closing' && (
-            <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4 max-w-2xl">
+          {/* Modal Void / Hapus Transaksi (Jurnal Pembalik) */}
+          <Modal
+            open={Boolean(voidTarget)}
+            onClose={() => setVoidTarget(null)}
+            title={voidTarget ? `Batalkan (Void) ${voidTarget.entry_number}` : ''}
+            subtitle="Sesuai standar akuntansi, transaksi dibatalkan melalui jurnal pembalik otomatis agar jejak audit tetap terjaga."
+            maxWidthClass="max-w-md"
+          >
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!voidTarget) return;
+                setErrMsg(null);
+                try {
+                  await api(`/api/finance/journals/${voidTarget.id}/void`, {
+                    method: 'POST',
+                    body: JSON.stringify({ reason: voidReason.trim() || 'Koreksi admin' }),
+                  });
+                  setMsg(`Transaksi ${voidTarget.entry_number} dibatalkan via jurnal pembalik.`);
+                  setVoidTarget(null);
+                  setVoidReason('');
+                  await load();
+                } catch (err: unknown) {
+                  setErrMsg(err instanceof Error ? err.message : 'Gagal void transaksi');
+                }
+              }}
+              className="space-y-4 text-sm"
+            >
               <div>
-                <h2 className="font-semibold text-base flex items-center gap-2">
-                  <ArrowLeftRight className="w-4 h-4 text-amber-400" /> Tutup Buku Bulanan (Period Lock)
-                </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Mengunci periode akuntansi bulan tertentu agar transaksi &amp; jurnal tidak dapat ditambah atau di-void setelah rekonsiliasi.
-                </p>
-              </div>
-              <div className="flex gap-2 text-xs">
+                <label className="block text-xs text-slate-400 mb-1.5">Alasan Pembatalan / Koreksi *</label>
                 <input
-                  type="month"
-                  value={closePeriodInput}
-                  onChange={(e) => setClosePeriodInput(e.target.value)}
-                  className="flex-1 px-3 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
+                  required
+                  placeholder="mis. Salah input nominal / dobel catat"
+                  value={voidReason}
+                  onChange={(e) => setVoidReason(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                 />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
                 <button
-                  onClick={async () => {
-                    await api(`/api/finance/periods/${closePeriodInput}/toggle-close`, { method: 'POST' });
-                    await load();
-                  }}
-                  className="px-3 py-1.5 rounded-xs bg-amber-600 hover:bg-amber-500 font-semibold cursor-pointer"
+                  type="button"
+                  onClick={() => setVoidTarget(null)}
+                  className="px-4 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 cursor-pointer"
                 >
-                  Kunci / Buka Periode
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xs bg-rose-600 hover:bg-rose-500 font-semibold text-white cursor-pointer"
+                >
+                  Konfirmasi Void
                 </button>
               </div>
-              <div className="divide-y divide-slate-800 border border-slate-800 rounded-xs text-xs">
-                {periods.map((p) => (
-                  <div key={p.id} className="flex items-center justify-between p-2.5">
-                    <div>
-                      <span className="font-mono font-semibold">{p.period_key}</span>
-                      {p.closed_by && <span className="text-slate-400 ml-2">({p.closed_by})</span>}
-                    </div>
-                    <button
-                      onClick={async () => {
-                        await api(`/api/finance/periods/${p.period_key}/toggle-close`, { method: 'POST' });
-                        await load();
-                      }}
-                      className={`flex items-center gap-1 px-2 py-0.5 rounded-xs cursor-pointer ${
-                        p.is_closed ? 'bg-rose-950 text-rose-300' : 'bg-emerald-950 text-emerald-300'
-                      }`}
-                    >
-                      {p.is_closed ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                      {p.is_closed ? 'Terkunci' : 'Terbuka'}
-                    </button>
-                  </div>
-                ))}
-                {periods.length === 0 && (
-                  <div className="p-4 text-center text-slate-500">Belum ada periode yang ditutup buku.</div>
-                )}
-              </div>
-            </div>
-          )}
+            </form>
+          </Modal>
         </div>
       )}
 

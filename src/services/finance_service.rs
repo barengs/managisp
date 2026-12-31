@@ -552,6 +552,135 @@ pub async fn void_journal_in_txn(
     Ok(rev_entry)
 }
 
+pub struct UpdateManualJournalInput {
+    pub entry_date: Option<String>,
+    pub description: Option<String>,
+    pub attachment_filename: Option<Option<String>>,
+    pub lines: Option<Vec<JournalLineInput>>,
+    pub transaction_type_code: Option<String>,
+    pub source_type: Option<String>,
+}
+
+pub fn is_manual_journal_source(source_type: &str) -> bool {
+    matches!(
+        source_type,
+        "manual_income"
+            | "manual_expense"
+            | "cash_transfer"
+            | "custom"
+            | "by_code"
+            | "trx_income"
+            | "trx_expense"
+            | "trx_transfer"
+            | "trx_adjustment"
+    )
+}
+
+pub async fn update_manual_journal(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    entry_id: i32,
+    input: UpdateManualJournalInput,
+    updated_by: &str,
+) -> Result<journal_entries::Model> {
+    let txn = db.begin().await?;
+    let orig = journal_entries::Entity::find_by_id(entry_id)
+        .filter(journal_entries::Column::TenantId.eq(tenant_id))
+        .one(&txn)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    if orig.status != "posted" {
+        return Err(Error::BadRequest(
+            "Hanya jurnal berstatus posted yang dapat diubah".into(),
+        ));
+    }
+    if !is_manual_journal_source(&orig.source_type) {
+        return Err(Error::BadRequest(
+            "Jurnal otomatis (billing/pembayaran/hotspot/pembalik) tidak dapat diedit langsung. Gunakan Void atau koreksi dari modul asalnya.".into(),
+        ));
+    }
+
+    check_period_open(&txn, tenant_id, &orig.period_key).await?;
+
+    let new_date = input
+        .entry_date
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| orig.entry_date.clone());
+    let new_period = period_key_from_date(&new_date)?;
+    check_period_open(&txn, tenant_id, &new_period).await?;
+
+    let new_desc = input
+        .description
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| orig.description.clone());
+    let new_attachment = match input.attachment_filename {
+        Some(v) => v,
+        None => orig.attachment_filename.clone(),
+    };
+
+    let needs_repost = new_date != orig.entry_date || input.lines.is_some();
+    if !needs_repost {
+        let mut am: journal_entries::ActiveModel = orig.into_active_model();
+        am.description = Set(new_desc);
+        am.attachment_filename = Set(new_attachment);
+        let updated = am.update(&txn).await?;
+        txn.commit().await?;
+        return Ok(updated);
+    }
+
+    let orig_lines = journal_lines::Entity::find()
+        .filter(journal_lines::Column::JournalEntryId.eq(orig.id))
+        .all(&txn)
+        .await?;
+    let next_lines = input.lines.unwrap_or_else(|| {
+        orig_lines
+            .into_iter()
+            .map(|l| JournalLineInput {
+                account_id: l.account_id,
+                debit: l.debit,
+                credit: l.credit,
+                memo: l.memo,
+            })
+            .collect()
+    });
+    let orig_number = orig.entry_number.clone();
+    let orig_router = orig.router_id;
+    let next_source = input.source_type.unwrap_or_else(|| orig.source_type.clone());
+    let next_trx_code = input
+        .transaction_type_code
+        .or_else(|| orig.transaction_type_code.clone());
+
+    void_journal_in_txn(
+        &txn,
+        tenant_id,
+        entry_id,
+        updated_by,
+        &format!("Koreksi / edit jurnal {}", orig_number),
+    )
+    .await?;
+
+    let new_entry = post_journal_in_txn(
+        &txn,
+        PostJournalRequest {
+            tenant_id,
+            router_id: orig_router,
+            entry_date: new_date,
+            description: new_desc,
+            source_type: next_source,
+            source_id: Some(entry_id),
+            transaction_type_code: next_trx_code,
+            attachment_filename: new_attachment,
+            created_by: updated_by.to_string(),
+            lines: next_lines,
+        },
+    )
+    .await?;
+
+    txn.commit().await?;
+    Ok(new_entry)
+}
+
 pub async fn void_journal(
     db: &DatabaseConnection,
     tenant_id: i32,
@@ -2128,13 +2257,17 @@ pub fn aggregate_account_balances(
         .collect()
 }
 
-async fn load_posted_lines_in_range(
+async fn load_posted_entries_and_lines(
     db: &DatabaseConnection,
     tenant_id: i32,
     router_id_opt: Option<i32>,
     start_date: Option<&str>,
     end_date: Option<&str>,
-) -> Result<(Vec<finance_accounts::Model>, Vec<(i32, i64, i64)>)> {
+) -> Result<(
+    Vec<finance_accounts::Model>,
+    Vec<journal_entries::Model>,
+    Vec<journal_lines::Model>,
+)> {
     ensure_default_coa_for_tenant(db, tenant_id).await?;
     let accounts = finance_accounts::Entity::find()
         .filter(finance_accounts::Column::TenantId.eq(tenant_id))
@@ -2143,7 +2276,9 @@ async fn load_posted_lines_in_range(
         .await?;
 
     let mut q = journal_entries::Entity::find()
-        .filter(journal_entries::Column::TenantId.eq(tenant_id));
+        .filter(journal_entries::Column::TenantId.eq(tenant_id))
+        .order_by_asc(journal_entries::Column::EntryDate)
+        .order_by_asc(journal_entries::Column::Id);
     if let Some(rid) = router_id_opt {
         q = q.filter(journal_entries::Column::RouterId.eq(rid));
     }
@@ -2154,19 +2289,33 @@ async fn load_posted_lines_in_range(
         q = q.filter(journal_entries::Column::EntryDate.lte(ed));
     }
     let entries = q.all(db).await?;
-    let entry_ids: std::collections::HashSet<i32> = entries.into_iter().map(|e| e.id).collect();
-
-    if entry_ids.is_empty() {
-        return Ok((accounts, Vec::new()));
+    if entries.is_empty() {
+        return Ok((accounts, Vec::new(), Vec::new()));
     }
 
-    let all_lines = journal_lines::Entity::find().all(db).await?;
-    let filtered: Vec<(i32, i64, i64)> = all_lines
+    let entry_ids: Vec<i32> = entries.iter().map(|e| e.id).collect();
+    let lines = journal_lines::Entity::find()
+        .filter(journal_lines::Column::JournalEntryId.is_in(entry_ids))
+        .order_by_asc(journal_lines::Column::Id)
+        .all(db)
+        .await?;
+
+    Ok((accounts, entries, lines))
+}
+
+async fn load_posted_lines_in_range(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    router_id_opt: Option<i32>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+) -> Result<(Vec<finance_accounts::Model>, Vec<(i32, i64, i64)>)> {
+    let (accounts, _entries, lines) =
+        load_posted_entries_and_lines(db, tenant_id, router_id_opt, start_date, end_date).await?;
+    let filtered: Vec<(i32, i64, i64)> = lines
         .into_iter()
-        .filter(|l| entry_ids.contains(&l.journal_entry_id))
         .map(|l| (l.account_id, l.debit, l.credit))
         .collect();
-
     Ok((accounts, filtered))
 }
 
@@ -2315,12 +2464,150 @@ pub struct LedgerLineRow {
     pub entry_id: i32,
     pub entry_number: String,
     pub entry_date: String,
+    pub source_type: String,
+    pub source_id: Option<i32>,
     pub description: String,
     pub status: String,
     pub memo: String,
     pub debit: i64,
     pub credit: i64,
     pub running_balance: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AccountSummaryDto {
+    pub account_id: i32,
+    pub code: String,
+    pub name: String,
+    pub account_type: String,
+    pub normal_balance: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GeneralLedgerReport {
+    pub account: AccountSummaryDto,
+    pub start_date: String,
+    pub end_date: String,
+    pub opening_balance: i64,
+    pub total_debit: i64,
+    pub total_credit: i64,
+    pub closing_balance: i64,
+    pub rows: Vec<LedgerLineRow>,
+}
+
+pub fn compute_general_ledger_report(
+    account: &finance_accounts::Model,
+    entries: &[journal_entries::Model],
+    lines: &[journal_lines::Model],
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+) -> GeneralLedgerReport {
+    let entry_map: BTreeMap<i32, &journal_entries::Model> =
+        entries.iter().map(|e| (e.id, e)).collect();
+    let sd = start_date.unwrap_or("").trim();
+    let ed = end_date.unwrap_or("").trim();
+
+    let mut joined: Vec<(&journal_entries::Model, &journal_lines::Model)> = lines
+        .iter()
+        .filter(|l| l.account_id == account.id)
+        .filter_map(|l| entry_map.get(&l.journal_entry_id).map(|e| (*e, l)))
+        .collect();
+    joined.sort_by(|a, b| {
+        a.0.entry_date
+            .cmp(&b.0.entry_date)
+            .then(a.0.id.cmp(&b.0.id))
+            .then(a.1.id.cmp(&b.1.id))
+    });
+
+    let signed_delta = |debit: i64, credit: i64| -> i64 {
+        if account.normal_balance == "debit" {
+            debit - credit
+        } else {
+            credit - debit
+        }
+    };
+
+    let mut opening_balance = 0i64;
+    let mut running = 0i64;
+    let mut total_debit = 0i64;
+    let mut total_credit = 0i64;
+    let mut rows = Vec::new();
+
+    for (e, l) in joined {
+        if !sd.is_empty() && e.entry_date.as_str() < sd {
+            opening_balance += signed_delta(l.debit, l.credit);
+            running = opening_balance;
+            continue;
+        }
+        if !ed.is_empty() && e.entry_date.as_str() > ed {
+            continue;
+        }
+        total_debit += l.debit;
+        total_credit += l.credit;
+        running += signed_delta(l.debit, l.credit);
+        rows.push(LedgerLineRow {
+            entry_id: e.id,
+            entry_number: e.entry_number.clone(),
+            entry_date: e.entry_date.clone(),
+            source_type: e.source_type.clone(),
+            source_id: e.source_id,
+            description: e.description.clone(),
+            status: e.status.clone(),
+            memo: l.memo.clone(),
+            debit: l.debit,
+            credit: l.credit,
+            running_balance: running,
+        });
+    }
+
+    GeneralLedgerReport {
+        account: AccountSummaryDto {
+            account_id: account.id,
+            code: account.code.clone(),
+            name: account.name.clone(),
+            account_type: account.account_type.clone(),
+            normal_balance: account.normal_balance.clone(),
+        },
+        start_date: sd.to_string(),
+        end_date: ed.to_string(),
+        opening_balance,
+        total_debit,
+        total_credit,
+        closing_balance: running,
+        rows,
+    }
+}
+
+pub async fn get_general_ledger_detail(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    account_id: i32,
+    router_id_opt: Option<i32>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+) -> Result<GeneralLedgerReport> {
+    let account = finance_accounts::Entity::find_by_id(account_id)
+        .filter(finance_accounts::Column::TenantId.eq(tenant_id))
+        .one(db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    let (_accounts, entries, lines) = load_posted_entries_and_lines(
+        db,
+        tenant_id,
+        router_id_opt,
+        None,
+        end_date.as_deref(),
+    )
+    .await?;
+
+    Ok(compute_general_ledger_report(
+        &account,
+        &entries,
+        &lines,
+        start_date.as_deref(),
+        end_date.as_deref(),
+    ))
 }
 
 pub async fn get_general_ledger(
@@ -2331,64 +2618,439 @@ pub async fn get_general_ledger(
     start_date: Option<String>,
     end_date: Option<String>,
 ) -> Result<Vec<LedgerLineRow>> {
-    let account = finance_accounts::Entity::find_by_id(account_id)
-        .filter(finance_accounts::Column::TenantId.eq(tenant_id))
-        .one(db)
-        .await?
-        .ok_or(Error::NotFound)?;
+    let report =
+        get_general_ledger_detail(db, tenant_id, account_id, router_id_opt, start_date, end_date)
+            .await?;
+    Ok(report.rows)
+}
 
-    let mut q = journal_entries::Entity::find()
-        .filter(journal_entries::Column::TenantId.eq(tenant_id))
-        .order_by_asc(journal_entries::Column::EntryDate)
-        .order_by_asc(journal_entries::Column::Id);
-    if let Some(rid) = router_id_opt {
-        q = q.filter(journal_entries::Column::RouterId.eq(rid));
-    }
-    if let Some(ref sd) = start_date.filter(|s| !s.is_empty()) {
-        q = q.filter(journal_entries::Column::EntryDate.gte(sd.as_str()));
-    }
-    if let Some(ref ed) = end_date.filter(|s| !s.is_empty()) {
-        q = q.filter(journal_entries::Column::EntryDate.lte(ed.as_str()));
-    }
-    let entries = q.all(db).await?;
-    let entry_map: BTreeMap<i32, journal_entries::Model> =
-        entries.iter().map(|e| (e.id, e.clone())).collect();
+#[derive(Debug, Serialize)]
+pub struct TrialBalanceRow {
+    pub account_id: i32,
+    pub code: String,
+    pub name: String,
+    pub account_type: String,
+    pub normal_balance: String,
+    pub opening_debit: i64,
+    pub opening_credit: i64,
+    pub mutation_debit: i64,
+    pub mutation_credit: i64,
+    pub ending_debit: i64,
+    pub ending_credit: i64,
+}
 
-    let lines = journal_lines::Entity::find()
-        .filter(journal_lines::Column::AccountId.eq(account_id))
-        .all(db)
-        .await?;
+#[derive(Debug, Serialize)]
+pub struct TrialBalanceReport {
+    pub start_date: String,
+    pub end_date: String,
+    pub rows: Vec<TrialBalanceRow>,
+    pub total_opening_debit: i64,
+    pub total_opening_credit: i64,
+    pub total_mutation_debit: i64,
+    pub total_mutation_credit: i64,
+    pub total_ending_debit: i64,
+    pub total_ending_credit: i64,
+    pub is_balanced: bool,
+}
 
-    let mut joined: Vec<(journal_entries::Model, journal_lines::Model)> = lines
-        .into_iter()
-        .filter_map(|l| entry_map.get(&l.journal_entry_id).cloned().map(|e| (e, l)))
+pub fn compute_trial_balance_report(
+    accounts: &[finance_accounts::Model],
+    entries: &[journal_entries::Model],
+    lines: &[journal_lines::Model],
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+) -> TrialBalanceReport {
+    let sd = start_date.unwrap_or("").trim();
+    let ed = end_date.unwrap_or("").trim();
+    let entry_dates: HashMap<i32, &str> = entries
+        .iter()
+        .map(|e| (e.id, e.entry_date.as_str()))
         .collect();
-    joined.sort_by(|a, b| a.0.entry_date.cmp(&b.0.entry_date).then(a.0.id.cmp(&b.0.id)));
 
-    let mut running = 0i64;
-    let out = joined
-        .into_iter()
-        .map(|(e, l)| {
-            running += if account.normal_balance == "debit" {
-                l.debit - l.credit
+    // Per account: (opening_net_debit, mut_debit, mut_credit)
+    let mut opening_totals: HashMap<i32, (i64, i64)> = HashMap::new();
+    let mut mutation_totals: HashMap<i32, (i64, i64)> = HashMap::new();
+
+    for l in lines {
+        let Some(&dt) = entry_dates.get(&l.journal_entry_id) else {
+            continue;
+        };
+        if !ed.is_empty() && dt > ed {
+            continue;
+        }
+        if !sd.is_empty() && dt < sd {
+            let e = opening_totals.entry(l.account_id).or_insert((0, 0));
+            e.0 += l.debit;
+            e.1 += l.credit;
+        } else {
+            let e = mutation_totals.entry(l.account_id).or_insert((0, 0));
+            e.0 += l.debit;
+            e.1 += l.credit;
+        }
+    }
+
+    let mut total_opening_debit = 0i64;
+    let mut total_opening_credit = 0i64;
+    let mut total_mutation_debit = 0i64;
+    let mut total_mutation_credit = 0i64;
+    let mut total_ending_debit = 0i64;
+    let mut total_ending_credit = 0i64;
+
+    let rows: Vec<TrialBalanceRow> = accounts
+        .iter()
+        .filter(|a| !a.is_header)
+        .map(|a| {
+            let (op_d, op_c) = opening_totals.get(&a.id).copied().unwrap_or((0, 0));
+            let (mu_d, mu_c) = mutation_totals.get(&a.id).copied().unwrap_or((0, 0));
+
+            let op_net = op_d - op_c;
+            let (opening_debit, opening_credit) = if op_net >= 0 {
+                (op_net, 0)
             } else {
-                l.credit - l.debit
+                (0, -op_net)
             };
-            LedgerLineRow {
-                entry_id: e.id,
-                entry_number: e.entry_number,
-                entry_date: e.entry_date,
-                description: e.description,
-                status: e.status,
-                memo: l.memo,
-                debit: l.debit,
-                credit: l.credit,
-                running_balance: running,
+
+            let end_net = (op_d + mu_d) - (op_c + mu_c);
+            let (ending_debit, ending_credit) = if end_net >= 0 {
+                (end_net, 0)
+            } else {
+                (0, -end_net)
+            };
+
+            total_opening_debit += opening_debit;
+            total_opening_credit += opening_credit;
+            total_mutation_debit += mu_d;
+            total_mutation_credit += mu_c;
+            total_ending_debit += ending_debit;
+            total_ending_credit += ending_credit;
+
+            TrialBalanceRow {
+                account_id: a.id,
+                code: a.code.clone(),
+                name: a.name.clone(),
+                account_type: a.account_type.clone(),
+                normal_balance: a.normal_balance.clone(),
+                opening_debit,
+                opening_credit,
+                mutation_debit: mu_d,
+                mutation_credit: mu_c,
+                ending_debit,
+                ending_credit,
             }
         })
         .collect();
 
-    Ok(out)
+    let is_balanced = total_opening_debit == total_opening_credit
+        && total_mutation_debit == total_mutation_credit
+        && total_ending_debit == total_ending_credit;
+
+    TrialBalanceReport {
+        start_date: sd.to_string(),
+        end_date: ed.to_string(),
+        rows,
+        total_opening_debit,
+        total_opening_credit,
+        total_mutation_debit,
+        total_mutation_credit,
+        total_ending_debit,
+        total_ending_credit,
+        is_balanced,
+    }
+}
+
+pub async fn get_trial_balance(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    router_id_opt: Option<i32>,
+    start_date: String,
+    end_date: String,
+) -> Result<TrialBalanceReport> {
+    let (accounts, entries, lines) =
+        load_posted_entries_and_lines(db, tenant_id, router_id_opt, None, Some(&end_date)).await?;
+    Ok(compute_trial_balance_report(
+        &accounts,
+        &entries,
+        &lines,
+        Some(&start_date),
+        Some(&end_date),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+pub struct CashFlowAccountRow {
+    pub account_id: i32,
+    pub code: String,
+    pub name: String,
+    pub account_type: String,
+    pub inflow: i64,
+    pub outflow: i64,
+    pub net: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CashFlowWalletRow {
+    pub account_id: i32,
+    pub code: String,
+    pub name: String,
+    pub opening_balance: i64,
+    pub period_inflow: i64,
+    pub period_outflow: i64,
+    pub closing_balance: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CashFlowTransferRow {
+    pub entry_id: i32,
+    pub entry_number: String,
+    pub entry_date: String,
+    pub description: String,
+    pub amount: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CashFlowStatementReport {
+    pub start_date: String,
+    pub end_date: String,
+    pub opening_cash_balance: i64,
+    pub operating: Vec<CashFlowAccountRow>,
+    pub operating_inflow: i64,
+    pub operating_outflow: i64,
+    pub net_operating: i64,
+    pub investing: Vec<CashFlowAccountRow>,
+    pub investing_inflow: i64,
+    pub investing_outflow: i64,
+    pub net_investing: i64,
+    pub financing: Vec<CashFlowAccountRow>,
+    pub financing_inflow: i64,
+    pub financing_outflow: i64,
+    pub net_financing: i64,
+    pub net_change: i64,
+    pub closing_cash_balance: i64,
+    pub is_reconciled: bool,
+    pub internal_transfers: Vec<CashFlowTransferRow>,
+    pub wallets: Vec<CashFlowWalletRow>,
+}
+
+fn cash_flow_activity(account: &finance_accounts::Model) -> &'static str {
+    match account.account_type.as_str() {
+        "equity" => "financing",
+        "liability" => {
+            if account.code.starts_with("22") {
+                "financing"
+            } else {
+                "operating"
+            }
+        }
+        "asset" => {
+            if account.code.starts_with("12") {
+                "operating"
+            } else {
+                "investing"
+            }
+        }
+        _ => "operating",
+    }
+}
+
+pub fn compute_cash_flow_statement(
+    accounts: &[finance_accounts::Model],
+    entries: &[journal_entries::Model],
+    lines: &[journal_lines::Model],
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+) -> CashFlowStatementReport {
+    let sd = start_date.unwrap_or("").trim();
+    let ed = end_date.unwrap_or("").trim();
+
+    let acc_map: HashMap<i32, &finance_accounts::Model> =
+        accounts.iter().map(|a| (a.id, a)).collect();
+    let cash_accounts: Vec<&finance_accounts::Model> = accounts
+        .iter()
+        .filter(|a| !a.is_header && a.is_cash_bank)
+        .collect();
+    let cash_ids: std::collections::HashSet<i32> =
+        cash_accounts.iter().map(|a| a.id).collect();
+
+    let mut wallet_open: HashMap<i32, i64> = HashMap::new();
+    let mut wallet_in: HashMap<i32, i64> = HashMap::new();
+    let mut wallet_out: HashMap<i32, i64> = HashMap::new();
+
+    let mut lines_by_entry: HashMap<i32, Vec<&journal_lines::Model>> = HashMap::new();
+    for l in lines {
+        lines_by_entry.entry(l.journal_entry_id).or_default().push(l);
+    }
+
+    let mut op_map: BTreeMap<String, CashFlowAccountRow> = BTreeMap::new();
+    let mut inv_map: BTreeMap<String, CashFlowAccountRow> = BTreeMap::new();
+    let mut fin_map: BTreeMap<String, CashFlowAccountRow> = BTreeMap::new();
+    let mut internal_transfers: Vec<CashFlowTransferRow> = Vec::new();
+
+    let mut opening_cash_balance = 0i64;
+    let mut net_change_from_entries = 0i64;
+
+    for e in entries {
+        if !ed.is_empty() && e.entry_date.as_str() > ed {
+            continue;
+        }
+        let Some(e_lines) = lines_by_entry.get(&e.id) else {
+            continue;
+        };
+
+        let mut cash_delta = 0i64;
+        let mut cash_in_this_entry = 0i64;
+        let mut has_cash = false;
+        let mut has_non_cash = false;
+
+        for l in e_lines {
+            if cash_ids.contains(&l.account_id) {
+                has_cash = true;
+                let d = l.debit - l.credit;
+                cash_delta += d;
+                if l.debit > 0 {
+                    cash_in_this_entry += l.debit;
+                }
+                if !sd.is_empty() && e.entry_date.as_str() < sd {
+                    *wallet_open.entry(l.account_id).or_insert(0) += d;
+                } else {
+                    *wallet_in.entry(l.account_id).or_insert(0) += l.debit;
+                    *wallet_out.entry(l.account_id).or_insert(0) += l.credit;
+                }
+            } else {
+                has_non_cash = true;
+            }
+        }
+
+        if !has_cash {
+            continue;
+        }
+        if !sd.is_empty() && e.entry_date.as_str() < sd {
+            opening_cash_balance += cash_delta;
+            continue;
+        }
+
+        if !has_non_cash {
+            internal_transfers.push(CashFlowTransferRow {
+                entry_id: e.id,
+                entry_number: e.entry_number.clone(),
+                entry_date: e.entry_date.clone(),
+                description: e.description.clone(),
+                amount: cash_in_this_entry,
+            });
+            continue;
+        }
+
+        net_change_from_entries += cash_delta;
+
+        // By double-entry identity: sum(non_cash credit - debit) == sum(cash debit - credit) == cash_delta
+        for l in e_lines {
+            if cash_ids.contains(&l.account_id) {
+                continue;
+            }
+            let Some(acc) = acc_map.get(&l.account_id) else {
+                continue;
+            };
+            let impact = l.credit - l.debit;
+            if impact == 0 {
+                continue;
+            }
+            let bucket = match cash_flow_activity(acc) {
+                "investing" => &mut inv_map,
+                "financing" => &mut fin_map,
+                _ => &mut op_map,
+            };
+            let row = bucket.entry(acc.code.clone()).or_insert_with(|| CashFlowAccountRow {
+                account_id: acc.id,
+                code: acc.code.clone(),
+                name: acc.name.clone(),
+                account_type: acc.account_type.clone(),
+                inflow: 0,
+                outflow: 0,
+                net: 0,
+            });
+            if impact > 0 {
+                row.inflow += impact;
+            } else {
+                row.outflow += -impact;
+            }
+            row.net += impact;
+        }
+    }
+
+    let finalize_bucket = |map: BTreeMap<String, CashFlowAccountRow>| -> (Vec<CashFlowAccountRow>, i64, i64, i64) {
+        let rows: Vec<CashFlowAccountRow> = map.into_values().collect();
+        let inflow: i64 = rows.iter().map(|r| r.inflow).sum();
+        let outflow: i64 = rows.iter().map(|r| r.outflow).sum();
+        let net: i64 = rows.iter().map(|r| r.net).sum();
+        (rows, inflow, outflow, net)
+    };
+
+    let (operating, operating_inflow, operating_outflow, net_operating) = finalize_bucket(op_map);
+    let (investing, investing_inflow, investing_outflow, net_investing) = finalize_bucket(inv_map);
+    let (financing, financing_inflow, financing_outflow, net_financing) = finalize_bucket(fin_map);
+
+    let wallets: Vec<CashFlowWalletRow> = cash_accounts
+        .into_iter()
+        .map(|a| {
+            let open = wallet_open.get(&a.id).copied().unwrap_or(0);
+            let inflow = wallet_in.get(&a.id).copied().unwrap_or(0);
+            let outflow = wallet_out.get(&a.id).copied().unwrap_or(0);
+            CashFlowWalletRow {
+                account_id: a.id,
+                code: a.code.clone(),
+                name: a.name.clone(),
+                opening_balance: open,
+                period_inflow: inflow,
+                period_outflow: outflow,
+                closing_balance: open + inflow - outflow,
+            }
+        })
+        .collect();
+
+    let closing_cash_balance: i64 = wallets.iter().map(|w| w.closing_balance).sum();
+    let net_change = net_operating + net_investing + net_financing;
+    let is_reconciled = opening_cash_balance + net_change == closing_cash_balance
+        && net_change == net_change_from_entries;
+
+    CashFlowStatementReport {
+        start_date: sd.to_string(),
+        end_date: ed.to_string(),
+        opening_cash_balance,
+        operating,
+        operating_inflow,
+        operating_outflow,
+        net_operating,
+        investing,
+        investing_inflow,
+        investing_outflow,
+        net_investing,
+        financing,
+        financing_inflow,
+        financing_outflow,
+        net_financing,
+        net_change,
+        closing_cash_balance,
+        is_reconciled,
+        internal_transfers,
+        wallets,
+    }
+}
+
+pub async fn get_cash_flow_statement(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    router_id_opt: Option<i32>,
+    start_date: String,
+    end_date: String,
+) -> Result<CashFlowStatementReport> {
+    let (accounts, entries, lines) =
+        load_posted_entries_and_lines(db, tenant_id, router_id_opt, None, Some(&end_date)).await?;
+    Ok(compute_cash_flow_statement(
+        &accounts,
+        &entries,
+        &lines,
+        Some(&start_date),
+        Some(&end_date),
+    ))
 }
 
 pub fn spawn_auto_invoice_loop(db: DatabaseConnection) {
@@ -2591,5 +3253,160 @@ mod tests {
             JournalLineInput { account_id: 4, debit: 0, credit: 100_000, memo: "Pendapatan kotor".into() },
         ];
         assert_eq!(validate_balanced_lines(&lines).unwrap(), 100_000);
+    }
+
+    fn mk_acc(id: i32, code: &str, ty: &str, nb: &str, is_cash: bool) -> finance_accounts::Model {
+        finance_accounts::Model {
+            id,
+            tenant_id: 1,
+            parent_id: None,
+            level: 3,
+            code: code.into(),
+            name: format!("Akun {code}"),
+            account_type: ty.into(),
+            normal_balance: nb.into(),
+            is_header: false,
+            is_cash_bank: is_cash,
+            is_system: true,
+            active: true,
+            created_at: Utc::now().fixed_offset(),
+        }
+    }
+
+    fn mk_entry(id: i32, date: &str, source: &str) -> journal_entries::Model {
+        journal_entries::Model {
+            id,
+            tenant_id: 1,
+            entry_number: format!("JRN-{id:04}"),
+            router_id: None,
+            entry_date: date.into(),
+            period_key: date[..7].into(),
+            description: format!("Transaksi {id}"),
+            source_type: source.into(),
+            source_id: None,
+            transaction_type_code: None,
+            status: "posted".into(),
+            reversed_entry_id: None,
+            attachment_filename: None,
+            created_by: "admin".into(),
+            voided_by: None,
+            void_reason: None,
+            voided_at: None,
+            created_at: Utc::now().fixed_offset(),
+        }
+    }
+
+    fn mk_line(id: i32, entry_id: i32, account_id: i32, debit: i64, credit: i64) -> journal_lines::Model {
+        journal_lines::Model {
+            id,
+            journal_entry_id: entry_id,
+            account_id,
+            debit,
+            credit,
+            memo: String::new(),
+        }
+    }
+
+    #[test]
+    fn computes_ledger_opening_running_and_closing_balances() {
+        let cash = mk_acc(1, "1101", "asset", "debit", true);
+        let rev = mk_acc(4, "4101", "revenue", "credit", false);
+        let entries = vec![
+            mk_entry(1, "2026-11-25", "manual_income"),
+            mk_entry(2, "2026-12-05", "manual_income"),
+            mk_entry(3, "2026-12-10", "manual_expense"),
+            mk_entry(4, "2027-01-02", "manual_income"),
+        ];
+        let lines = vec![
+            mk_line(1, 1, 1, 500_000, 0),
+            mk_line(2, 1, 4, 0, 500_000),
+            mk_line(3, 2, 1, 300_000, 0),
+            mk_line(4, 2, 4, 0, 300_000),
+            mk_line(5, 3, 1, 0, 120_000),
+            mk_line(6, 3, 5, 120_000, 0),
+            mk_line(7, 4, 1, 900_000, 0),
+            mk_line(8, 4, 4, 0, 900_000),
+        ];
+
+        let cash_ledger = compute_general_ledger_report(&cash, &entries, &lines, Some("2026-12-01"), Some("2026-12-31"));
+        assert_eq!(cash_ledger.opening_balance, 500_000);
+        assert_eq!(cash_ledger.total_debit, 300_000);
+        assert_eq!(cash_ledger.total_credit, 120_000);
+        assert_eq!(cash_ledger.rows.len(), 2);
+        assert_eq!(cash_ledger.rows[0].running_balance, 800_000);
+        assert_eq!(cash_ledger.rows[1].running_balance, 680_000);
+        assert_eq!(cash_ledger.closing_balance, 680_000);
+
+        let rev_ledger = compute_general_ledger_report(&rev, &entries, &lines, Some("2026-12-01"), Some("2026-12-31"));
+        assert_eq!(rev_ledger.opening_balance, 500_000);
+        assert_eq!(rev_ledger.closing_balance, 800_000);
+    }
+
+    #[test]
+    fn computes_balanced_trial_balance_and_reconciled_cash_flow_statement() {
+        let accounts = vec![
+            mk_acc(1, "1101", "asset", "debit", true),
+            mk_acc(2, "1103", "asset", "debit", true),
+            mk_acc(3, "1201", "asset", "debit", false),
+            mk_acc(4, "1301", "asset", "debit", false), // Peralatan (investing)
+            mk_acc(5, "2101", "liability", "credit", false), // Deposit (operating)
+            mk_acc(6, "3101", "equity", "credit", false), // Modal (financing)
+            mk_acc(7, "4101", "revenue", "credit", false),
+            mk_acc(8, "4104", "revenue", "credit", false), // Diskon (contra-revenue)
+            mk_acc(9, "5101", "expense", "debit", false),
+        ];
+        let entries = vec![
+            // Prior month modal: Dr Kas 1,000,000 / Cr Modal 1,000,000
+            mk_entry(1, "2026-11-15", "manual_income"),
+            // Invoice: Dr Piutang 200,000 / Cr Rev 200,000
+            mk_entry(2, "2026-12-01", "ppp_invoice"),
+            // Compound payment w/ discount & overpayment deposit:
+            // Dr Kas 150,000, Dr Diskon 20,000 / Cr Piutang 120,000, Cr Deposit 50,000
+            mk_entry(3, "2026-12-05", "ppp_payment"),
+            // Expense: Dr Bandwidth 80,000 / Cr Kas 80,000
+            mk_entry(4, "2026-12-08", "manual_expense"),
+            // Investing equipment purchase: Dr Peralatan 250,000 / Cr Bank 250,000
+            mk_entry(5, "2026-12-10", "manual_expense"),
+            // Internal cash transfer: Dr Bank 400,000 / Cr Kas 400,000
+            mk_entry(6, "2026-12-09", "cash_transfer"),
+            // Financing capital injection: Dr Bank 300,000 / Cr Modal 300,000
+            mk_entry(7, "2026-12-12", "manual_income"),
+        ];
+        let lines = vec![
+            mk_line(1, 1, 1, 1_000_000, 0),
+            mk_line(2, 1, 6, 0, 1_000_000),
+            mk_line(3, 2, 3, 200_000, 0),
+            mk_line(4, 2, 7, 0, 200_000),
+            mk_line(5, 3, 1, 150_000, 0),
+            mk_line(6, 3, 8, 20_000, 0),
+            mk_line(7, 3, 3, 0, 120_000),
+            mk_line(8, 3, 5, 0, 50_000),
+            mk_line(9, 4, 9, 80_000, 0),
+            mk_line(10, 4, 1, 0, 80_000),
+            mk_line(11, 5, 4, 250_000, 0),
+            mk_line(12, 5, 2, 0, 250_000),
+            mk_line(13, 6, 2, 400_000, 0),
+            mk_line(14, 6, 1, 0, 400_000),
+            mk_line(15, 7, 2, 300_000, 0),
+            mk_line(16, 7, 6, 0, 300_000),
+        ];
+
+        let tb = compute_trial_balance_report(&accounts, &entries, &lines, Some("2026-12-01"), Some("2026-12-31"));
+        assert!(tb.is_balanced);
+        assert_eq!(tb.total_opening_debit, 1_000_000);
+        assert_eq!(tb.total_opening_credit, 1_000_000);
+        assert_eq!(tb.total_mutation_debit, tb.total_mutation_credit);
+        assert_eq!(tb.total_ending_debit, tb.total_ending_credit);
+
+        let cf = compute_cash_flow_statement(&accounts, &entries, &lines, Some("2026-12-01"), Some("2026-12-31"));
+        assert!(cf.is_reconciled);
+        assert_eq!(cf.opening_cash_balance, 1_000_000);
+        assert_eq!(cf.net_operating, 70_000); // +120k AR - 20k disc + 50k deposit - 80k exp
+        assert_eq!(cf.net_investing, -250_000);
+        assert_eq!(cf.net_financing, 300_000);
+        assert_eq!(cf.net_change, 120_000);
+        assert_eq!(cf.closing_cash_balance, 1_120_000); // Kas 670k + Bank 450k
+        assert_eq!(cf.internal_transfers.len(), 1);
+        assert_eq!(cf.internal_transfers[0].amount, 400_000);
     }
 }

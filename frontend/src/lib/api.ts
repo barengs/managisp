@@ -416,12 +416,111 @@ export interface LedgerLineRow {
   entry_id: number;
   entry_number: string;
   entry_date: string;
+  source_type?: string;
+  source_id?: number | null;
   description: string;
   status: string;
   memo: string;
   debit: number;
   credit: number;
   running_balance: number;
+}
+
+export interface AccountSummaryDto {
+  account_id: number;
+  code: string;
+  name: string;
+  account_type: string;
+  normal_balance: string;
+}
+
+export interface GeneralLedgerReport {
+  account: AccountSummaryDto;
+  start_date: string;
+  end_date: string;
+  opening_balance: number;
+  total_debit: number;
+  total_credit: number;
+  closing_balance: number;
+  rows: LedgerLineRow[];
+}
+
+export interface TrialBalanceRow {
+  account_id: number;
+  code: string;
+  name: string;
+  account_type: string;
+  normal_balance: string;
+  opening_debit: number;
+  opening_credit: number;
+  mutation_debit: number;
+  mutation_credit: number;
+  ending_debit: number;
+  ending_credit: number;
+}
+
+export interface TrialBalanceReport {
+  start_date: string;
+  end_date: string;
+  rows: TrialBalanceRow[];
+  total_opening_debit: number;
+  total_opening_credit: number;
+  total_mutation_debit: number;
+  total_mutation_credit: number;
+  total_ending_debit: number;
+  total_ending_credit: number;
+  is_balanced: boolean;
+}
+
+export interface CashFlowAccountRow {
+  account_id: number;
+  code: string;
+  name: string;
+  account_type: string;
+  inflow: number;
+  outflow: number;
+  net: number;
+}
+
+export interface CashFlowWalletRow {
+  account_id: number;
+  code: string;
+  name: string;
+  opening_balance: number;
+  period_inflow: number;
+  period_outflow: number;
+  closing_balance: number;
+}
+
+export interface CashFlowTransferRow {
+  entry_id: number;
+  entry_number: string;
+  entry_date: string;
+  description: string;
+  amount: number;
+}
+
+export interface CashFlowStatementReport {
+  start_date: string;
+  end_date: string;
+  opening_cash_balance: number;
+  operating: CashFlowAccountRow[];
+  operating_inflow: number;
+  operating_outflow: number;
+  net_operating: number;
+  investing: CashFlowAccountRow[];
+  investing_inflow: number;
+  investing_outflow: number;
+  net_investing: number;
+  financing: CashFlowAccountRow[];
+  financing_inflow: number;
+  financing_outflow: number;
+  net_financing: number;
+  net_change: number;
+  closing_cash_balance: number;
+  is_reconciled: boolean;
+  internal_transfers: CashFlowTransferRow[];
+  wallets: CashFlowWalletRow[];
 }
 
 export interface AccountingPeriod {
