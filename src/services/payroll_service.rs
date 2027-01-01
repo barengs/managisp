@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{NaiveDate, Utc};
 use loco_rs::prelude::*;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
@@ -13,11 +13,32 @@ use crate::{
         finance_service::{
             check_period_open, ensure_default_coa_for_tenant, get_account_by_code,
             period_key_from_date, post_journal_in_txn, today_wib, void_journal_in_txn,
-            JournalLineInput, PostJournalRequest, CODE_EXP_SALARY,
+            JournalLineInput, PostJournalRequest, CODE_EXP_SALARY, CODE_SALARY_PAYABLE,
         },
         recurring_service::validate_period_key,
     },
 };
+
+pub fn last_day_of_period(period_ym: &str) -> Result<String> {
+    let pk = validate_period_key(period_ym)?;
+    let year: i32 = pk[0..4]
+        .parse()
+        .map_err(|_| Error::BadRequest("Format tahun periode tidak valid".into()))?;
+    let month: u32 = pk[5..7]
+        .parse()
+        .map_err(|_| Error::BadRequest("Format bulan periode tidak valid".into()))?;
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    let next_first = NaiveDate::from_ymd_opt(next_year, next_month, 1)
+        .ok_or_else(|| Error::BadRequest("Periode tidak valid".into()))?;
+    let last = next_first
+        .pred_opt()
+        .ok_or_else(|| Error::BadRequest("Tanggal akhir periode tidak valid".into()))?;
+    Ok(last.format("%Y-%m-%d").to_string())
+}
 
 pub fn compute_salary_totals(
     base: i64,
@@ -311,7 +332,11 @@ pub async fn get_my_payroll_slips(
         .into_iter()
         .map(|a| (a.id, a))
         .collect();
-    let jrn_ids: Vec<i32> = recs.iter().filter_map(|r| r.journal_entry_id).collect();
+    let jrn_ids: Vec<i32> = recs
+        .iter()
+        .flat_map(|r| [r.journal_entry_id, r.accrual_journal_entry_id])
+        .flatten()
+        .collect();
     let jrn_map: HashMap<i32, String> = if jrn_ids.is_empty() {
         HashMap::new()
     } else {
@@ -349,7 +374,13 @@ pub async fn get_my_payroll_slips(
                 gross_salary: r.gross_salary,
                 net_salary: r.net_salary,
                 status: r.status,
+                approved_at: r.approved_at.map(|d| d.to_rfc3339()),
+                accrual_journal_entry_id: r.accrual_journal_entry_id,
+                accrual_journal_entry_number: r
+                    .accrual_journal_entry_id
+                    .and_then(|jid| jrn_map.get(&jid).cloned()),
                 paid_at: r.paid_at.map(|d| d.to_rfc3339()),
+                payment_date: r.payment_date,
                 payment_account_id: r.payment_account_id,
                 payment_account_code: pay_acc.map(|a| a.code.clone()),
                 payment_account_name: pay_acc.map(|a| a.name.clone()),
@@ -629,12 +660,12 @@ pub async fn delete_employee(
     let paid_cnt = payroll_records::Entity::find()
         .filter(payroll_records::Column::TenantId.eq(tenant_id))
         .filter(payroll_records::Column::EmployeeId.eq(existing.id))
-        .filter(payroll_records::Column::Status.eq("paid"))
+        .filter(payroll_records::Column::Status.is_in(["approved", "paid"]))
         .count(db)
         .await?;
     if paid_cnt > 0 {
         return Err(Error::BadRequest(
-            "Karyawan sudah memiliki riwayat payroll dibayar dan tidak dapat dihapus. Ubah status menjadi Nonaktif.".into(),
+            "Karyawan sudah memiliki riwayat payroll diakui/dibayar dan tidak dapat dihapus. Ubah status menjadi Nonaktif.".into(),
         ));
     }
     // Clean up any draft/void records first so FK Restrict succeeds cleanly
@@ -668,7 +699,11 @@ pub struct PayrollRecordDto {
     pub gross_salary: i64,
     pub net_salary: i64,
     pub status: String,
+    pub approved_at: Option<String>,
+    pub accrual_journal_entry_id: Option<i32>,
+    pub accrual_journal_entry_number: Option<String>,
     pub paid_at: Option<String>,
+    pub payment_date: Option<String>,
     pub payment_account_id: Option<i32>,
     pub payment_account_code: Option<String>,
     pub payment_account_name: Option<String>,
@@ -683,6 +718,8 @@ pub struct PayrollSummaryDto {
     pub active_employees: usize,
     pub draft_count: usize,
     pub draft_total: i64,
+    pub approved_count: usize,
+    pub approved_total: i64,
     pub paid_count: usize,
     pub paid_total: i64,
     pub void_count: usize,
@@ -728,7 +765,11 @@ pub async fn get_payroll_overview(
         .map(|a| (a.id, a))
         .collect();
 
-    let jrn_ids: Vec<i32> = recs.iter().filter_map(|r| r.journal_entry_id).collect();
+    let jrn_ids: Vec<i32> = recs
+        .iter()
+        .flat_map(|r| [r.journal_entry_id, r.accrual_journal_entry_id])
+        .flatten()
+        .collect();
     let jrn_map: HashMap<i32, String> = if jrn_ids.is_empty() {
         HashMap::new()
     } else {
@@ -744,6 +785,8 @@ pub async fn get_payroll_overview(
 
     let mut draft_count = 0usize;
     let mut draft_total = 0i64;
+    let mut approved_count = 0usize;
+    let mut approved_total = 0i64;
     let mut paid_count = 0usize;
     let mut paid_total = 0i64;
     let mut void_count = 0usize;
@@ -754,6 +797,10 @@ pub async fn get_payroll_overview(
             "draft" => {
                 draft_count += 1;
                 draft_total += r.net_salary;
+            }
+            "approved" => {
+                approved_count += 1;
+                approved_total += r.net_salary;
             }
             "paid" => {
                 paid_count += 1;
@@ -784,7 +831,13 @@ pub async fn get_payroll_overview(
             gross_salary: r.gross_salary,
             net_salary: r.net_salary,
             status: r.status,
+            approved_at: r.approved_at.map(|d| d.to_rfc3339()),
+            accrual_journal_entry_id: r.accrual_journal_entry_id,
+            accrual_journal_entry_number: r
+                .accrual_journal_entry_id
+                .and_then(|jid| jrn_map.get(&jid).cloned()),
             paid_at: r.paid_at.map(|d| d.to_rfc3339()),
+            payment_date: r.payment_date,
             payment_account_id: r.payment_account_id,
             payment_account_code: pay_acc.map(|a| a.code.clone()),
             payment_account_name: pay_acc.map(|a| a.name.clone()),
@@ -801,10 +854,12 @@ pub async fn get_payroll_overview(
             active_employees,
             draft_count,
             draft_total,
+            approved_count,
+            approved_total,
             paid_count,
             paid_total,
             void_count,
-            total_expense_month: draft_total + paid_total,
+            total_expense_month: draft_total + approved_total + paid_total,
         },
         records,
     })
@@ -873,7 +928,10 @@ pub async fn generate_payroll(
             gross_salary: Set(gross),
             net_salary: Set(net),
             status: Set("draft".to_string()),
+            approved_at: Set(None),
+            accrual_journal_entry_id: Set(None),
             paid_at: Set(None),
+            payment_date: Set(None),
             payment_account_id: Set(e.payment_account_id),
             journal_entry_id: Set(None),
             notes: Set(String::new()),
@@ -935,9 +993,147 @@ pub async fn update_payroll_draft(
 }
 
 #[derive(Debug, Serialize)]
+pub struct ApprovePayrollResult {
+    pub record: payroll_records::Model,
+    pub accrual_journal_entry_number: Option<String>,
+}
+
+pub async fn approve_payroll(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    id: i32,
+    approved_by: &str,
+) -> Result<ApprovePayrollResult> {
+    ensure_default_coa_for_tenant(db, tenant_id).await?;
+    let txn = db.begin().await?;
+    let rec = payroll_records::Entity::find_by_id(id)
+        .filter(payroll_records::Column::TenantId.eq(tenant_id))
+        .one(&txn)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if rec.status != "draft" {
+        return Err(Error::BadRequest(format!(
+            "Hanya payroll berstatus 'draft' yang dapat disetujui (status saat ini: '{}')",
+            rec.status
+        )));
+    }
+    if rec.net_salary <= 0 {
+        return Err(Error::BadRequest(
+            "Gaji bersih (net salary) harus lebih dari Rp 0 untuk disetujui & diakui sebagai beban"
+                .into(),
+        ));
+    }
+
+    check_period_open(&txn, tenant_id, &rec.period_ym).await?;
+    let accrual_date = last_day_of_period(&rec.period_ym)?;
+
+    let salary_acc = get_account_by_code(&txn, tenant_id, CODE_EXP_SALARY).await?;
+    let payable_acc = get_account_by_code(&txn, tenant_id, CODE_SALARY_PAYABLE).await?;
+    let emp = employees::Entity::find_by_id(rec.employee_id)
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .one(&txn)
+        .await?;
+    let emp_label = emp
+        .as_ref()
+        .map(|e| format!("{} ({})", e.full_name, e.employee_code))
+        .unwrap_or_else(|| format!("Karyawan #{}", rec.employee_id));
+
+    let desc = format!("Akrual beban gaji {} periode {}", emp_label, rec.period_ym);
+    let acc_jrn = post_journal_in_txn(
+        &txn,
+        PostJournalRequest {
+            tenant_id,
+            router_id: None,
+            entry_date: accrual_date,
+            description: desc.clone(),
+            source_type: "payroll_accrual".to_string(),
+            source_id: Some(rec.id),
+            transaction_type_code: Some("GAJI".to_string()),
+            attachment_filename: None,
+            created_by: approved_by.to_string(),
+            lines: vec![
+                JournalLineInput {
+                    account_id: salary_acc.id,
+                    debit: rec.net_salary,
+                    credit: 0,
+                    memo: desc.clone(),
+                },
+                JournalLineInput {
+                    account_id: payable_acc.id,
+                    debit: 0,
+                    credit: rec.net_salary,
+                    memo: desc,
+                },
+            ],
+        },
+    )
+    .await?;
+
+    let now = Utc::now().fixed_offset();
+    let mut am: payroll_records::ActiveModel = rec.into_active_model();
+    am.status = Set("approved".to_string());
+    am.approved_at = Set(Some(now));
+    am.accrual_journal_entry_id = Set(Some(acc_jrn.id));
+    am.updated_at = Set(now);
+    let updated = am.update(&txn).await?;
+
+    txn.commit().await?;
+    Ok(ApprovePayrollResult {
+        record: updated,
+        accrual_journal_entry_number: Some(acc_jrn.entry_number),
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct BatchApprovePayrollResult {
+    pub period_ym: String,
+    pub approved_count: usize,
+    pub total_approved: i64,
+    pub skipped_count: usize,
+}
+
+pub async fn approve_payroll_batch(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    period_ym: &str,
+    approved_by: &str,
+) -> Result<BatchApprovePayrollResult> {
+    let pk = validate_period_key(period_ym)?;
+    let drafts = payroll_records::Entity::find()
+        .filter(payroll_records::Column::TenantId.eq(tenant_id))
+        .filter(payroll_records::Column::PeriodYm.eq(&pk))
+        .filter(payroll_records::Column::Status.eq("draft"))
+        .order_by_asc(payroll_records::Column::Id)
+        .all(db)
+        .await?;
+
+    let mut approved_count = 0usize;
+    let mut total_approved = 0i64;
+    let mut skipped_count = 0usize;
+
+    for d in drafts {
+        if d.net_salary <= 0 {
+            skipped_count += 1;
+            continue;
+        }
+        let res = approve_payroll(db, tenant_id, d.id, approved_by).await?;
+        approved_count += 1;
+        total_approved += res.record.net_salary;
+    }
+
+    Ok(BatchApprovePayrollResult {
+        period_ym: pk,
+        approved_count,
+        total_approved,
+        skipped_count,
+    })
+}
+
+#[derive(Debug, Serialize)]
 pub struct PayPayrollResult {
     pub record: payroll_records::Model,
     pub journal_entry_number: Option<String>,
+    pub accrual_journal_entry_number: Option<String>,
 }
 
 pub async fn pay_payroll(
@@ -945,7 +1141,7 @@ pub async fn pay_payroll(
     tenant_id: i32,
     id: i32,
     payment_account_id: Option<i32>,
-    paid_date_opt: Option<String>,
+    payment_date_opt: Option<String>,
     paid_by: &str,
 ) -> Result<PayPayrollResult> {
     ensure_default_coa_for_tenant(db, tenant_id).await?;
@@ -955,7 +1151,7 @@ pub async fn pay_payroll(
         .one(&txn)
         .await?
         .ok_or(Error::NotFound)?;
-    if rec.status != "draft" {
+    if rec.status != "draft" && rec.status != "approved" {
         return Err(Error::BadRequest(format!(
             "Payroll sudah berstatus '{}', tidak dapat dibayar ulang",
             rec.status
@@ -967,13 +1163,11 @@ pub async fn pay_payroll(
         ));
     }
 
-    check_period_open(&txn, tenant_id, &rec.period_ym).await?;
-    let paid_date = paid_date_opt
+    let payment_date = payment_date_opt
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| today_wib().format("%Y-%m-%d").to_string());
-    let entry_period = period_key_from_date(&paid_date)?;
-    check_period_open(&txn, tenant_id, &entry_period).await?;
+    let payment_ym = period_key_from_date(&payment_date)?;
 
     let cash_acc_id = match payment_account_id.or(rec.payment_account_id) {
         Some(aid) => {
@@ -990,7 +1184,6 @@ pub async fn pay_payroll(
         None => get_account_by_code(&txn, tenant_id, "1103").await?.id,
     };
 
-    let salary_acc = get_account_by_code(&txn, tenant_id, CODE_EXP_SALARY).await?;
     let emp = employees::Entity::find_by_id(rec.employee_id)
         .filter(employees::Column::TenantId.eq(tenant_id))
         .one(&txn)
@@ -1000,50 +1193,176 @@ pub async fn pay_payroll(
         .map(|e| format!("{} ({})", e.full_name, e.employee_code))
         .unwrap_or_else(|| format!("Karyawan #{}", rec.employee_id));
 
-    let desc = format!("Pembayaran gaji {} periode {}", emp_label, rec.period_ym);
-    let jrn = post_journal_in_txn(
-        &txn,
-        PostJournalRequest {
-            tenant_id,
-            router_id: None,
-            entry_date: paid_date,
-            description: desc.clone(),
-            source_type: "payroll".to_string(),
-            source_id: Some(rec.id),
-            transaction_type_code: Some("GAJI".to_string()),
-            attachment_filename: None,
-            created_by: paid_by.to_string(),
-            lines: vec![
-                JournalLineInput {
-                    account_id: salary_acc.id,
-                    debit: rec.net_salary,
-                    credit: 0,
-                    memo: desc.clone(),
-                },
-                JournalLineInput {
-                    account_id: cash_acc_id,
-                    debit: 0,
-                    credit: rec.net_salary,
-                    memo: desc,
-                },
-            ],
-        },
-    )
-    .await?;
-
     let now = Utc::now().fixed_offset();
+    let mut accrual_jrn_id = rec.accrual_journal_entry_id;
+    let mut accrual_jrn_number: Option<String> = None;
+    let mut approved_at_val = rec.approved_at;
+
+    let pay_jrn = if rec.status == "approved" {
+        // Already accrued -> settle 2103 Hutang Gaji Karyawan -> Kas/Bank on payment_date
+        check_period_open(&txn, tenant_id, &payment_ym).await?;
+        let payable_acc = get_account_by_code(&txn, tenant_id, CODE_SALARY_PAYABLE).await?;
+        if let Some(aid) = accrual_jrn_id {
+            accrual_jrn_number = journal_entries::Entity::find_by_id(aid)
+                .filter(journal_entries::Column::TenantId.eq(tenant_id))
+                .one(&txn)
+                .await?
+                .map(|j| j.entry_number);
+        }
+        let desc = format!("Pelunasan hutang gaji {} periode {}", emp_label, rec.period_ym);
+        post_journal_in_txn(
+            &txn,
+            PostJournalRequest {
+                tenant_id,
+                router_id: None,
+                entry_date: payment_date.clone(),
+                description: desc.clone(),
+                source_type: "payroll".to_string(),
+                source_id: Some(rec.id),
+                transaction_type_code: Some("GAJI".to_string()),
+                attachment_filename: None,
+                created_by: paid_by.to_string(),
+                lines: vec![
+                    JournalLineInput {
+                        account_id: payable_acc.id,
+                        debit: rec.net_salary,
+                        credit: 0,
+                        memo: desc.clone(),
+                    },
+                    JournalLineInput {
+                        account_id: cash_acc_id,
+                        debit: 0,
+                        credit: rec.net_salary,
+                        memo: desc,
+                    },
+                ],
+            },
+        )
+        .await?
+    } else if payment_ym != rec.period_ym {
+        // Draft paid in a different month -> atomic 2-step accrual + settlement!
+        check_period_open(&txn, tenant_id, &rec.period_ym).await?;
+        check_period_open(&txn, tenant_id, &payment_ym).await?;
+        let salary_acc = get_account_by_code(&txn, tenant_id, CODE_EXP_SALARY).await?;
+        let payable_acc = get_account_by_code(&txn, tenant_id, CODE_SALARY_PAYABLE).await?;
+        let accrual_date = last_day_of_period(&rec.period_ym)?;
+
+        let acc_desc = format!("Akrual beban gaji {} periode {}", emp_label, rec.period_ym);
+        let acc_jrn = post_journal_in_txn(
+            &txn,
+            PostJournalRequest {
+                tenant_id,
+                router_id: None,
+                entry_date: accrual_date,
+                description: acc_desc.clone(),
+                source_type: "payroll_accrual".to_string(),
+                source_id: Some(rec.id),
+                transaction_type_code: Some("GAJI".to_string()),
+                attachment_filename: None,
+                created_by: paid_by.to_string(),
+                lines: vec![
+                    JournalLineInput {
+                        account_id: salary_acc.id,
+                        debit: rec.net_salary,
+                        credit: 0,
+                        memo: acc_desc.clone(),
+                    },
+                    JournalLineInput {
+                        account_id: payable_acc.id,
+                        debit: 0,
+                        credit: rec.net_salary,
+                        memo: acc_desc,
+                    },
+                ],
+            },
+        )
+        .await?;
+        accrual_jrn_id = Some(acc_jrn.id);
+        accrual_jrn_number = Some(acc_jrn.entry_number);
+        approved_at_val = Some(now);
+
+        let pay_desc = format!("Pelunasan hutang gaji {} periode {}", emp_label, rec.period_ym);
+        post_journal_in_txn(
+            &txn,
+            PostJournalRequest {
+                tenant_id,
+                router_id: None,
+                entry_date: payment_date.clone(),
+                description: pay_desc.clone(),
+                source_type: "payroll".to_string(),
+                source_id: Some(rec.id),
+                transaction_type_code: Some("GAJI".to_string()),
+                attachment_filename: None,
+                created_by: paid_by.to_string(),
+                lines: vec![
+                    JournalLineInput {
+                        account_id: payable_acc.id,
+                        debit: rec.net_salary,
+                        credit: 0,
+                        memo: pay_desc.clone(),
+                    },
+                    JournalLineInput {
+                        account_id: cash_acc_id,
+                        debit: 0,
+                        credit: rec.net_salary,
+                        memo: pay_desc,
+                    },
+                ],
+            },
+        )
+        .await?
+    } else {
+        // Draft paid in the same month -> single direct journal Dr 5104 / Cr Kas/Bank
+        check_period_open(&txn, tenant_id, &rec.period_ym).await?;
+        let salary_acc = get_account_by_code(&txn, tenant_id, CODE_EXP_SALARY).await?;
+        let desc = format!("Pembayaran gaji {} periode {}", emp_label, rec.period_ym);
+        post_journal_in_txn(
+            &txn,
+            PostJournalRequest {
+                tenant_id,
+                router_id: None,
+                entry_date: payment_date.clone(),
+                description: desc.clone(),
+                source_type: "payroll".to_string(),
+                source_id: Some(rec.id),
+                transaction_type_code: Some("GAJI".to_string()),
+                attachment_filename: None,
+                created_by: paid_by.to_string(),
+                lines: vec![
+                    JournalLineInput {
+                        account_id: salary_acc.id,
+                        debit: rec.net_salary,
+                        credit: 0,
+                        memo: desc.clone(),
+                    },
+                    JournalLineInput {
+                        account_id: cash_acc_id,
+                        debit: 0,
+                        credit: rec.net_salary,
+                        memo: desc,
+                    },
+                ],
+            },
+        )
+        .await?
+    };
+
     let mut am: payroll_records::ActiveModel = rec.into_active_model();
     am.status = Set("paid".to_string());
+    am.approved_at = Set(approved_at_val);
+    am.accrual_journal_entry_id = Set(accrual_jrn_id);
     am.paid_at = Set(Some(now));
+    am.payment_date = Set(Some(payment_date));
     am.payment_account_id = Set(Some(cash_acc_id));
-    am.journal_entry_id = Set(Some(jrn.id));
+    am.journal_entry_id = Set(Some(pay_jrn.id));
     am.updated_at = Set(now);
     let updated = am.update(&txn).await?;
 
     txn.commit().await?;
     Ok(PayPayrollResult {
         record: updated,
-        journal_entry_number: Some(jrn.entry_number),
+        journal_entry_number: Some(pay_jrn.entry_number),
+        accrual_journal_entry_number: accrual_jrn_number,
     })
 }
 
@@ -1060,14 +1379,14 @@ pub async fn pay_payroll_batch(
     tenant_id: i32,
     period_ym: &str,
     payment_account_id: Option<i32>,
-    paid_date_opt: Option<String>,
+    payment_date_opt: Option<String>,
     paid_by: &str,
 ) -> Result<BatchPayPayrollResult> {
     let pk = validate_period_key(period_ym)?;
-    let drafts = payroll_records::Entity::find()
+    let targets = payroll_records::Entity::find()
         .filter(payroll_records::Column::TenantId.eq(tenant_id))
         .filter(payroll_records::Column::PeriodYm.eq(&pk))
-        .filter(payroll_records::Column::Status.eq("draft"))
+        .filter(payroll_records::Column::Status.is_in(["draft", "approved"]))
         .order_by_asc(payroll_records::Column::Id)
         .all(db)
         .await?;
@@ -1076,7 +1395,7 @@ pub async fn pay_payroll_batch(
     let mut total_paid = 0i64;
     let mut skipped_count = 0usize;
 
-    for d in drafts {
+    for d in targets {
         if d.net_salary <= 0 {
             skipped_count += 1;
             continue;
@@ -1086,7 +1405,7 @@ pub async fn pay_payroll_batch(
             tenant_id,
             d.id,
             payment_account_id,
-            paid_date_opt.clone(),
+            payment_date_opt.clone(),
             paid_by,
         )
         .await?;
@@ -1120,21 +1439,52 @@ pub async fn void_payroll(
         return Err(Error::BadRequest("Payroll sudah berstatus void".into()));
     }
 
-    if rec.status == "paid" {
+    let clean_reason = if reason.trim().is_empty() {
+        "Koreksi"
+    } else {
+        reason.trim()
+    };
+
+    if rec.status == "approved" {
         check_period_open(&txn, tenant_id, &rec.period_ym).await?;
+        if let Some(aid) = rec.accrual_journal_entry_id {
+            void_journal_in_txn(
+                &txn,
+                tenant_id,
+                aid,
+                voided_by,
+                &format!("Void akrual payroll #{} ({})", rec.id, clean_reason),
+            )
+            .await?;
+        }
+    } else if rec.status == "paid" {
+        if let Some(ref pd) = rec.payment_date {
+            if let Ok(pay_ym) = period_key_from_date(pd) {
+                check_period_open(&txn, tenant_id, &pay_ym).await?;
+            }
+        }
         if let Some(jid) = rec.journal_entry_id {
             void_journal_in_txn(
                 &txn,
                 tenant_id,
                 jid,
                 voided_by,
-                &format!(
-                    "Void payroll #{} ({})",
-                    rec.id,
-                    if reason.trim().is_empty() { "Koreksi" } else { reason.trim() }
-                ),
+                &format!("Void pelunasan payroll #{} ({})", rec.id, clean_reason),
             )
             .await?;
+        }
+        if let Some(aid) = rec.accrual_journal_entry_id {
+            check_period_open(&txn, tenant_id, &rec.period_ym).await?;
+            void_journal_in_txn(
+                &txn,
+                tenant_id,
+                aid,
+                voided_by,
+                &format!("Void akrual payroll #{} ({})", rec.id, clean_reason),
+            )
+            .await?;
+        } else {
+            check_period_open(&txn, tenant_id, &rec.period_ym).await?;
         }
     }
 
@@ -1418,5 +1768,246 @@ mod tests {
         assert_eq!(slips_u1[0].status, "paid");
         assert!(get_my_payroll_slips(&db, 1, u2.id).await.unwrap().is_empty());
         assert!(get_my_payroll_slips(&db, 2, u1.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn accrual_two_step_cross_month_direct_pay_anti_dup_and_void_reversals() {
+        use crate::services::finance_service::{get_balance_sheet, get_profit_and_loss};
+
+        let (db, bank_id) = setup_db().await;
+
+        // Leap year & month-end helper checks
+        assert_eq!(last_day_of_period("2026-12").unwrap(), "2026-12-31");
+        assert_eq!(last_day_of_period("2024-02").unwrap(), "2024-02-29");
+        assert_eq!(last_day_of_period("2027-02").unwrap(), "2027-02-28");
+        assert_eq!(last_day_of_period("2027-04").unwrap(), "2027-04-30");
+
+        let e1 = create_employee(
+            &db,
+            1,
+            CreateEmployeeInput {
+                user_id: None,
+                employee_code: "EMP-A01".into(),
+                full_name: "Budi Akrual".into(),
+                position: "Teknisi".into(),
+                department: Some("NOC".into()),
+                phone: "0812".into(),
+                bank_name: "BCA".into(),
+                bank_account_number: "9988".into(),
+                bank_account_holder: "Budi".into(),
+                employment_status: "active".into(),
+                join_date: "2026-01-01".into(),
+                base_salary: 3_000_000,
+                transport_allowance: 500_000,
+                meal_allowance: 0,
+                position_allowance: 0,
+                default_deduction: 0,
+                payment_account_id: Some(bank_id),
+                notes: "".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let e2 = create_employee(
+            &db,
+            1,
+            CreateEmployeeInput {
+                user_id: None,
+                employee_code: "EMP-A02".into(),
+                full_name: "Sari Direct".into(),
+                position: "Admin".into(),
+                department: Some("Finance".into()),
+                phone: "0813".into(),
+                bank_name: "BRI".into(),
+                bank_account_number: "7766".into(),
+                bank_account_holder: "Sari".into(),
+                employment_status: "active".into(),
+                join_date: "2026-01-01".into(),
+                base_salary: 2_000_000,
+                transport_allowance: 0,
+                meal_allowance: 0,
+                position_allowance: 0,
+                default_deduction: 0,
+                payment_account_id: Some(bank_id),
+                notes: "".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let salary_acc_id = finance_accounts::Entity::find()
+            .filter(finance_accounts::Column::TenantId.eq(1))
+            .filter(finance_accounts::Column::Code.eq(CODE_EXP_SALARY))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let payable_acc_id = finance_accounts::Entity::find()
+            .filter(finance_accounts::Column::TenantId.eq(1))
+            .filter(finance_accounts::Column::Code.eq(CODE_SALARY_PAYABLE))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+
+        // 1) Generate payroll for Dec 2026
+        let gen1 = generate_payroll(&db, 1, "2026-12").await.unwrap();
+        assert_eq!(gen1.created_count, 2);
+
+        let ov = get_payroll_overview(&db, 1, "2026-12").await.unwrap();
+        let rec1_id = ov.records.iter().find(|r| r.employee_id == e1.id).unwrap().id;
+        let rec2_id = ov.records.iter().find(|r| r.employee_id == e2.id).unwrap().id;
+
+        // 2) Approve rec1 (2-step accrual): dated 2026-12-31, Dr 5104 / Cr 2103
+        let app = approve_payroll(&db, 1, rec1_id, "admin").await.unwrap();
+        assert_eq!(app.record.status, "approved");
+        assert!(app.record.approved_at.is_some());
+        let acc_jrn_id = app.record.accrual_journal_entry_id.unwrap();
+        let acc_jrn = journal_entries::Entity::find_by_id(acc_jrn_id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(acc_jrn.entry_date, "2026-12-31");
+        let acc_lines = journal_lines::Entity::find()
+            .filter(journal_lines::Column::JournalEntryId.eq(acc_jrn_id))
+            .all(&db)
+            .await
+            .unwrap();
+        assert!(acc_lines.iter().any(|l| l.account_id == salary_acc_id && l.debit == 3_500_000));
+        assert!(acc_lines.iter().any(|l| l.account_id == payable_acc_id && l.credit == 3_500_000));
+
+        // Anti-dup: generate_payroll must skip approved records too!
+        let gen2 = generate_payroll(&db, 1, "2026-12").await.unwrap();
+        assert_eq!((gen2.created_count, gen2.skipped_count), (0, 2));
+
+        // Check overview summary reflects approved count & total
+        let ov_after_app = get_payroll_overview(&db, 1, "2026-12").await.unwrap();
+        assert_eq!(ov_after_app.summary.draft_count, 1);
+        assert_eq!(ov_after_app.summary.approved_count, 1);
+        assert_eq!(ov_after_app.summary.approved_total, 3_500_000);
+        assert_eq!(ov_after_app.summary.total_expense_month, 5_500_000);
+
+        // Balance sheet as of 2026-12-31 shows 2103 Hutang Gaji = 3,500,000
+        let bs_dec = get_balance_sheet(&db, 1, None, "2026-12-31".into()).await.unwrap();
+        let liab_dec = bs_dec
+            .liabilities
+            .iter()
+            .find(|r| r.code == CODE_SALARY_PAYABLE)
+            .map(|r| r.balance)
+            .unwrap_or(0);
+        assert_eq!(liab_dec, 3_500_000);
+
+        // 3) Pay approved rec1 on 2027-01-02 -> Dr 2103 / Cr 1103 (no duplicate expense!)
+        let paid1 = pay_payroll(
+            &db,
+            1,
+            rec1_id,
+            Some(bank_id),
+            Some("2027-01-02".into()),
+            "admin",
+        )
+        .await
+        .unwrap();
+        assert_eq!(paid1.record.status, "paid");
+        assert_eq!(paid1.record.payment_date.as_deref(), Some("2027-01-02"));
+        assert!(paid1.accrual_journal_entry_number.is_some());
+        let pay1_jrn_id = paid1.record.journal_entry_id.unwrap();
+        let pay1_lines = journal_lines::Entity::find()
+            .filter(journal_lines::Column::JournalEntryId.eq(pay1_jrn_id))
+            .all(&db)
+            .await
+            .unwrap();
+        assert!(pay1_lines.iter().any(|l| l.account_id == payable_acc_id && l.debit == 3_500_000));
+        assert!(pay1_lines.iter().any(|l| l.account_id == bank_id && l.credit == 3_500_000));
+
+        // 4) Pay draft rec2 directly across months (2026-12 -> 2027-01-03) -> atomic 2 journals!
+        let paid2 = pay_payroll(
+            &db,
+            1,
+            rec2_id,
+            Some(bank_id),
+            Some("2027-01-03".into()),
+            "admin",
+        )
+        .await
+        .unwrap();
+        assert_eq!(paid2.record.status, "paid");
+        assert!(paid2.record.accrual_journal_entry_id.is_some());
+        assert!(paid2.record.journal_entry_id.is_some());
+        assert!(paid2.accrual_journal_entry_number.is_some());
+        assert!(paid2.journal_entry_number.is_some());
+        let acc2_jrn = journal_entries::Entity::find_by_id(paid2.record.accrual_journal_entry_id.unwrap())
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(acc2_jrn.entry_date, "2026-12-31");
+
+        // Verify P&L Dec 2026 = 5,500,000 expense, P&L Jan 2027 = 0 expense, BS 2103 on Jan 2027 = 0!
+        let pnl_dec = get_profit_and_loss(&db, 1, None, "2026-12-01".into(), "2026-12-31".into())
+            .await
+            .unwrap();
+        assert_eq!(pnl_dec.total_expense, 5_500_000);
+        let pnl_jan = get_profit_and_loss(&db, 1, None, "2027-01-01".into(), "2027-01-31".into())
+            .await
+            .unwrap();
+        assert_eq!(pnl_jan.total_expense, 0);
+        let bs_jan = get_balance_sheet(&db, 1, None, "2027-01-31".into()).await.unwrap();
+        let liab_jan = bs_jan
+            .liabilities
+            .iter()
+            .find(|r| r.code == CODE_SALARY_PAYABLE)
+            .map(|r| r.balance)
+            .unwrap_or(0);
+        assert_eq!(liab_jan, 0);
+
+        // 5) Void paid cross-month rec2 -> reverses BOTH accrual and settlement journals!
+        let v2 = void_payroll(&db, 1, rec2_id, "admin", "Batal transfer").await.unwrap();
+        assert_eq!(v2.status, "void");
+        let rev_count = journal_entries::Entity::find()
+            .filter(journal_entries::Column::ReversedEntryId.is_in([
+                paid2.record.journal_entry_id.unwrap(),
+                paid2.record.accrual_journal_entry_id.unwrap(),
+            ]))
+            .count(&db)
+            .await
+            .unwrap();
+        assert_eq!(rev_count, 2);
+
+        // 6) Approve & void an approved record for Feb 2027 -> reverses accrual journal + respects period lock
+        generate_payroll(&db, 1, "2027-02").await.unwrap();
+        let ov_feb = get_payroll_overview(&db, 1, "2027-02").await.unwrap();
+        let feb_rec_id = ov_feb.records[0].id;
+        let feb_app = approve_payroll(&db, 1, feb_rec_id, "admin").await.unwrap();
+        let feb_acc_jid = feb_app.record.accrual_journal_entry_id.unwrap();
+        let feb_void = void_payroll(&db, 1, feb_rec_id, "admin", "Salah data").await.unwrap();
+        assert_eq!(feb_void.status, "void");
+        assert!(journal_entries::Entity::find()
+            .filter(journal_entries::Column::ReversedEntryId.eq(feb_acc_jid))
+            .one(&db)
+            .await
+            .unwrap()
+            .is_some());
+
+        // Period lock blocks approve
+        generate_payroll(&db, 1, "2027-03").await.unwrap();
+        let ov_mar = get_payroll_overview(&db, 1, "2027-03").await.unwrap();
+        let mar_rec_id = ov_mar.records[0].id;
+        accounting_periods::ActiveModel {
+            tenant_id: Set(1),
+            period_key: Set("2027-03".into()),
+            is_closed: Set(true),
+            closed_by: Set(Some("admin".into())),
+            closed_at: Set(Some(Utc::now().fixed_offset())),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        assert!(approve_payroll(&db, 1, mar_rec_id, "admin").await.is_err());
     }
 }

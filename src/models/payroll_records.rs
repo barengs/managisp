@@ -17,8 +17,11 @@ pub struct Model {
     pub deductions_total: i64,
     pub gross_salary: i64,
     pub net_salary: i64,
-    pub status: String, // "draft" | "paid" | "void"
+    pub status: String, // "draft" | "approved" | "paid" | "void"
+    pub approved_at: Option<DateTimeWithTimeZone>,
+    pub accrual_journal_entry_id: Option<i32>,
     pub paid_at: Option<DateTimeWithTimeZone>,
+    pub payment_date: Option<String>, // YYYY-MM-DD
     pub payment_account_id: Option<i32>,
     pub journal_entry_id: Option<i32>,
     pub notes: String,

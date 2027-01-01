@@ -866,8 +866,12 @@ export interface PayrollRecordDto {
   deductions_total: number;
   gross_salary: number;
   net_salary: number;
-  status: 'draft' | 'paid' | 'void';
+  status: 'draft' | 'approved' | 'paid' | 'void';
+  approved_at: string | null;
+  accrual_journal_entry_id: number | null;
+  accrual_journal_entry_number: string | null;
   paid_at: string | null;
+  payment_date: string | null;
   payment_account_id: number | null;
   payment_account_code: string | null;
   payment_account_name: string | null;
@@ -881,6 +885,8 @@ export interface PayrollSummaryDto {
   active_employees: number;
   draft_count: number;
   draft_total: number;
+  approved_count: number;
+  approved_total: number;
   paid_count: number;
   paid_total: number;
   void_count: number;

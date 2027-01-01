@@ -55,9 +55,42 @@ function roleToPosition(role: string): string {
   }
 }
 
-function currentPeriodYm(): string {
+const MONTH_NAMES_ID = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+
+function previousPeriodYm(): string {
   const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function formatPeriodLabel(ym: string): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(ym.trim());
+  if (!m) return ym;
+  const idx = Number(m[2]) - 1;
+  return `${MONTH_NAMES_ID[idx] || m[2]} ${m[1]}`;
+}
+
+function lastDayOfPeriodYm(ym: string): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(ym.trim());
+  if (!m) return ym;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const last = new Date(year, month, 0);
+  return `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, '0')}-${String(last.getDate()).padStart(2, '0')}`;
 }
 
 function todayStr(): string {
@@ -112,7 +145,7 @@ export const PayrollPage: React.FC = () => {
   const [tab, setTab] = useState<PayrollTab>(() =>
     requestedTab === 'my_slips' ? 'my_slips' : 'monthly',
   );
-  const [periodYm, setPeriodYm] = useState(currentPeriodYm());
+  const [periodYm, setPeriodYm] = useState(previousPeriodYm());
   const [accounts, setAccounts] = useState<FinanceAccount[]>([]);
   const [overview, setOverview] = useState<PayrollOverviewResponse | null>(null);
   const [employees, setEmployees] = useState<EmployeeDto[]>([]);
@@ -140,7 +173,7 @@ export const PayrollPage: React.FC = () => {
 
   // Pay single / batch modal
   const [payTarget, setPayTarget] = useState<PayrollRecordDto | 'batch' | null>(null);
-  const [payForm, setPayForm] = useState({ payment_account_id: '', paid_date: todayStr() });
+  const [payForm, setPayForm] = useState({ payment_account_id: '', payment_date: todayStr() });
 
   // Void modal
   const [voidTarget, setVoidTarget] = useState<PayrollRecordDto | null>(null);
@@ -289,7 +322,10 @@ export const PayrollPage: React.FC = () => {
 
   const statusBadge = (status: PayrollRecordDto['status']) => {
     if (status === 'paid') {
-      return <span className="px-2 py-0.5 rounded-xs text-[10px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800/70">Dibayar</span>;
+      return <span className="px-2 py-0.5 rounded-xs text-[10px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800/70">Lunas</span>;
+    }
+    if (status === 'approved') {
+      return <span className="px-2 py-0.5 rounded-xs text-[10px] font-semibold bg-sky-950 text-sky-300 border border-sky-800/70">Diakui (Utang Gaji)</span>;
     }
     if (status === 'void') {
       return <span className="px-2 py-0.5 rounded-xs text-[10px] bg-rose-950 text-rose-300 border border-rose-800/70">Void</span>;
@@ -355,24 +391,29 @@ export const PayrollPage: React.FC = () => {
 
       {/* KPI Ringkas (khusus admin/keuangan) */}
       {canShowAdmin && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 no-print">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 no-print">
           <StatCard
             label="Karyawan Aktif"
             value={`${summary?.active_employees || 0} orang`}
             tone="sky"
           />
           <StatCard
-            label={`Total Draft (${periodYm})`}
+            label={`Draft (${summary?.draft_count || 0})`}
             value={formatCurrency(summary?.draft_total || 0, currency)}
             tone="amber"
           />
           <StatCard
-            label={`Total Dibayar (${periodYm})`}
+            label={`Diakui / Utang Gaji (${summary?.approved_count || 0})`}
+            value={formatCurrency(summary?.approved_total || 0, currency)}
+            tone="sky"
+          />
+          <StatCard
+            label={`Lunas (${summary?.paid_count || 0})`}
             value={formatCurrency(summary?.paid_total || 0, currency)}
             tone="emerald"
           />
           <StatCard
-            label="Total Beban Gaji Bulan Ini"
+            label={`Total Beban (${periodYm})`}
             value={formatCurrency(summary?.total_expense_month || 0, currency)}
             tone="sky"
           />
@@ -383,14 +424,19 @@ export const PayrollPage: React.FC = () => {
       {canShowAdmin && tab === 'monthly' && (
         <div className="space-y-4 no-print">
           <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="text-slate-400">Periode Gaji:</span>
-              <input
-                type="month"
-                value={periodYm}
-                onChange={(e) => setPeriodYm(e.target.value)}
-                className="px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
-              />
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="text-slate-400">Periode Gaji:</span>
+                <input
+                  type="month"
+                  value={periodYm}
+                  onChange={(e) => setPeriodYm(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Periode kerja: <strong className="text-slate-200">{formatPeriodLabel(periodYm)}</strong> (umumnya dibayar di awal bulan berikutnya)
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -412,17 +458,38 @@ export const PayrollPage: React.FC = () => {
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5" /> Generate Payroll Bulan Ini
+                <Sparkles className="w-3.5 h-3.5" /> Generate Payroll
               </button>
               <button
                 disabled={(summary?.draft_count || 0) === 0}
+                onClick={async () => {
+                  setErrMsg(null);
+                  try {
+                    const res = await api<{ approved_count: number; total_approved: number; skipped_count: number }>(
+                      '/api/payroll/approve-batch',
+                      { method: 'POST', body: JSON.stringify({ period_ym: periodYm }) },
+                    );
+                    setMsg(
+                      `Disetujui ${res.approved_count} draft (${formatCurrency(res.total_approved, currency)}) — jurnal akrual Dr 5104 / Cr 2103 bertanggal ${lastDayOfPeriodYm(periodYm)}.`,
+                    );
+                    await loadAll();
+                  } catch (err: unknown) {
+                    setErrMsg(err instanceof Error ? err.message : 'Gagal menyetujui draft payroll');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xs bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" /> Setujui Semua Draft ({summary?.draft_count || 0})
+              </button>
+              <button
+                disabled={(summary?.draft_count || 0) + (summary?.approved_count || 0) === 0}
                 onClick={() => {
                   setPayTarget('batch');
-                  setPayForm((p) => ({ ...p, paid_date: todayStr() }));
+                  setPayForm((p) => ({ ...p, payment_date: todayStr() }));
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xs bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-semibold cursor-pointer"
               >
-                <Banknote className="w-3.5 h-3.5" /> Bayar Semua Draft ({summary?.draft_count || 0})
+                <Banknote className="w-3.5 h-3.5" /> Bayar Semua ({(summary?.draft_count || 0) + (summary?.approved_count || 0)})
               </button>
             </div>
           </div>
@@ -476,16 +543,26 @@ export const PayrollPage: React.FC = () => {
                         </td>
                         <td className="p-3 space-y-1">
                           <div>{statusBadge(r.status)}</div>
+                          {r.accrual_journal_entry_number && (
+                            <div className="font-mono text-[10px] text-indigo-300">
+                              Akrual: {r.accrual_journal_entry_number}
+                            </div>
+                          )}
                           {r.journal_entry_number && (
-                            <div className="font-mono text-[10px] text-sky-400">
-                              {r.journal_entry_number}
+                            <div className="font-mono text-[10px] text-emerald-400">
+                              Bayar: {r.journal_entry_number}
+                            </div>
+                          )}
+                          {r.payment_date && (
+                            <div className="text-[10px] text-slate-400">
+                              Tgl bayar: <span className="font-mono">{r.payment_date}</span>
                             </div>
                           )}
                         </td>
                         <td className="p-3 text-right whitespace-nowrap">
                           <div className="inline-flex flex-col items-end gap-1">
                             {r.status === 'draft' && (
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
                                 <button
                                   onClick={() => {
                                     setEditingRec(r);
@@ -500,6 +577,26 @@ export const PayrollPage: React.FC = () => {
                                   <Pencil className="w-3 h-3" /> Edit
                                 </button>
                                 <button
+                                  onClick={async () => {
+                                    setErrMsg(null);
+                                    try {
+                                      const res = await api<{ accrual_journal_entry_number?: string }>(
+                                        `/api/payroll/records/${r.id}/approve`,
+                                        { method: 'POST' },
+                                      );
+                                      setMsg(
+                                        `Payroll ${r.full_name} disetujui & diakui sebagai hutang gaji (${res.accrual_journal_entry_number || 'OK'}).`,
+                                      );
+                                      await loadAll();
+                                    } catch (err: unknown) {
+                                      setErrMsg(err instanceof Error ? err.message : 'Gagal menyetujui payroll');
+                                    }
+                                  }}
+                                  className="px-2 py-0.5 rounded-xs bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" /> Setujui &amp; Akui Beban
+                                </button>
+                                <button
                                   onClick={() => {
                                     setPayTarget(r);
                                     setPayForm({
@@ -508,14 +605,32 @@ export const PayrollPage: React.FC = () => {
                                         : cashAccounts[0]
                                         ? String(cashAccounts[0].id)
                                         : '',
-                                      paid_date: todayStr(),
+                                      payment_date: todayStr(),
                                     });
                                   }}
                                   className="px-2 py-0.5 rounded-xs bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer inline-flex items-center gap-1"
                                 >
-                                  <CheckCircle2 className="w-3 h-3" /> Bayar
+                                  <Banknote className="w-3 h-3" /> Bayar
                                 </button>
                               </div>
+                            )}
+                            {r.status === 'approved' && (
+                              <button
+                                onClick={() => {
+                                  setPayTarget(r);
+                                  setPayForm({
+                                    payment_account_id: r.payment_account_id
+                                      ? String(r.payment_account_id)
+                                      : cashAccounts[0]
+                                      ? String(cashAccounts[0].id)
+                                      : '',
+                                    payment_date: todayStr(),
+                                  });
+                                }}
+                                className="px-2 py-0.5 rounded-xs bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <Banknote className="w-3 h-3" /> Bayar (Lunasi Hutang)
+                              </button>
                             )}
                             <div className="flex items-center gap-2">
                               <button
@@ -746,8 +861,17 @@ export const PayrollPage: React.FC = () => {
                     <td className="p-3 text-right font-mono font-bold text-emerald-300">
                       {formatCurrency(s.net_salary, currency)}
                     </td>
-                    <td className="p-3 font-mono text-[11px] text-sky-400">
-                      {s.journal_entry_number || '—'}
+                    <td className="p-3 font-mono text-[11px] space-y-0.5">
+                      {s.accrual_journal_entry_number && (
+                        <div className="text-indigo-300">Akrual: {s.accrual_journal_entry_number}</div>
+                      )}
+                      {s.journal_entry_number && (
+                        <div className="text-emerald-400">Bayar: {s.journal_entry_number}</div>
+                      )}
+                      {s.payment_date && (
+                        <div className="text-[10px] text-slate-400">Tgl bayar: {s.payment_date}</div>
+                      )}
+                      {!s.accrual_journal_entry_number && !s.journal_entry_number && '—'}
                     </td>
                     <td className="p-3 text-right">
                       <button
@@ -1070,8 +1194,8 @@ export const PayrollPage: React.FC = () => {
       <Modal
         open={Boolean(payTarget)}
         onClose={() => setPayTarget(null)}
-        title={payTarget === 'batch' ? `Bayar Semua Draft (${periodYm})` : payTarget ? `Bayar Gaji: ${payTarget.full_name}` : ''}
-        subtitle="Otomatis membukukan jurnal resmi Debit 5104 Beban Gaji / Kredit Kas/Bank."
+        title={payTarget === 'batch' ? `Bayar Semua Draft / Diakui (${periodYm})` : payTarget ? `Bayar Gaji: ${payTarget.full_name}` : ''}
+        subtitle="Sistem otomatis menyesuaikan jurnal akrual (2103 Hutang Gaji) dan pelunasan sesuai status serta tanggal bayar."
         maxWidthClass="max-w-md"
       >
         <form
@@ -1085,19 +1209,28 @@ export const PayrollPage: React.FC = () => {
                   body: JSON.stringify({
                     period_ym: periodYm,
                     payment_account_id: payForm.payment_account_id ? Number(payForm.payment_account_id) : null,
-                    paid_date: payForm.paid_date,
+                    payment_date: payForm.payment_date,
                   }),
                 });
                 setMsg(`${res.paid_count} gaji berhasil dibayar (${formatCurrency(res.total_paid, currency)}).`);
               } else if (payTarget) {
-                const res = await api<{ journal_entry_number: string }>(`/api/payroll/records/${payTarget.id}/pay`, {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    payment_account_id: payForm.payment_account_id ? Number(payForm.payment_account_id) : null,
-                    paid_date: payForm.paid_date,
-                  }),
-                });
-                setMsg(`Gaji ${payTarget.full_name} berhasil dibayar (${res.journal_entry_number}).`);
+                const res = await api<{ journal_entry_number?: string; accrual_journal_entry_number?: string }>(
+                  `/api/payroll/records/${payTarget.id}/pay`,
+                  {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      payment_account_id: payForm.payment_account_id ? Number(payForm.payment_account_id) : null,
+                      payment_date: payForm.payment_date,
+                    }),
+                  },
+                );
+                const info = [
+                  res.accrual_journal_entry_number ? `Akrual: ${res.accrual_journal_entry_number}` : null,
+                  res.journal_entry_number ? `Bayar: ${res.journal_entry_number}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' • ');
+                setMsg(`Gaji ${payTarget.full_name} berhasil dibayar${info ? ` (${info})` : ''}.`);
               }
               setPayTarget(null);
               await loadAll();
@@ -1127,8 +1260,32 @@ export const PayrollPage: React.FC = () => {
           </div>
           <div>
             <label className="block text-xs text-slate-400 mb-1">Tanggal Pembayaran *</label>
-            <input type="date" required value={payForm.paid_date} onChange={(e) => setPayForm({ ...payForm, paid_date: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
+            <input type="date" required value={payForm.payment_date} onChange={(e) => setPayForm({ ...payForm, payment_date: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
           </div>
+          {(() => {
+            const payDate = payForm.payment_date || todayStr();
+            const payYm = payDate.slice(0, 7);
+            const selAcc = cashAccounts.find((a) => String(a.id) === payForm.payment_account_id);
+            const cashLabel = selAcc ? `${selAcc.code} ${selAcc.name}` : 'Kas/Bank';
+            let preview = '';
+            if (payTarget === 'batch') {
+              preview =
+                payYm !== periodYm
+                  ? `Untuk item Diakui: melunasi 2103 Hutang Gaji → ${cashLabel} pada ${payDate}. Untuk item Draft lintas bulan: otomatis buat 2 jurnal atomik (Akrual ${lastDayOfPeriodYm(periodYm)}: Dr 5104 / Cr 2103, lalu Pelunasan ${payDate}: Dr 2103 / Cr ${cashLabel}).`
+                  : `Untuk item Diakui: Dr 2103 / Cr ${cashLabel} pada ${payDate}. Untuk item Draft bulan sama: Dr 5104 / Cr ${cashLabel} pada ${payDate}.`;
+            } else if (payTarget?.status === 'approved') {
+              preview = `Melunasi 2103 Hutang Gaji Karyawan → ${cashLabel} pada ${payDate} (beban gaji tetap tercatat di ${payTarget.period_ym}, tidak dobel).`;
+            } else if (payTarget && payYm !== payTarget.period_ym) {
+              preview = `2 jurnal atomik lintas bulan: (1) Akrual ${lastDayOfPeriodYm(payTarget.period_ym)} Dr 5104 / Cr 2103, lalu (2) Pelunasan ${payDate} Dr 2103 / Cr ${cashLabel}.`;
+            } else {
+              preview = `1 jurnal langsung pada ${payDate}: Dr 5104 Beban Gaji / Cr ${cashLabel}.`;
+            }
+            return (
+              <div className="p-2.5 rounded-xs bg-sky-950/50 border border-sky-800/60 text-[11px] text-sky-200">
+                <span className="font-semibold text-sky-300">Preview Jurnal:</span> {preview}
+              </div>
+            );
+          })()}
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
             <button type="button" onClick={() => setPayTarget(null)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">Batal</button>
             <button type="submit" className="px-4 py-2 rounded-xs bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer">Konfirmasi Bayar</button>
@@ -1217,7 +1374,11 @@ export const PayrollPage: React.FC = () => {
               <div className="text-right">
                 <div className="font-mono font-bold">Periode {slipTarget.period_ym}</div>
                 <div className="text-[11px] uppercase font-semibold text-slate-500">
-                  {slipTarget.status === 'paid' ? 'LUNAS' : slipTarget.status.toUpperCase()}
+                  {slipTarget.status === 'paid'
+                    ? 'LUNAS'
+                    : slipTarget.status === 'approved'
+                    ? 'DIAKUI (UTANG GAJI)'
+                    : slipTarget.status.toUpperCase()}
                 </div>
               </div>
             </div>
@@ -1243,9 +1404,23 @@ export const PayrollPage: React.FC = () => {
               </div>
             </div>
 
-            {slipTarget.journal_entry_number && (
-              <div className="text-[11px] text-slate-500">
-                Ref. Jurnal Keuangan: <span className="font-mono font-semibold">{slipTarget.journal_entry_number}</span>
+            {(slipTarget.accrual_journal_entry_number || slipTarget.journal_entry_number || slipTarget.payment_date) && (
+              <div className="text-[11px] text-slate-500 space-y-0.5">
+                {slipTarget.accrual_journal_entry_number && (
+                  <div>
+                    Ref. Jurnal Akrual (2103): <span className="font-mono font-semibold">{slipTarget.accrual_journal_entry_number}</span>
+                  </div>
+                )}
+                {slipTarget.journal_entry_number && (
+                  <div>
+                    Ref. Jurnal Pelunasan: <span className="font-mono font-semibold">{slipTarget.journal_entry_number}</span>
+                  </div>
+                )}
+                {slipTarget.payment_date && (
+                  <div>
+                    Tanggal Pembayaran: <span className="font-mono font-semibold">{slipTarget.payment_date}</span>
+                  </div>
+                )}
               </div>
             )}
 

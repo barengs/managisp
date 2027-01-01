@@ -27,6 +27,7 @@ pub const CODE_QRIS: &str = "1104";
 pub const CODE_PREPAID_EXPENSE: &str = "1105";
 pub const CODE_AR_PPPOE: &str = "1201";
 pub const CODE_CUSTOMER_DEPOSIT: &str = "2101";
+pub const CODE_SALARY_PAYABLE: &str = "2103";
 pub const CODE_REV_PPPOE: &str = "4101";
 pub const CODE_REV_HOTSPOT: &str = "4102";
 pub const CODE_REV_INSTALL: &str = "4103";
@@ -63,6 +64,7 @@ pub async fn ensure_default_coa_for_tenant(db: &DatabaseConnection, tenant_id: i
         ("1201", "Piutang Pelanggan PPPoE", "asset", "debit", Some("1200"), 3, false, false, true),
         ("2101", "Deposit / Titipan Pelanggan", "liability", "credit", Some("2100"), 3, false, false, true),
         ("2102", "Hutang Bandwidth / Supplier", "liability", "credit", Some("2100"), 3, false, false, true),
+        ("2103", "Hutang Gaji Karyawan", "liability", "credit", Some("2100"), 3, false, false, true),
         ("3101", "Modal Pemilik", "equity", "credit", Some("3100"), 3, false, false, true),
         ("3201", "Laba Ditahan", "equity", "credit", Some("3200"), 3, false, false, true),
         ("4101", "Pendapatan Langganan PPPoE", "revenue", "credit", Some("4100"), 3, false, false, true),
