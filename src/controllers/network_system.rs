@@ -125,6 +125,24 @@ fn parse_opt_paid_until(val: Option<String>) -> Result<Option<DateTime<FixedOffs
 }
 
 #[derive(Deserialize)]
+pub struct RegistrationFeeOptionPayload {
+    pub apply_registration_fee: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_i64")]
+    pub fee_amount: Option<i64>,
+    pub discount_type: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_i64")]
+    pub discount_value: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_i64")]
+    pub max_discount_amount: Option<i64>,
+    pub discount_reason: Option<String>,
+    pub payment_mode: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_i32")]
+    pub payment_account_id: Option<i32>,
+    pub entry_date: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct PppSecretPayload {
     pub name: String,
     pub password: String,
@@ -148,6 +166,7 @@ pub struct PppSecretPayload {
     pub paid_until: Option<String>,
     pub auto_isolir_exempt: Option<bool>,
     pub is_free: Option<bool>,
+    pub registration_fee: Option<RegistrationFeeOptionPayload>,
 }
 
 fn parse_opt_cutoff_at(val: Option<String>) -> Result<Option<DateTime<FixedOffset>>> {
@@ -715,7 +734,42 @@ async fn create_ppp_secret(
     .insert(&ctx.db)
     .await?;
 
-    format::json(serde_json::json!({ "created": true, "id": created.id, "sync_status": sync_status }))
+    let reg_fee_result = if let Some(rf) = body.registration_fee {
+        if rf.apply_registration_fee.unwrap_or(false) {
+            Some(
+                crate::services::registration_fee_service::record_registration_fee_for_secret(
+                    &ctx.db,
+                    auth.tenant_id(),
+                    router_id,
+                    &created,
+                    crate::services::registration_fee_service::RecordRegistrationFeeInput {
+                        fee_amount: rf.fee_amount,
+                        discount_type: rf.discount_type,
+                        discount_value: rf.discount_value,
+                        max_discount_amount: rf.max_discount_amount,
+                        discount_reason: rf.discount_reason,
+                        payment_mode: rf.payment_mode,
+                        payment_account_id: rf.payment_account_id,
+                        entry_date: rf.entry_date,
+                        notes: rf.notes,
+                    },
+                    &auth.user.username,
+                )
+                .await?,
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    format::json(serde_json::json!({
+        "created": true,
+        "id": created.id,
+        "sync_status": sync_status,
+        "registration_fee_result": reg_fee_result,
+    }))
 }
 
 async fn update_ppp_secret(

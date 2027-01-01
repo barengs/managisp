@@ -710,6 +710,91 @@ export interface FinancialStatisticsReport {
   recurring_status: RecurringExpenseSummaryDto;
 }
 
+export interface RegistrationFeeSettingsDto {
+  id: number;
+  tenant_id: number;
+  is_enabled: boolean;
+  default_fee: number;
+  discount_type: 'none' | 'fixed' | 'percent';
+  discount_value: number;
+  max_discount_amount: number | null;
+  promo_name: string | null;
+  promo_start_date: string | null;
+  promo_end_date: string | null;
+  revenue_account_code: string;
+  default_payment_account_id: number | null;
+  notes: string;
+}
+
+export interface EmployeeDto {
+  id: number;
+  tenant_id: number;
+  user_id: number | null;
+  employee_code: string;
+  full_name: string;
+  position: string;
+  department: string | null;
+  phone: string;
+  bank_name: string;
+  bank_account_number: string;
+  bank_account_holder: string;
+  employment_status: 'active' | 'inactive';
+  join_date: string;
+  base_salary: number;
+  transport_allowance: number;
+  meal_allowance: number;
+  position_allowance: number;
+  default_deduction: number;
+  payment_account_id: number | null;
+  notes: string;
+}
+
+export interface PayrollRecordDto {
+  id: number;
+  employee_id: number;
+  employee_code: string;
+  full_name: string;
+  position: string;
+  department: string | null;
+  bank_name: string;
+  bank_account_number: string;
+  bank_account_holder: string;
+  period_ym: string;
+  base_salary: number;
+  transport_allowance: number;
+  meal_allowance: number;
+  position_allowance: number;
+  overtime_bonus: number;
+  deductions_total: number;
+  gross_salary: number;
+  net_salary: number;
+  status: 'draft' | 'paid' | 'void';
+  paid_at: string | null;
+  payment_account_id: number | null;
+  payment_account_code: string | null;
+  payment_account_name: string | null;
+  journal_entry_id: number | null;
+  journal_entry_number: string | null;
+  notes: string;
+}
+
+export interface PayrollSummaryDto {
+  period_ym: string;
+  active_employees: number;
+  draft_count: number;
+  draft_total: number;
+  paid_count: number;
+  paid_total: number;
+  void_count: number;
+  total_expense_month: number;
+}
+
+export interface PayrollOverviewResponse {
+  period_ym: string;
+  summary: PayrollSummaryDto;
+  records: PayrollRecordDto[];
+}
+
 export interface AccountingPeriod {
   id: number;
   period_key: string;

@@ -5,9 +5,11 @@ import {
   api,
   CustomerDiscountDto,
   CustomerDiscountListResponse,
+  FinanceAccount,
   formatCurrency,
   PppProfile,
   PppSecret,
+  RegistrationFeeSettingsDto,
   RouterItem,
   SyncReport,
 } from '../lib/api';
@@ -62,6 +64,17 @@ export const PppPage: React.FC = () => {
   const [secretProfileFilter, setSecretProfileFilter] = useState<string>('all');
   const [activeDiscounts, setActiveDiscounts] = useState<Record<number, CustomerDiscountDto>>({});
   const [discountModalTarget, setDiscountModalTarget] = useState<{ id: number; name: string; sub?: string } | null>(null);
+  const [regSettings, setRegSettings] = useState<RegistrationFeeSettingsDto | null>(null);
+  const [cashAccounts, setCashAccounts] = useState<FinanceAccount[]>([]);
+  const [regForm, setRegForm] = useState({
+    apply: false,
+    fee_amount: '',
+    discount_type: 'none' as 'none' | 'fixed' | 'percent',
+    discount_value: '',
+    discount_reason: '',
+    payment_mode: 'paid_now' as 'paid_now' | 'invoice_unpaid',
+    payment_account_id: '',
+  });
   const [secretForm, setSecretForm] = useState(emptySecretForm);
   const [profForm, setProfForm] = useState({
     name: '',
@@ -128,6 +141,31 @@ export const PppPage: React.FC = () => {
   useEffect(() => {
     load().catch((e) => setStatusMsg(e instanceof Error ? e.message : 'Gagal memuat data PPP'));
   }, [rid, tab]);
+
+  useEffect(() => {
+    if (!showAdd || editingSecretId) return;
+    api<RegistrationFeeSettingsDto>('/api/finance/registration-fee-settings')
+      .then((st) => {
+        setRegSettings(st);
+        const today = new Date().toISOString().slice(0, 10);
+        const promoOk =
+          (!st.promo_start_date || today >= st.promo_start_date) &&
+          (!st.promo_end_date || today <= st.promo_end_date);
+        setRegForm({
+          apply: Boolean(st.is_enabled && st.default_fee > 0),
+          fee_amount: st.default_fee > 0 ? String(st.default_fee) : '',
+          discount_type: promoOk ? st.discount_type : 'none',
+          discount_value: promoOk && st.discount_value > 0 ? String(st.discount_value) : '',
+          discount_reason: promoOk ? st.promo_name || '' : '',
+          payment_mode: 'paid_now',
+          payment_account_id: st.default_payment_account_id ? String(st.default_payment_account_id) : '',
+        });
+      })
+      .catch(() => setRegSettings(null));
+    api<FinanceAccount[]>('/api/finance/accounts')
+      .then((accs) => setCashAccounts(accs.filter((a) => a.active && !a.is_header && a.is_cash_bank)))
+      .catch(() => setCashAccounts([]));
+  }, [showAdd, editingSecretId]);
 
   const closeModal = () => {
     setShowAdd(false);
@@ -375,6 +413,20 @@ export const PppPage: React.FC = () => {
                         auto_isolir_exempt: secretForm.is_free ? true : editingSecretMeta.auto_isolir_exempt,
                       }
                     : {}),
+                  ...(!editingSecretId && regForm.apply
+                    ? {
+                        registration_fee: {
+                          apply_registration_fee: true,
+                          fee_amount: Number(regForm.fee_amount) || 0,
+                          discount_type: regForm.discount_type,
+                          discount_value: regForm.discount_type === 'none' ? 0 : Number(regForm.discount_value) || 0,
+                          max_discount_amount: regSettings?.max_discount_amount || null,
+                          discount_reason: regForm.discount_reason || null,
+                          payment_mode: regForm.payment_mode,
+                          payment_account_id: regForm.payment_account_id ? Number(regForm.payment_account_id) : null,
+                        },
+                      }
+                    : {}),
                 };
                 if (editingSecretId) {
                   await api(`/api/routers/${rid}/ppp/secrets/${encodeURIComponent(editingSecretId)}`, {
@@ -568,6 +620,107 @@ export const PppPage: React.FC = () => {
                     </div>
                   </label>
                 </div>
+
+                {!editingSecretId && (regSettings?.is_enabled || regForm.apply) && (() => {
+                  const gross = Math.max(0, Number(regForm.fee_amount) || 0);
+                  let rawDisc = 0;
+                  if (regForm.discount_type === 'fixed') rawDisc = Math.max(0, Number(regForm.discount_value) || 0);
+                  else if (regForm.discount_type === 'percent') {
+                    rawDisc = Math.floor((gross * Math.min(100, Math.max(0, Number(regForm.discount_value) || 0))) / 100);
+                    if (regSettings?.max_discount_amount && regSettings.max_discount_amount > 0) {
+                      rawDisc = Math.min(rawDisc, regSettings.max_discount_amount);
+                    }
+                  }
+                  const disc = Math.min(gross, rawDisc);
+                  const net = gross - disc;
+                  return (
+                    <div className="sm:col-span-2 rounded-xs bg-slate-950/80 border border-sky-800/50 p-3 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <label className="flex items-center gap-2 font-semibold text-sky-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={regForm.apply}
+                            onChange={(e) => setRegForm({ ...regForm, apply: e.target.checked })}
+                          />
+                          Terapkan Biaya Pendaftaran / Pasang Baru
+                        </label>
+                        {regForm.apply && (
+                          <span className="font-mono text-emerald-300 font-bold">
+                            Total: {formatCurrency(net, 'Rp')}
+                          </span>
+                        )}
+                      </div>
+                      {regForm.apply && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                          <div>
+                            <label className="block text-[11px] text-slate-400 mb-1">Biaya Pendaftaran (Rp)</label>
+                            <RupiahInput
+                              value={regForm.fee_amount}
+                              onChange={(d) => setRegForm({ ...regForm, fee_amount: d })}
+                              placeholder="250.000"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-400 mb-1">Diskon / Promo</label>
+                            <div className="flex gap-1.5">
+                              <select
+                                value={regForm.discount_type}
+                                onChange={(e) => setRegForm({ ...regForm, discount_type: e.target.value as typeof regForm.discount_type, discount_value: '' })}
+                                className="px-2 py-1.5 rounded-xs bg-slate-900 border border-slate-700"
+                              >
+                                <option value="none">Tanpa</option>
+                                <option value="fixed">Rp</option>
+                                <option value="percent">%</option>
+                              </select>
+                              {regForm.discount_type !== 'none' && (
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={regForm.discount_type === 'percent' ? 100 : undefined}
+                                  value={regForm.discount_value}
+                                  onChange={(e) => setRegForm({ ...regForm, discount_value: e.target.value })}
+                                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xs bg-slate-900 border border-slate-700"
+                                />
+                              )}
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-400 mb-1">Metode Pencatatan</label>
+                            <select
+                              value={regForm.payment_mode}
+                              onChange={(e) => setRegForm({ ...regForm, payment_mode: e.target.value as typeof regForm.payment_mode })}
+                              className="w-full px-2.5 py-1.5 rounded-xs bg-slate-900 border border-slate-700"
+                            >
+                              <option value="paid_now">Bayar Langsung (Kas/Bank)</option>
+                              <option value="invoice_unpaid">Buat Tagihan (Piutang Usaha)</option>
+                            </select>
+                          </div>
+                          {regForm.payment_mode === 'paid_now' && net > 0 && (
+                            <div>
+                              <label className="block text-[11px] text-slate-400 mb-1">Akun Kas / Bank</label>
+                              <select
+                                value={regForm.payment_account_id}
+                                onChange={(e) => setRegForm({ ...regForm, payment_account_id: e.target.value })}
+                                className="w-full px-2.5 py-1.5 rounded-xs bg-slate-900 border border-slate-700"
+                              >
+                                <option value="">Otomatis (Default / 1101)</option>
+                                {cashAccounts.map((a) => (
+                                  <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          <div className="sm:col-span-2 flex items-center justify-between text-[11px] text-slate-400 border-t border-slate-800 pt-1.5">
+                            <span>Biaya {formatCurrency(gross, 'Rp')} − Diskon {formatCurrency(disc, 'Rp')}</span>
+                            <span className="text-emerald-300 font-semibold">
+                              {net === 0 ? 'GRATIS PASANG (Dr 4104 / Cr 4103)' : `Total Bayar: ${formatCurrency(net, 'Rp')}`}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="lg:col-span-5 bg-slate-950/60 border border-slate-800 rounded-xs p-3 flex flex-col">

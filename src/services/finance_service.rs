@@ -31,6 +31,7 @@ pub const CODE_REV_PPPOE: &str = "4101";
 pub const CODE_REV_HOTSPOT: &str = "4102";
 pub const CODE_REV_INSTALL: &str = "4103";
 pub const CODE_REV_DISCOUNT: &str = "4104";
+pub const CODE_EXP_SALARY: &str = "5104";
 
 pub async fn ensure_default_coa(db: &DatabaseConnection) -> Result<()> {
     ensure_default_coa_for_tenant(db, 1).await
@@ -193,7 +194,7 @@ async fn router_tenant_id(db: &DatabaseConnection, router_id: i32) -> Result<i32
     Ok(r.tenant_id)
 }
 
-async fn get_account_by_code(
+pub(crate) async fn get_account_by_code(
     txn: &DatabaseTransaction,
     tenant_id: i32,
     code: &str,
@@ -243,7 +244,7 @@ pub(crate) async fn check_period_open(
     Ok(())
 }
 
-fn unique_doc_number(prefix: &str, period_key: &str, seq: u64) -> String {
+pub(crate) fn unique_doc_number(prefix: &str, period_key: &str, seq: u64) -> String {
     let compact = period_key.replace('-', "");
     let rand_tail = Uuid::new_v4().simple().to_string()[..4].to_uppercase();
     format!("{prefix}-{compact}-{seq:04}-{rand_tail}")
