@@ -788,6 +788,8 @@ async fn insert_invoice_and_journal_in_txn(
     inv_seq: u64,
     gross_amount: i64,
     discount_amount: i64,
+    customer_discount_id: Option<i32>,
+    discount_label: Option<&str>,
     ar_acc_id: i32,
     rev_acc_id: i32,
     disc_acc_id: Option<i32>,
@@ -814,7 +816,11 @@ async fn insert_invoice_and_journal_in_txn(
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| format!("Tagihan PPPoE {display_name} ({pkg_label}) periode {period_key}"));
     if discount_amount > 0 {
-        notes = format!("{notes} | Diskon pra-tagihan Rp {discount_amount}");
+        if let Some(lbl) = discount_label.filter(|s| !s.trim().is_empty()) {
+            notes = format!("{notes} | Diskon: {lbl} (Rp {discount_amount})");
+        } else {
+            notes = format!("{notes} | Diskon pra-tagihan Rp {discount_amount}");
+        }
     }
 
     let inv = customer_invoices::ActiveModel {
@@ -835,6 +841,7 @@ async fn insert_invoice_and_journal_in_txn(
             "unpaid".to_string()
         }),
         notes: Set(notes),
+        customer_discount_id: Set(customer_discount_id),
         journal_entry_id: Set(None),
         created_at: Set(now),
         updated_at: Set(now),
@@ -852,11 +859,15 @@ async fn insert_invoice_and_journal_in_txn(
     if discount_amount > 0 {
         let d_id = disc_acc_id
             .ok_or_else(|| Error::BadRequest("Akun potongan/diskon (4104) tidak ditemukan".into()))?;
+        let d_memo = match discount_label.filter(|s| !s.trim().is_empty()) {
+            Some(lbl) => format!("Diskon {lbl} {inv_num} ({})", secret.name),
+            None => format!("Diskon pra-tagihan {inv_num} ({})", secret.name),
+        };
         j_lines.push(JournalLineInput {
             account_id: d_id,
             debit: discount_amount,
             credit: 0,
-            memo: format!("Diskon pra-tagihan {inv_num} ({})", secret.name),
+            memo: d_memo,
         });
     }
     j_lines.push(JournalLineInput {
@@ -1071,6 +1082,7 @@ pub async fn generate_invoices_for_router(
     let txn = db.begin().await?;
     let ar_acc = get_account_by_code(&txn, tenant_id, CODE_AR_PPPOE).await?;
     let rev_acc = get_account_by_code(&txn, tenant_id, CODE_REV_PPPOE).await?;
+    let disc_acc = get_account_by_code(&txn, tenant_id, CODE_REV_DISCOUNT).await?;
     let deposit_acc = get_account_by_code(&txn, tenant_id, CODE_CUSTOMER_DEPOSIT).await?;
 
     let mut inv_count = customer_invoices::Entity::find()
@@ -1127,6 +1139,28 @@ pub async fn generate_invoices_for_router(
 
         inv_count += 1;
         let due_date = default_due_date_for_period(&period_key, &settings, s.billing_cycle_day);
+
+        // Automatically resolve & apply active customer discount for this period
+        let resolved_disc =
+            crate::services::discount_service::resolve_active_customer_discount_conn(
+                &txn,
+                tenant_id,
+                s.id,
+                &period_key,
+                amount,
+            )
+            .await?;
+        let (applied_disc, applied_disc_id, applied_disc_label, disc_acc_id_opt) =
+            match resolved_disc {
+                Some(ref rd) if rd.discount_amount > 0 => (
+                    rd.discount_amount,
+                    Some(rd.discount_id),
+                    Some(rd.name.as_str()),
+                    Some(disc_acc.id),
+                ),
+                _ => (0, None, None, None),
+            };
+
         let inv = insert_invoice_and_journal_in_txn(
             &txn,
             tenant_id,
@@ -1139,15 +1173,25 @@ pub async fn generate_invoices_for_router(
             &entry_date,
             inv_count,
             amount,
-            0,
+            applied_disc,
+            applied_disc_id,
+            applied_disc_label,
             ar_acc.id,
             rev_acc.id,
-            None,
+            disc_acc_id_opt,
             created_by,
             None,
         )
         .await?;
 
+        if let Some(did) = applied_disc_id {
+            crate::services::discount_service::increment_discount_used_cycles_in_txn(
+                &txn, tenant_id, did,
+            )
+            .await?;
+        }
+
+        let net_billed = inv.amount;
         let (inv_after, secret_after, used) = apply_credit_balance_to_new_invoice_in_txn(
             &txn,
             tenant_id,
@@ -1173,7 +1217,7 @@ pub async fn generate_invoices_for_router(
         notify_invoices.push((inv_after, secret_after));
 
         generated_count += 1;
-        total_billed += amount;
+        total_billed += net_billed;
     }
 
     txn.commit().await?;
@@ -1330,16 +1374,6 @@ pub async fn create_single_invoice_for_customer(
             secret.profile, secret.name
         )));
     }
-    let discount_amount = discount_amount_opt.unwrap_or(0);
-    if discount_amount < 0 {
-        return Err(Error::BadRequest("Diskon pra-tagihan tidak boleh negatif".into()));
-    }
-    if discount_amount >= amount {
-        return Err(Error::BadRequest(
-            "Diskon pra-tagihan harus lebih kecil dari nominal tagihan (gunakan status Bebas Biaya untuk tagihan Rp 0)".into(),
-        ));
-    }
-
     let pkg_label = if secret.is_isolated {
         secret.original_profile.as_deref().unwrap_or(&secret.profile).to_string()
     } else {
@@ -1350,6 +1384,38 @@ pub async fn create_single_invoice_for_customer(
         .unwrap_or_else(|| default_due_date_for_period(&period_key, &settings, secret.billing_cycle_day));
 
     let txn = db.begin().await?;
+    // If caller didn't pass explicit manual discount_amount, auto-resolve active customer discount.
+    let resolved_disc = if discount_amount_opt.is_none() {
+        crate::services::discount_service::resolve_active_customer_discount_conn(
+            &txn,
+            tenant_id,
+            secret.id,
+            &period_key,
+            amount,
+        )
+        .await?
+    } else {
+        None
+    };
+
+    let (discount_amount, applied_disc_id, applied_disc_label) = match discount_amount_opt {
+        Some(manual_d) => (manual_d, None, None),
+        None => match resolved_disc {
+            Some(ref rd) if rd.discount_amount > 0 => {
+                (rd.discount_amount, Some(rd.discount_id), Some(rd.name.as_str()))
+            }
+            _ => (0, None, None),
+        },
+    };
+    if discount_amount < 0 {
+        return Err(Error::BadRequest("Diskon pra-tagihan tidak boleh negatif".into()));
+    }
+    if discount_amount >= amount {
+        return Err(Error::BadRequest(
+            "Diskon pra-tagihan harus lebih kecil dari nominal tagihan (gunakan status Bebas Biaya untuk tagihan Rp 0)".into(),
+        ));
+    }
+
     let ar_acc = get_account_by_code(&txn, tenant_id, CODE_AR_PPPOE).await?;
     let rev_acc = get_account_by_code(&txn, tenant_id, CODE_REV_PPPOE).await?;
     let disc_acc_id = if discount_amount > 0 {
@@ -1382,6 +1448,8 @@ pub async fn create_single_invoice_for_customer(
         inv_count,
         amount,
         discount_amount,
+        applied_disc_id,
+        applied_disc_label,
         ar_acc.id,
         rev_acc.id,
         disc_acc_id,
@@ -1389,6 +1457,13 @@ pub async fn create_single_invoice_for_customer(
         notes,
     )
     .await?;
+
+    if let Some(did) = applied_disc_id {
+        crate::services::discount_service::increment_discount_used_cycles_in_txn(
+            &txn, tenant_id, did,
+        )
+        .await?;
+    }
 
     let (inv_after, secret_after, credit_used) = apply_credit_balance_to_new_invoice_in_txn(
         &txn,
@@ -1930,10 +2005,18 @@ pub async fn void_invoice(
     }
 
     let jrn_id = inv.journal_entry_id;
+    let disc_id = inv.customer_discount_id;
     let mut am: customer_invoices::ActiveModel = inv.into_active_model();
     am.status = Set("void".to_string());
     am.updated_at = Set(Utc::now().fixed_offset());
     am.update(&txn).await?;
+
+    if let Some(did) = disc_id {
+        crate::services::discount_service::decrement_discount_used_cycles_in_txn(
+            &txn, tenant_id, did,
+        )
+        .await?;
+    }
 
     if let Some(jid) = jrn_id {
         void_journal_in_txn(&txn, tenant_id, jid, voided_by, reason).await?;
@@ -2064,6 +2147,7 @@ pub struct CustomerFinanceRow {
     pub unpaid_invoices_count: usize,
     pub overdue_invoices_count: usize,
     pub payment_status: String, // "bebas_biaya" | "menunggak" | "belum_lunas" | "cicil" | "lunas" | "belum_ada_tagihan"
+    pub active_discount: Option<crate::services::discount_service::ActiveDiscountSummaryDto>,
 }
 
 pub async fn get_customer_billing_overview(
@@ -2074,6 +2158,16 @@ pub async fn get_customer_billing_overview(
     let settings = get_or_create_isolir_settings(db, router_id).await?;
     let profile_prices = load_profile_price_map(db, router_id).await?;
     let now = Utc::now().fixed_offset();
+    let current_pk = today_wib().format("%Y-%m").to_string();
+    let tenant_id = router_tenant_id(db, router_id).await?;
+    let mut disc_map = crate::services::discount_service::get_active_discount_map_for_router(
+        db,
+        tenant_id,
+        router_id,
+        &current_pk,
+    )
+    .await
+    .unwrap_or_default();
 
     let secrets = ppp_secrets::Entity::find()
         .filter(ppp_secrets::Column::RouterId.eq(router_id))
@@ -2178,6 +2272,7 @@ pub async fn get_customer_billing_overview(
                 unpaid_invoices_count: unpaid_cnt,
                 overdue_invoices_count: overdue_cnt,
                 payment_status,
+                active_discount: disc_map.remove(&s.id),
             }
         })
         .collect();

@@ -14,6 +14,11 @@ use crate::{
         accounting_periods, customer_invoices, customer_payments, finance_accounts,
         journal_entries, journal_lines, ppp_profiles, ppp_secrets, transaction_types,
     },
+    services::discount_service::{
+        create_customer_discount, delete_customer_discount, list_customer_discounts,
+        resolve_active_customer_discount, toggle_customer_discount, update_customer_discount,
+        CreateCustomerDiscountInput, DiscountListFilter, UpdateCustomerDiscountInput,
+    },
     services::finance_service::{
         create_single_invoice_for_customer, ensure_default_coa_for_tenant,
         ensure_default_transaction_types_for_tenant, generate_invoices_for_router,
@@ -143,6 +148,43 @@ pub struct RecurringExecutePayload {
     pub period_key: String,
     pub amount: Option<i64>,
     pub entry_date: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CustomerDiscountQuery {
+    pub router_id: Option<i32>,
+    pub ppp_secret_id: Option<i32>,
+    pub status: Option<String>,
+    pub period_key: Option<String>,
+    pub search: Option<String>,
+    pub gross_amount: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateCustomerDiscountPayload {
+    pub ppp_secret_id: i32,
+    pub name: String,
+    pub discount_type: String,
+    pub discount_value: i64,
+    pub max_discount_amount: Option<i64>,
+    pub start_period: String,
+    pub end_period: Option<String>,
+    pub max_cycles: Option<i32>,
+    pub is_active: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateCustomerDiscountPayload {
+    pub name: Option<String>,
+    pub discount_type: Option<String>,
+    pub discount_value: Option<i64>,
+    pub max_discount_amount: Option<Option<i64>>,
+    pub start_period: Option<String>,
+    pub end_period: Option<Option<String>>,
+    pub max_cycles: Option<Option<i32>>,
+    pub is_active: Option<bool>,
     pub notes: Option<String>,
 }
 
@@ -1380,6 +1422,126 @@ async fn unskip_recurring_expense_handler(
     format::json(serde_json::json!({ "unskipped": true }))
 }
 
+async fn list_customer_discounts_handler(
+    auth: TenantAuth,
+    Query(q): Query<CustomerDiscountQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_active()?;
+    if let Some(rid) = q.router_id {
+        let _ = auth.find_router(&ctx.db, rid).await?;
+    }
+    let pk = q
+        .period_key
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| today_wib().format("%Y-%m").to_string());
+    let res = list_customer_discounts(
+        &ctx.db,
+        auth.tenant_id(),
+        DiscountListFilter {
+            router_id: q.router_id,
+            ppp_secret_id: q.ppp_secret_id,
+            status: q.status,
+            period_key: pk,
+            search: q.search,
+        },
+    )
+    .await?;
+    format::json(res)
+}
+
+async fn resolve_customer_discount_handler(
+    auth: TenantAuth,
+    Query(q): Query<CustomerDiscountQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let sid = q
+        .ppp_secret_id
+        .ok_or_else(|| Error::BadRequest("ppp_secret_id wajib diisi".into()))?;
+    let pk = q
+        .period_key
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| today_wib().format("%Y-%m").to_string());
+    let gross = q.gross_amount.unwrap_or(0);
+    let res = resolve_active_customer_discount(&ctx.db, auth.tenant_id(), sid, &pk, gross).await?;
+    format::json(serde_json::json!({ "discount": res }))
+}
+
+async fn create_customer_discount_handler(
+    auth: TenantAuth,
+    State(ctx): State<AppContext>,
+    Json(body): Json<CreateCustomerDiscountPayload>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let created = create_customer_discount(
+        &ctx.db,
+        auth.tenant_id(),
+        CreateCustomerDiscountInput {
+            ppp_secret_id: body.ppp_secret_id,
+            name: body.name,
+            discount_type: body.discount_type,
+            discount_value: body.discount_value,
+            max_discount_amount: body.max_discount_amount,
+            start_period: body.start_period,
+            end_period: body.end_period,
+            max_cycles: body.max_cycles,
+            is_active: body.is_active.unwrap_or(true),
+            notes: body.notes.unwrap_or_default(),
+            created_by: auth.user.username,
+        },
+    )
+    .await?;
+    format::json(created)
+}
+
+async fn update_customer_discount_handler(
+    auth: TenantAuth,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<UpdateCustomerDiscountPayload>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let updated = update_customer_discount(
+        &ctx.db,
+        auth.tenant_id(),
+        id,
+        UpdateCustomerDiscountInput {
+            name: body.name,
+            discount_type: body.discount_type,
+            discount_value: body.discount_value,
+            max_discount_amount: body.max_discount_amount,
+            start_period: body.start_period,
+            end_period: body.end_period,
+            max_cycles: body.max_cycles,
+            is_active: body.is_active,
+            notes: body.notes,
+        },
+    )
+    .await?;
+    format::json(updated)
+}
+
+async fn toggle_customer_discount_handler(
+    auth: TenantAuth,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let updated = toggle_customer_discount(&ctx.db, auth.tenant_id(), id).await?;
+    format::json(updated)
+}
+
+async fn delete_customer_discount_handler(
+    auth: TenantAuth,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    delete_customer_discount(&ctx.db, auth.tenant_id(), id).await?;
+    format::json(serde_json::json!({ "deleted": true }))
+}
+
 async fn list_finance_customers(
     auth: TenantAuth,
     Path(router_id): Path<i32>,
@@ -1555,6 +1717,7 @@ async fn list_invoices(
                 "paid_amount": inv.paid_amount,
                 "status": inv.status,
                 "notes": inv.notes,
+                "customer_discount_id": inv.customer_discount_id,
                 "created_at": inv.created_at,
             })
         })
@@ -1713,6 +1876,22 @@ pub fn routes() -> Routes {
         .add(
             "/finance/recurring/{id}/skip/{period_key}",
             delete(unskip_recurring_expense_handler),
+        )
+        .add(
+            "/finance/customer-discounts",
+            get(list_customer_discounts_handler).post(create_customer_discount_handler),
+        )
+        .add(
+            "/finance/customer-discounts/resolve",
+            get(resolve_customer_discount_handler),
+        )
+        .add(
+            "/finance/customer-discounts/{id}",
+            put(update_customer_discount_handler).delete(delete_customer_discount_handler),
+        )
+        .add(
+            "/finance/customer-discounts/{id}/toggle",
+            post(toggle_customer_discount_handler),
         )
         .add("/routers/{router_id}/finance/customers", get(list_finance_customers))
         .add("/routers/{router_id}/finance/customers/{secret_id}/tariff", put(update_customer_tariff))

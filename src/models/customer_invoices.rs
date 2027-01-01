@@ -19,6 +19,7 @@ pub struct Model {
     pub paid_amount: i64,
     pub status: String,
     pub notes: String,
+    pub customer_discount_id: Option<i32>,
     pub journal_entry_id: Option<i32>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,

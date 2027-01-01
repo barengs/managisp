@@ -327,6 +327,7 @@ export interface CustomerFinanceRow {
   unpaid_invoices_count: number;
   overdue_invoices_count: number;
   payment_status: 'menunggak' | 'belum_lunas' | 'cicil' | 'lunas' | 'belum_ada_tagihan' | 'bebas_biaya';
+  active_discount?: ActiveDiscountSummaryDto | null;
 }
 
 export interface CustomerInvoice {
@@ -344,8 +345,73 @@ export interface CustomerInvoice {
   paid_amount: number;
   status: 'unpaid' | 'partial' | 'paid' | 'overdue' | 'void';
   notes: string;
+  customer_discount_id?: number | null;
   journal_entry_id: number | null;
   created_at: string;
+}
+
+export interface ActiveDiscountSummaryDto {
+  id: number;
+  name: string;
+  discount_type: 'fixed' | 'percent';
+  discount_value: number;
+  max_discount_amount: number | null;
+  start_period: string;
+  end_period: string | null;
+  max_cycles: number | null;
+  used_cycles: number;
+}
+
+export interface CustomerDiscountDto {
+  id: number;
+  ppp_secret_id: number;
+  secret_name: string;
+  customer_name: string | null;
+  router_id: number;
+  router_name: string;
+  profile: string;
+  base_price: number;
+  name: string;
+  discount_type: 'fixed' | 'percent';
+  discount_value: number;
+  max_discount_amount: number | null;
+  start_period: string;
+  end_period: string | null;
+  max_cycles: number | null;
+  used_cycles: number;
+  is_active: boolean;
+  notes: string;
+  created_by: string;
+  status_label: 'aktif' | 'terjadwal' | 'kedaluwarsa' | 'kuota_habis' | 'nonaktif';
+  estimated_amount: number;
+}
+
+export interface CustomerDiscountSummaryDto {
+  period_key: string;
+  total_rules: number;
+  active_rules: number;
+  active_customers: number;
+  expired_rules: number;
+  estimated_monthly_discount: number;
+}
+
+export interface CustomerDiscountListResponse {
+  period_key: string;
+  summary: CustomerDiscountSummaryDto;
+  items: CustomerDiscountDto[];
+}
+
+export interface ResolvedDiscountPreview {
+  discount_id: number;
+  name: string;
+  discount_type: 'fixed' | 'percent';
+  discount_value: number;
+  max_discount_amount: number | null;
+  discount_amount: number;
+  start_period: string;
+  end_period: string | null;
+  max_cycles: number | null;
+  used_cycles: number;
 }
 
 export interface CustomerPayment {

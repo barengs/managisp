@@ -18,6 +18,7 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  Tag,
   Ticket,
   Users,
   Wallet,
@@ -29,6 +30,7 @@ import {
   CustomerPayment,
   formatCurrency,
   JournalEntryDto,
+  ResolvedDiscountPreview,
 } from '../lib/api';
 import { downloadCsv } from '../lib/financeExport';
 import {
@@ -40,12 +42,14 @@ import {
   TablePagination,
   usePagination,
 } from '../components';
+import { CustomerDiscountModal, formatDiscountBadgeText } from '../components/CustomerDiscountModal';
+import { CustomerDiscountsTab } from '../components/CustomerDiscountsTab';
 import { RecurringExpensesTab } from '../components/RecurringExpensesTab';
 import { useAppDispatch, useAppSelector } from '../store';
 import { fetchFinanceOverview } from '../store/financeSlice';
 import { fetchRouters, setSelectedRouterId } from '../store/routersSlice';
 
-type FinanceTab = 'customers' | 'invoices' | 'journal' | 'recurring';
+type FinanceTab = 'customers' | 'invoices' | 'discounts' | 'journal' | 'recurring';
 
 const MANUAL_JOURNAL_SOURCES = new Set([
   'manual_income',
@@ -166,6 +170,13 @@ export const FinancePage: React.FC = () => {
 
   // Generate / create invoice modal
   const [showGenModal, setShowGenModal] = useState(false);
+  const [discountModalCustomer, setDiscountModalCustomer] = useState<{
+    id: number;
+    name: string;
+    sub?: string;
+  } | null>(null);
+  const [autoDiscPreview, setAutoDiscPreview] = useState<ResolvedDiscountPreview | null>(null);
+  const [manualDiscTouched, setManualDiscTouched] = useState(false);
   const [genForm, setGenForm] = useState({
     mode: 'bulk' as 'bulk' | 'single',
     period_key: currentPeriodKey(),
@@ -423,8 +434,25 @@ export const FinancePage: React.FC = () => {
       due_date: '',
       notes: '',
     });
+    setManualDiscTouched(false);
+    setAutoDiscPreview(null);
     setShowGenModal(true);
   };
+
+  useEffect(() => {
+    if (!showGenModal || genForm.mode !== 'single' || !genForm.secret_id || !genForm.period_key) {
+      setAutoDiscPreview(null);
+      return;
+    }
+    const gross = Math.max(0, Number(genForm.amount) || 0);
+    api<{ discount: ResolvedDiscountPreview | null }>(
+      `/api/finance/customer-discounts/resolve?ppp_secret_id=${genForm.secret_id}&period_key=${encodeURIComponent(genForm.period_key)}&gross_amount=${gross}`,
+    )
+      .then((res) => {
+        setAutoDiscPreview(res.discount || null);
+      })
+      .catch(() => setAutoDiscPreview(null));
+  }, [showGenModal, genForm.mode, genForm.secret_id, genForm.period_key, genForm.amount]);
 
   const handleUploadAttachment = async (file: File): Promise<string | null> => {
     const fd = new FormData();
@@ -534,6 +562,7 @@ export const FinancePage: React.FC = () => {
                 [
                   ['customers', 'Pelanggan & Tunggakan'],
                   ['invoices', 'Invoice & Bayar'],
+                  ['discounts', 'Diskon Pelanggan'],
                   ['journal', 'Transaksi & Kas'],
                   ['recurring', 'Beban Berulang'],
                 ] as [FinanceTab, string][]
@@ -732,6 +761,23 @@ export const FinancePage: React.FC = () => {
                         <FileText className="w-4 h-4" />
                       </button>
                       <button
+                        title="Atur Diskon Pelanggan Berjangka"
+                        onClick={() =>
+                          setDiscountModalCustomer({
+                            id: c.secret_id,
+                            name: c.nama_pengguna || c.secret_name,
+                            sub: `PPP: ${c.secret_name} • Paket: ${c.profile}`,
+                          })
+                        }
+                        className={`p-1.5 rounded-xs border cursor-pointer ${
+                          c.active_discount
+                            ? 'bg-purple-950 border-purple-700 text-purple-300 hover:bg-purple-900'
+                            : 'bg-slate-800 border-transparent text-slate-400 hover:text-purple-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        <Tag className="w-4 h-4" />
+                      </button>
+                      <button
                         title={c.is_free ? 'Matikan status Bebas Biaya' : 'Jadikan Pelanggan Bebas Biaya (Gratis)'}
                         onClick={async () => {
                           setErrMsg(null);
@@ -776,7 +822,26 @@ export const FinancePage: React.FC = () => {
                       </button>
                     </td>
                     <td className="p-3">
-                      <div className="font-medium text-white">{c.nama_pengguna || c.secret_name}</div>
+                      <div className="font-medium text-white flex flex-wrap items-center gap-1.5">
+                        <span>{c.nama_pengguna || c.secret_name}</span>
+                        {c.active_discount && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDiscountModalCustomer({
+                                id: c.secret_id,
+                                name: c.nama_pengguna || c.secret_name,
+                                sub: `PPP: ${c.secret_name} • Paket: ${c.profile}`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs text-[10px] font-semibold bg-purple-950 text-purple-200 border border-purple-700/70 hover:bg-purple-900 cursor-pointer"
+                            title={c.active_discount.name}
+                          >
+                            <Tag className="w-2.5 h-2.5" />
+                            {formatDiscountBadgeText(c.active_discount)}
+                          </button>
+                        )}
+                      </div>
                       <div className="text-xs text-slate-400">
                         PPP: {c.secret_name} {c.no_hp ? `• ${c.no_hp}` : ''}
                       </div>
@@ -925,6 +990,11 @@ export const FinancePage: React.FC = () => {
                         {(inv.discount_amount || 0) > 0 && (
                           <div className="text-[10px] text-amber-300">
                             Kotor {formatCurrency(inv.gross_amount || inv.amount + (inv.discount_amount || 0), currency)} • Diskon {formatCurrency(inv.discount_amount || 0, currency)}
+                            {inv.customer_discount_id && (
+                              <span className="ml-1 px-1 py-0.5 rounded-xs bg-purple-950 border border-purple-800/70 text-purple-300 text-[9px]">
+                                Auto #{inv.customer_discount_id}
+                              </span>
+                            )}
                           </div>
                         )}
                       </td>
@@ -1791,6 +1861,18 @@ export const FinancePage: React.FC = () => {
         </div>
       )}
 
+      {/* TAB: DISKON PELANGGAN BERJANGKA */}
+      {tab === 'discounts' && (
+        <CustomerDiscountsTab
+          routerId={selectedRid}
+          customers={customers}
+          currency={currency}
+          onChanged={() => load()}
+          onMessage={(m) => setMsg(m)}
+          onError={(e) => setErrMsg(e)}
+        />
+      )}
+
       {/* TAB 4: BEBAN BERULANG & AMORTISASI BIAYA DIBAYAR DI MUKA */}
       {tab === 'recurring' && (
         <RecurringExpensesTab
@@ -2208,10 +2290,14 @@ export const FinancePage: React.FC = () => {
                       due_date: genForm.due_date || null,
                       amount: genForm.amount ? Number(genForm.amount) : null,
                       discount_amount: (() => {
+                        if (!manualDiscTouched && autoDiscPreview && autoDiscPreview.discount_amount > 0) {
+                          return null; // Let backend apply & track used_cycles atomically!
+                        }
+                        if (!manualDiscTouched) return null;
                         const gross = Math.max(0, Number(genForm.amount) || 0);
                         const raw = Math.max(0, Number(genForm.discountValue) || 0);
                         const disc = genForm.discountType === 'percent' ? Math.round((gross * Math.min(100, raw)) / 100) : Math.round(raw);
-                        return disc > 0 ? disc : null;
+                        return disc;
                       })(),
                       notes: genForm.notes || null,
                     }),
@@ -2419,6 +2505,28 @@ export const FinancePage: React.FC = () => {
                     />
                   </div>
 
+                  {autoDiscPreview && autoDiscPreview.discount_amount > 0 && !manualDiscTouched && (
+                    <div className="rounded-xs border border-purple-700/70 bg-purple-950/40 p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-purple-200 flex items-center gap-1.5">
+                          <Tag className="w-3.5 h-3.5" /> Diskon Berjangka Aktif: {autoDiscPreview.name}
+                        </div>
+                        <div className="text-[11px] text-purple-300/80 mt-0.5 font-mono">
+                          Otomatis memotong {formatCurrency(autoDiscPreview.discount_amount, currency)} (COA 4104) • Siklus{' '}
+                          {autoDiscPreview.used_cycles + 1}
+                          {autoDiscPreview.max_cycles ? `/${autoDiscPreview.max_cycles}` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setManualDiscTouched(true)}
+                        className="px-2 py-1 rounded-xs bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer"
+                      >
+                        Override Manual
+                      </button>
+                    </div>
+                  )}
+
                   {(() => {
                     const grossNum = Math.max(0, Number(genForm.amount) || 0);
                     const rawDisc = Math.max(0, Number(genForm.discountValue) || 0);
@@ -2428,31 +2536,54 @@ export const FinancePage: React.FC = () => {
                         : Math.round(rawDisc);
                     const discNum = Math.min(grossNum, computedDisc);
                     const netNum = Math.max(0, grossNum - discNum);
+                    if (autoDiscPreview && autoDiscPreview.discount_amount > 0 && !manualDiscTouched) {
+                      return null;
+                    }
                     return (
                       <div className="rounded-xs border border-amber-800/40 bg-amber-950/10 p-3 space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <label className="flex items-center gap-1.5 text-xs font-medium text-amber-300">
-                            <Percent className="w-3.5 h-3.5" /> Diskon Pra-Tagihan (Opsional)
+                            <Percent className="w-3.5 h-3.5" /> Diskon Pra-Tagihan {manualDiscTouched ? '(Manual Override)' : '(Opsional)'}
                           </label>
-                          <div className="flex rounded-xs overflow-hidden border border-slate-700 text-[11px]">
-                            <button
-                              type="button"
-                              onClick={() => setGenForm((f) => ({ ...f, discountType: 'rp', discountValue: '' }))}
-                              className={`px-2 py-0.5 cursor-pointer ${
-                                genForm.discountType === 'rp' ? 'bg-amber-600 text-white font-semibold' : 'text-slate-400 hover:text-white'
-                              }`}
-                            >
-                              {currency}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setGenForm((f) => ({ ...f, discountType: 'percent', discountValue: '' }))}
-                              className={`px-2 py-0.5 cursor-pointer ${
-                                genForm.discountType === 'percent' ? 'bg-amber-600 text-white font-semibold' : 'text-slate-400 hover:text-white'
-                              }`}
-                            >
-                              %
-                            </button>
+                          <div className="flex items-center gap-1.5">
+                            {autoDiscPreview && manualDiscTouched && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setManualDiscTouched(false);
+                                  setGenForm((f) => ({ ...f, discountValue: '' }));
+                                }}
+                                className="text-[10px] text-purple-300 hover:underline cursor-pointer"
+                              >
+                                Pakai Diskon Aktif
+                              </button>
+                            )}
+                            <div className="flex rounded-xs overflow-hidden border border-slate-700 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setManualDiscTouched(true);
+                                  setGenForm((f) => ({ ...f, discountType: 'rp', discountValue: '' }));
+                                }}
+                                className={`px-2 py-0.5 cursor-pointer ${
+                                  genForm.discountType === 'rp' ? 'bg-amber-600 text-white font-semibold' : 'text-slate-400 hover:text-white'
+                                }`}
+                              >
+                                {currency}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setManualDiscTouched(true);
+                                  setGenForm((f) => ({ ...f, discountType: 'percent', discountValue: '' }));
+                                }}
+                                className={`px-2 py-0.5 cursor-pointer ${
+                                  genForm.discountType === 'percent' ? 'bg-amber-600 text-white font-semibold' : 'text-slate-400 hover:text-white'
+                                }`}
+                              >
+                                %
+                              </button>
+                            </div>
                           </div>
                         </div>
 
@@ -2461,7 +2592,10 @@ export const FinancePage: React.FC = () => {
                             min={0}
                             placeholder="0 (kosongkan jika tanpa diskon)"
                             value={genForm.discountValue}
-                            onChange={(digits) => setGenForm({ ...genForm, discountValue: digits })}
+                            onChange={(digits) => {
+                              setManualDiscTouched(true);
+                              setGenForm({ ...genForm, discountValue: digits });
+                            }}
                           />
                         ) : (
                           <input
@@ -2471,7 +2605,10 @@ export const FinancePage: React.FC = () => {
                             step="any"
                             placeholder="0 - 99 (%)"
                             value={genForm.discountValue}
-                            onChange={(e) => setGenForm({ ...genForm, discountValue: e.target.value })}
+                            onChange={(e) => {
+                              setManualDiscTouched(true);
+                              setGenForm({ ...genForm, discountValue: e.target.value });
+                            }}
                             className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
                           />
                         )}
@@ -2731,6 +2868,19 @@ export const FinancePage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* MODAL ATUR DISKON PELANGGAN */}
+      <CustomerDiscountModal
+        open={Boolean(discountModalCustomer)}
+        onClose={() => setDiscountModalCustomer(null)}
+        customer={discountModalCustomer}
+        currency={currency}
+        onSaved={async (m) => {
+          if (m) setMsg(m);
+          await load();
+        }}
+        onError={(e) => setErrMsg(e)}
+      />
     </div>
   );
 };

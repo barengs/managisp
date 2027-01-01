@@ -3,6 +3,7 @@ pub mod app_menu_groups;
 pub mod app_menus;
 pub mod app_roles;
 pub mod app_settings;
+pub mod customer_discounts;
 pub mod customer_invoices;
 pub mod customer_payments;
 pub mod finance_accounts;
