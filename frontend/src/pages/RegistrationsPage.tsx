@@ -236,6 +236,19 @@ export const RegistrationsPage: React.FC = () => {
     setShowCreate(true);
   };
 
+  const openAssignModal = (r: CustomerRegistrationDto) => {
+    setAssignTarget(r);
+    setAssignForm({
+      assigned_employee_id: r.assigned_employee_id
+        ? String(r.assigned_employee_id)
+        : technicians[0]
+        ? String(technicians[0].employee_id)
+        : '',
+      scheduled_at: r.scheduled_at || '',
+      field_notes: r.field_notes || '',
+    });
+  };
+
   const openDetailModal = async (id: number) => {
     setErrMsg(null);
     try {
@@ -410,22 +423,63 @@ export const RegistrationsPage: React.FC = () => {
                       {r.odp_info && <div className="text-[10px] text-slate-500">ODP: {r.odp_info}</div>}
                     </td>
                     <td className="p-3">
-                      {r.assigned_employee_name ? (
-                        <>
-                          <div className="text-slate-100 font-medium">{r.assigned_employee_name}</div>
-                          <div className="text-[10px] text-slate-400 font-mono">
-                            {r.assigned_employee_code}
-                            {r.assigned_user_username ? ` · @${r.assigned_user_username}` : ''}
+                      {(() => {
+                        const canAssign = r.status !== 'completed' && r.status !== 'cancelled';
+                        const hasTech = Boolean(r.assigned_employee_name || r.assigned_user_username);
+                        if (!hasTech) {
+                          return canAssign ? (
+                            <button
+                              type="button"
+                              onClick={() => openAssignModal(r)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-indigo-950/70 hover:bg-indigo-800/80 border border-indigo-700/60 text-indigo-300 font-semibold cursor-pointer"
+                            >
+                              + Tugaskan
+                            </button>
+                          ) : (
+                            <span className="text-slate-500">Belum ditugaskan</span>
+                          );
+                        }
+                        return (
+                          <div
+                            onClick={canAssign ? () => openAssignModal(r) : undefined}
+                            className={canAssign ? 'group cursor-pointer' : undefined}
+                            title={canAssign ? 'Klik untuk ganti teknisi / jadwal' : undefined}
+                          >
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {r.assigned_employee_name ? (
+                                <span className="text-slate-100 font-medium group-hover:text-indigo-200 transition-colors">
+                                  {r.assigned_employee_name}
+                                </span>
+                              ) : (
+                                <span className="font-mono text-slate-200 group-hover:text-indigo-200 transition-colors">
+                                  @{r.assigned_user_username}
+                                </span>
+                              )}
+                              {canAssign && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openAssignModal(r);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded-xs bg-indigo-950/80 hover:bg-indigo-800 border border-indigo-800/70 text-[10px] text-indigo-300 font-medium cursor-pointer"
+                                >
+                                  Ganti
+                                </button>
+                              )}
+                            </div>
+                            {r.assigned_employee_name && (
+                              <div className="text-[10px] text-slate-400 font-mono">
+                                {r.assigned_employee_code}
+                                {r.assigned_user_username ? ` · @${r.assigned_user_username}` : ''}
+                              </div>
+                            )}
+                            {r.scheduled_at && (
+                              <div className="text-[10px] text-amber-300 mt-0.5">{r.scheduled_at}</div>
+                            )}
                           </div>
-                        </>
-                      ) : r.assigned_user_username ? (
-                        <div className="font-mono text-slate-200">@{r.assigned_user_username}</div>
-                      ) : (
-                        <span className="text-slate-500">Belum ditugaskan</span>
-                      )}
-                      {r.scheduled_at && (
-                        <div className="text-[10px] text-amber-300 mt-0.5">{r.scheduled_at}</div>
-                      )}
+                        );
+                      })()}
                     </td>
                     <td className="p-3 text-right font-mono">
                       <div className="font-bold text-white">
@@ -460,14 +514,7 @@ export const RegistrationsPage: React.FC = () => {
                         )}
                         {r.status !== 'completed' && r.status !== 'cancelled' && (
                           <button
-                            onClick={() => {
-                              setAssignTarget(r);
-                              setAssignForm({
-                                assigned_employee_id: r.assigned_employee_id ? String(r.assigned_employee_id) : technicians[0] ? String(technicians[0].employee_id) : '',
-                                scheduled_at: r.scheduled_at || '',
-                                field_notes: r.field_notes || '',
-                              });
-                            }}
+                            onClick={() => openAssignModal(r)}
                             className="px-2 py-1 rounded-xs bg-indigo-900/70 hover:bg-indigo-800 text-indigo-200 cursor-pointer inline-flex items-center gap-1"
                           >
                             <UserCheck className="w-3 h-3" /> Delegasikan
@@ -663,62 +710,6 @@ export const RegistrationsPage: React.FC = () => {
         </form>
       </Modal>
 
-      {/* MODAL DELEGASI TEKNISI */}
-      <Modal
-        open={Boolean(assignTarget)}
-        onClose={() => setAssignTarget(null)}
-        title={assignTarget ? `Delegasi Teknisi — ${assignTarget.registration_code}` : ''}
-        subtitle={assignTarget ? `${assignTarget.customer_name} • ${assignTarget.address}` : ''}
-        maxWidthClass="max-w-md"
-      >
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (!assignTarget) return;
-            try {
-              await api(`/api/registrations/${assignTarget.id}/assign`, {
-                method: 'POST',
-                body: JSON.stringify({
-                  assigned_employee_id: Number(assignForm.assigned_employee_id),
-                  scheduled_at: assignForm.scheduled_at || null,
-                  field_notes: assignForm.field_notes || null,
-                }),
-              });
-              setMsg(`Teknisi berhasil ditugaskan untuk ${assignTarget.registration_code}.`);
-              setAssignTarget(null);
-              await loadAll();
-            } catch (err: unknown) {
-              setErrMsg(err instanceof Error ? err.message : 'Gagal mendelegasikan teknisi');
-            }
-          }}
-          className="space-y-4 text-sm"
-        >
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Pilih Teknisi / Karyawan *</label>
-            <select required value={assignForm.assigned_employee_id} onChange={(e) => setAssignForm({ ...assignForm, assigned_employee_id: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700">
-              <option value="">-- Pilih Teknisi --</option>
-              {technicians.map((t) => (
-                <option key={t.employee_id} value={t.employee_id}>
-                  {t.full_name} ({t.employee_code} · {t.position}){t.username ? ` · @${t.username}` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Jadwal Pemasangan</label>
-            <input placeholder="mis. 2027-01-05 09:00" value={assignForm.scheduled_at} onChange={(e) => setAssignForm({ ...assignForm, scheduled_at: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Catatan Lapangan</label>
-            <input value={assignForm.field_notes} onChange={(e) => setAssignForm({ ...assignForm, field_notes: e.target.value })} placeholder="mis. Bawa kabel 100m + ONT dual-band" className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
-          </div>
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
-            <button type="button" onClick={() => setAssignTarget(null)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">Batal</button>
-            <button type="submit" className="px-4 py-2 rounded-xs bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">Tugaskan</button>
-          </div>
-        </form>
-      </Modal>
-
       {/* MODAL BATAL */}
       <Modal
         open={Boolean(cancelTarget)}
@@ -768,7 +759,24 @@ export const RegistrationsPage: React.FC = () => {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-950 border border-slate-800 rounded-xs p-3">
               <div><div className="text-slate-400">HP</div><div className="text-white">{detail.phone || '—'}</div></div>
               <div><div className="text-slate-400">Paket</div><div className="font-mono text-sky-300">{detail.ppp_profile || '—'}</div></div>
-              <div><div className="text-slate-400">Teknisi</div><div className="text-white">{detail.assigned_employee_name || '—'}</div></div>
+              <div>
+                <div className="text-slate-400">Teknisi</div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-white">{detail.assigned_employee_name || (detail.assigned_user_username ? `@${detail.assigned_user_username}` : 'Belum ditugaskan')}</span>
+                  {detail.status !== 'completed' && detail.status !== 'cancelled' && (
+                    <button
+                      type="button"
+                      onClick={() => openAssignModal(detail)}
+                      className="px-1.5 py-0.5 rounded-xs bg-indigo-900/80 hover:bg-indigo-800 text-[10px] text-indigo-200 font-semibold cursor-pointer"
+                    >
+                      {detail.assigned_employee_name || detail.assigned_user_username ? 'Ganti Teknisi' : 'Tugaskan'}
+                    </button>
+                  )}
+                </div>
+                {detail.scheduled_at && (
+                  <div className="text-[10px] text-amber-300 mt-0.5">{detail.scheduled_at}</div>
+                )}
+              </div>
               <div><div className="text-slate-400">Biaya Net</div><div className="font-mono font-bold text-emerald-300">{formatCurrency(detail.net_registration_fee, currency)}</div></div>
               <div className="col-span-2 sm:col-span-4"><div className="text-slate-400">Alamat</div><div className="text-white">{detail.address || '—'}</div></div>
             </div>
@@ -914,6 +922,72 @@ export const RegistrationsPage: React.FC = () => {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* MODAL DELEGASI TEKNISI (ditempatkan setelah Modal Detail agar selalu tampil di atasnya) */}
+      <Modal
+        open={Boolean(assignTarget)}
+        onClose={() => setAssignTarget(null)}
+        title={assignTarget ? `Delegasi Teknisi — ${assignTarget.registration_code}` : ''}
+        subtitle={assignTarget ? `${assignTarget.customer_name} • ${assignTarget.address}` : ''}
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!assignTarget) return;
+            const assignedId = assignTarget.id;
+            const assignedCode = assignTarget.registration_code;
+            try {
+              await api(`/api/registrations/${assignedId}/assign`, {
+                method: 'POST',
+                body: JSON.stringify({
+                  assigned_employee_id: Number(assignForm.assigned_employee_id),
+                  scheduled_at: assignForm.scheduled_at || null,
+                  field_notes: assignForm.field_notes || null,
+                }),
+              });
+              setMsg(`Teknisi berhasil ditugaskan untuk ${assignedCode}.`);
+              setAssignTarget(null);
+              await loadAll();
+              if (detail?.id === assignedId) {
+                try {
+                  const refreshed = await api<RegistrationDetailResponse>(`/api/registrations/${assignedId}`);
+                  setDetail(refreshed);
+                } catch {
+                  // ignore refresh error silently
+                }
+              }
+            } catch (err: unknown) {
+              setErrMsg(err instanceof Error ? err.message : 'Gagal mendelegasikan teknisi');
+            }
+          }}
+          className="space-y-4 text-sm"
+        >
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Pilih Teknisi / Karyawan *</label>
+            <select required value={assignForm.assigned_employee_id} onChange={(e) => setAssignForm({ ...assignForm, assigned_employee_id: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700">
+              <option value="">-- Pilih Teknisi --</option>
+              {technicians.map((t) => (
+                <option key={t.employee_id} value={t.employee_id}>
+                  {t.full_name} ({t.employee_code} · {t.position}){t.username ? ` · @${t.username}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Jadwal Pemasangan</label>
+            <input placeholder="mis. 2027-01-05 09:00" value={assignForm.scheduled_at} onChange={(e) => setAssignForm({ ...assignForm, scheduled_at: e.target.value })} className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Catatan Lapangan</label>
+            <input value={assignForm.field_notes} onChange={(e) => setAssignForm({ ...assignForm, field_notes: e.target.value })} placeholder="mis. Bawa kabel 100m + ONT dual-band" className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button type="button" onClick={() => setAssignTarget(null)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">Batal</button>
+            <button type="submit" className="px-4 py-2 rounded-xs bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">Tugaskan</button>
+          </div>
+        </form>
       </Modal>
     </div>
   );
