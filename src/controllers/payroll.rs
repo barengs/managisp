@@ -6,10 +6,11 @@ use crate::{
     services::{
         finance_service::today_wib,
         payroll_service::{
-            create_employee, delete_employee, generate_payroll, get_my_payroll_slips,
-            get_payroll_overview, import_users_as_employees, list_employees, list_linkable_users,
-            pay_payroll, pay_payroll_batch, toggle_employee_status, update_employee,
-            update_payroll_draft, void_payroll, CreateEmployeeInput, UpdateEmployeeInput,
+            approve_payroll, approve_payroll_batch, create_employee, delete_employee,
+            generate_payroll, get_my_payroll_slips, get_payroll_overview,
+            import_users_as_employees, list_employees, list_linkable_users, pay_payroll,
+            pay_payroll_batch, toggle_employee_status, update_employee, update_payroll_draft,
+            void_payroll, CreateEmployeeInput, UpdateEmployeeInput,
         },
     },
     tenant_ctx::TenantAuth,
@@ -83,16 +84,23 @@ pub struct UpdatePayrollDraftPayload {
 }
 
 #[derive(Deserialize)]
+pub struct BatchApprovePayrollPayload {
+    pub period_ym: String,
+}
+
+#[derive(Deserialize)]
 pub struct PayPayrollPayload {
     pub payment_account_id: Option<i32>,
-    pub paid_date: Option<String>,
+    pub payment_date: Option<String>,
+    pub paid_date: Option<String>, // backward-compat alias
 }
 
 #[derive(Deserialize)]
 pub struct BatchPayPayrollPayload {
     pub period_ym: String,
     pub payment_account_id: Option<i32>,
-    pub paid_date: Option<String>,
+    pub payment_date: Option<String>,
+    pub paid_date: Option<String>, // backward-compat alias
 }
 
 #[derive(Deserialize)]
@@ -256,6 +264,28 @@ async fn update_payroll_draft_handler(
     format::json(updated)
 }
 
+async fn approve_payroll_handler(
+    auth: TenantAuth,
+    Path(id): Path<i32>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let res = approve_payroll(&ctx.db, auth.tenant_id(), id, &auth.user.username).await?;
+    format::json(res)
+}
+
+async fn approve_payroll_batch_handler(
+    auth: TenantAuth,
+    State(ctx): State<AppContext>,
+    Json(body): Json<BatchApprovePayrollPayload>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let res =
+        approve_payroll_batch(&ctx.db, auth.tenant_id(), &body.period_ym, &auth.user.username)
+            .await?;
+    format::json(res)
+}
+
 async fn pay_payroll_handler(
     auth: TenantAuth,
     Path(id): Path<i32>,
@@ -268,7 +298,7 @@ async fn pay_payroll_handler(
         auth.tenant_id(),
         id,
         body.payment_account_id,
-        body.paid_date,
+        body.payment_date.or(body.paid_date),
         &auth.user.username,
     )
     .await?;
@@ -286,7 +316,7 @@ async fn pay_payroll_batch_handler(
         auth.tenant_id(),
         &body.period_ym,
         body.payment_account_id,
-        body.paid_date,
+        body.payment_date.or(body.paid_date),
         &auth.user.username,
     )
     .await?;
@@ -353,6 +383,8 @@ pub fn routes() -> Routes {
         .add("/payroll/records", get(list_payroll_records_handler))
         .add("/payroll/generate", post(generate_payroll_handler))
         .add("/payroll/records/{id}", put(update_payroll_draft_handler))
+        .add("/payroll/records/{id}/approve", post(approve_payroll_handler))
+        .add("/payroll/approve-batch", post(approve_payroll_batch_handler))
         .add("/payroll/records/{id}/pay", post(pay_payroll_handler))
         .add("/payroll/pay-batch", post(pay_payroll_batch_handler))
         .add("/payroll/records/{id}/void", post(void_payroll_handler))

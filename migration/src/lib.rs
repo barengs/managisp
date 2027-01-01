@@ -28,6 +28,7 @@ mod m20270101_000025_create_customer_discounts;
 mod m20270102_000026_create_registration_fee_settings;
 mod m20270102_000027_create_payroll_tables;
 mod m20270103_000028_create_customer_registrations;
+mod m20270104_000029_add_payroll_accrual_fields;
 
 pub struct Migrator;
 
@@ -63,6 +64,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270102_000026_create_registration_fee_settings::Migration),
             Box::new(m20270102_000027_create_payroll_tables::Migration),
             Box::new(m20270103_000028_create_customer_registrations::Migration),
+            Box::new(m20270104_000029_add_payroll_accrual_fields::Migration),
         ]
     }
 }
