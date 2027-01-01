@@ -6,8 +6,9 @@ use crate::{
     services::registration_service::{
         activate_registration, assign_registration_technician, create_registration,
         get_registration_detail, list_registrations, list_technician_options,
-        transition_registration_status, update_registration, ActivateRegistrationInput,
-        CreateRegistrationInput, RegistrationListFilter, UpdateRegistrationInput,
+        suggest_pppoe_username, transition_registration_status, update_registration,
+        ActivateRegistrationInput, CreateRegistrationInput, RegistrationListFilter,
+        UpdateRegistrationInput,
     },
     tenant_ctx::TenantAuth,
 };
@@ -115,6 +116,28 @@ async fn list_registrations_handler(
             current_user_id: auth.user.id,
             search: q.search,
         },
+    )
+    .await?;
+    format::json(res)
+}
+
+#[derive(Deserialize)]
+pub struct SuggestUsernameQuery {
+    pub customer_name: Option<String>,
+    pub date: Option<String>,
+}
+
+async fn suggest_username_handler(
+    auth: TenantAuth,
+    Query(q): Query<SuggestUsernameQuery>,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_active()?;
+    let res = suggest_pppoe_username(
+        &ctx.db,
+        auth.tenant_id(),
+        q.customer_name.as_deref().unwrap_or(""),
+        q.date.as_deref(),
     )
     .await?;
     format::json(res)
@@ -294,6 +317,7 @@ pub fn routes() -> Routes {
     Routes::new()
         .prefix("api")
         .add("/registrations", get(list_registrations_handler).post(create_registration_handler))
+        .add("/registrations/suggest-username", get(suggest_username_handler))
         .add("/registrations/technicians", get(list_technicians_handler))
         .add("/registrations/{id}", get(get_registration_handler).put(update_registration_handler))
         .add("/registrations/{id}/assign", post(assign_registration_handler))

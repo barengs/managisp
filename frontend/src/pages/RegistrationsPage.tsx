@@ -7,6 +7,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   UserCheck,
   UserPlus,
   XCircle,
@@ -21,6 +22,7 @@ import {
   RegistrationDetailResponse,
   RegistrationFeeSettingsDto,
   RegistrationListResponse,
+  SuggestedPppoeUsernameDto,
   TechnicianOptionDto,
 } from '../lib/api';
 import { AlertBanner, Modal, PageHeader, RupiahInput, StatCard } from '../components';
@@ -59,6 +61,9 @@ export const RegistrationsPage: React.FC = () => {
 
   // Create Modal
   const [showCreate, setShowCreate] = useState(false);
+  const [usernameManual, setUsernameManual] = useState(false);
+  const [suggestLoading, setSuggestLoading] = useState(false);
+  const [suggestedPattern, setSuggestedPattern] = useState('{SEQ}{YYYY}{MM}{DD}_{NAMA}');
   const [createForm, setCreateForm] = useState({
     customer_name: '',
     phone: '',
@@ -108,6 +113,44 @@ export const RegistrationsPage: React.FC = () => {
   useEffect(() => {
     if (routers.length === 0) dispatch(fetchRouters()).catch(() => {});
   }, [dispatch, routers.length]);
+
+  const fetchSuggestedUsername = async (rawName: string, applyTo: 'create' | 'activate') => {
+    setSuggestLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (rawName.trim()) qs.set('customer_name', rawName.trim());
+      const res = await api<SuggestedPppoeUsernameDto>(
+        `/api/registrations/suggest-username?${qs.toString()}`,
+      );
+      setSuggestedPattern(res.pattern || '{SEQ}{YYYY}{MM}{DD}_{NAMA}');
+      if (applyTo === 'create') {
+        if (res.auto_enabled || rawName.trim()) {
+          setCreateForm((prev) => ({ ...prev, desired_username: res.suggested_username }));
+        }
+      } else {
+        setActivateForm((prev) => ({ ...prev, username: res.suggested_username }));
+      }
+    } catch {
+      // ignore preview errors silently
+    } finally {
+      setSuggestLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!showCreate || usernameManual) return;
+    if (regSettings && !regSettings.pppoe_auto_username_enabled) return;
+    const trimmed = createForm.customer_name.trim();
+    if (!trimmed) {
+      setCreateForm((prev) => (prev.desired_username ? { ...prev, desired_username: '' } : prev));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      fetchSuggestedUsername(trimmed, 'create');
+    }, 250);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showCreate, usernameManual, createForm.customer_name, regSettings]);
 
   const loadAll = async () => {
     setLoading(true);
@@ -189,6 +232,7 @@ export const RegistrationsPage: React.FC = () => {
       scheduled_at: '',
       field_notes: '',
     });
+    setUsernameManual(false);
     setShowCreate(true);
   };
 
@@ -556,8 +600,33 @@ export const RegistrationsPage: React.FC = () => {
             <input value={createForm.odp_info} onChange={(e) => setCreateForm({ ...createForm, odp_info: e.target.value })} placeholder="ODP-A1" className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700" />
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Username PPPoE Diinginkan</label>
-            <input value={createForm.desired_username} onChange={(e) => setCreateForm({ ...createForm, desired_username: e.target.value })} placeholder="otomatis jika kosong" className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono" />
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs text-slate-400">Username PPPoE Diinginkan</label>
+              <button
+                type="button"
+                disabled={suggestLoading}
+                onClick={() => {
+                  setUsernameManual(false);
+                  fetchSuggestedUsername(createForm.customer_name || 'NAMA', 'create');
+                }}
+                className="inline-flex items-center gap-1 text-[10px] text-sky-400 hover:text-sky-300 cursor-pointer disabled:opacity-50"
+              >
+                <Sparkles className="w-3 h-3" /> {suggestLoading ? 'Memuat...' : 'Auto-Generate'}
+              </button>
+            </div>
+            <input
+              value={createForm.desired_username}
+              onChange={(e) => {
+                setUsernameManual(Boolean(e.target.value.trim()));
+                setCreateForm({ ...createForm, desired_username: e.target.value });
+              }}
+              placeholder={suggestedPattern}
+              className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono"
+            />
+            <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
+              Format otomatis: {suggestedPattern}
+              {usernameManual ? ' (mode manual)' : ''}
+            </div>
           </div>
           <div>
             <label className="block text-xs text-slate-400 mb-1">Biaya Pendaftaran ({currency})</label>
@@ -763,8 +832,18 @@ export const RegistrationsPage: React.FC = () => {
                     <input required value={activateForm.ppp_profile} onChange={(e) => setActivateForm({ ...activateForm, ppp_profile: e.target.value })} className="w-full px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700" />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Username PPPoE</label>
-                    <input value={activateForm.username} onChange={(e) => setActivateForm({ ...activateForm, username: e.target.value })} placeholder="otomatis jika kosong" className="w-full px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700 font-mono" />
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] text-slate-400">Username PPPoE</label>
+                      <button
+                        type="button"
+                        disabled={suggestLoading}
+                        onClick={() => fetchSuggestedUsername(detail.customer_name || 'NAMA', 'activate')}
+                        className="inline-flex items-center gap-1 text-[10px] text-sky-400 hover:text-sky-300 cursor-pointer disabled:opacity-50"
+                      >
+                        <Sparkles className="w-3 h-3" /> Auto-Generate
+                      </button>
+                    </div>
+                    <input value={activateForm.username} onChange={(e) => setActivateForm({ ...activateForm, username: e.target.value })} placeholder={suggestedPattern} className="w-full px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700 font-mono" />
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">Password PPPoE</label>

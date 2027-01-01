@@ -29,6 +29,7 @@ mod m20270102_000026_create_registration_fee_settings;
 mod m20270102_000027_create_payroll_tables;
 mod m20270103_000028_create_customer_registrations;
 mod m20270104_000029_add_payroll_accrual_fields;
+mod m20270105_000030_add_pppoe_username_settings;
 
 pub struct Migrator;
 
@@ -65,6 +66,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20270102_000027_create_payroll_tables::Migration),
             Box::new(m20270103_000028_create_customer_registrations::Migration),
             Box::new(m20270104_000029_add_payroll_accrual_fields::Migration),
+            Box::new(m20270105_000030_add_pppoe_username_settings::Migration),
         ]
     }
 }

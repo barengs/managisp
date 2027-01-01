@@ -723,7 +723,20 @@ export interface RegistrationFeeSettingsDto {
   promo_end_date: string | null;
   revenue_account_code: string;
   default_payment_account_id: number | null;
+  pppoe_auto_username_enabled: boolean;
+  pppoe_username_seq_digits: number;
+  pppoe_username_next_seq: number;
+  pppoe_username_name_space_mode: 'underscore' | 'compact';
   notes: string;
+}
+
+export interface SuggestedPppoeUsernameDto {
+  suggested_username: string;
+  sequence: number;
+  date_part: string;
+  sanitized_name: string;
+  auto_enabled: boolean;
+  pattern: string;
 }
 
 export interface EmployeeDto {

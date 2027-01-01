@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Edit3, Lock, Plus, RefreshCw, Search, ShieldAlert, Tag, Trash2, Unlock, UserX, X } from 'lucide-react';
+import { Edit3, Lock, Plus, RefreshCw, Search, ShieldAlert, Sparkles, Tag, Trash2, Unlock, UserX, X } from 'lucide-react';
 import {
   api,
   CustomerDiscountDto,
@@ -11,6 +11,7 @@ import {
   PppSecret,
   RegistrationFeeSettingsDto,
   RouterItem,
+  SuggestedPppoeUsernameDto,
   SyncReport,
 } from '../lib/api';
 import { CustomerDiscountModal, formatDiscountBadgeText } from '../components/CustomerDiscountModal';
@@ -76,6 +77,8 @@ export const PppPage: React.FC = () => {
     payment_account_id: '',
   });
   const [secretForm, setSecretForm] = useState(emptySecretForm);
+  const [usernameManual, setUsernameManual] = useState(false);
+  const [suggestingUsername, setSuggestingUsername] = useState(false);
   const [profForm, setProfForm] = useState({
     name: '',
     local_address: '',
@@ -171,7 +174,34 @@ export const PppPage: React.FC = () => {
     setShowAdd(false);
     setEditingSecretId(null);
     setEditingSecretMeta(null);
+    setUsernameManual(false);
   };
+
+  const applySuggestedUsername = async (rawName?: string) => {
+    setSuggestingUsername(true);
+    try {
+      const targetName = (rawName ?? (secretForm.nama_pengguna || secretForm.comment)).trim();
+      const qs = targetName ? `?customer_name=${encodeURIComponent(targetName)}` : '';
+      const res = await api<SuggestedPppoeUsernameDto>(`/api/registrations/suggest-username${qs}`);
+      setSecretForm((prev) => ({ ...prev, name: res.suggested_username }));
+    } catch {
+      // ignore suggestion error silently
+    } finally {
+      setSuggestingUsername(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!showAdd || editingSecretId || usernameManual) return;
+    if (regSettings && !regSettings.pppoe_auto_username_enabled) return;
+    const targetName = secretForm.nama_pengguna.trim();
+    if (!targetName) return;
+    const timer = window.setTimeout(() => {
+      applySuggestedUsername(targetName);
+    }, 280);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAdd, editingSecretId, usernameManual, secretForm.nama_pengguna, regSettings]);
 
   const secretProfileOptions = useMemo(() => {
     const names = new Set<string>();
@@ -468,13 +498,30 @@ export const PppPage: React.FC = () => {
             <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-5">
               <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Username PPP *</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs text-slate-400">Username PPP *</label>
+                    <button
+                      type="button"
+                      disabled={suggestingUsername}
+                      onClick={() => {
+                        setUsernameManual(false);
+                        applySuggestedUsername();
+                      }}
+                      className="inline-flex items-center gap-1 text-[10px] text-sky-400 hover:text-sky-300 cursor-pointer disabled:opacity-50"
+                      title="Generate format {SEQ}{YYYY}{MM}{DD}_{NAMA}"
+                    >
+                      <Sparkles className="w-3 h-3" /> {suggestingUsername ? 'Memuat...' : 'Auto Nama'}
+                    </button>
+                  </div>
                   <input
                     required
-                    placeholder="Name (username PPP)"
+                    placeholder="mis. 11220270101_NAMA"
                     value={secretForm.name}
-                    onChange={(e) => setSecretForm({ ...secretForm, name: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                    onChange={(e) => {
+                      setUsernameManual(Boolean(e.target.value.trim()));
+                      setSecretForm({ ...secretForm, name: e.target.value });
+                    }}
+                    className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono"
                   />
                 </div>
                 <div>

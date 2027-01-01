@@ -17,6 +17,10 @@ pub struct Model {
     pub promo_end_date: Option<String>,
     pub revenue_account_code: String,
     pub default_payment_account_id: Option<i32>,
+    pub pppoe_auto_username_enabled: bool,
+    pub pppoe_username_seq_digits: i32,
+    pub pppoe_username_next_seq: i32,
+    pub pppoe_username_name_space_mode: String, // "underscore" | "compact"
     pub notes: String,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
