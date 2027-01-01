@@ -6,10 +6,10 @@ use crate::{
     services::{
         finance_service::today_wib,
         payroll_service::{
-            create_employee, delete_employee, generate_payroll, get_payroll_overview,
-            list_employees, pay_payroll, pay_payroll_batch, toggle_employee_status,
-            update_employee, update_payroll_draft, void_payroll, CreateEmployeeInput,
-            UpdateEmployeeInput,
+            create_employee, delete_employee, generate_payroll, get_my_payroll_slips,
+            get_payroll_overview, import_users_as_employees, list_employees, list_linkable_users,
+            pay_payroll, pay_payroll_batch, toggle_employee_status, update_employee,
+            update_payroll_draft, void_payroll, CreateEmployeeInput, UpdateEmployeeInput,
         },
     },
     tenant_ctx::TenantAuth,
@@ -98,6 +98,13 @@ pub struct BatchPayPayrollPayload {
 #[derive(Deserialize)]
 pub struct VoidPayrollPayload {
     pub reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ImportUsersPayload {
+    pub user_ids: Vec<i32>,
+    pub default_position: Option<String>,
+    pub default_base_salary: Option<i64>,
 }
 
 async fn list_employees_handler(
@@ -298,12 +305,51 @@ async fn void_payroll_handler(
     format::json(updated)
 }
 
+async fn list_linkable_users_handler(
+    auth: TenantAuth,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let rows = list_linkable_users(&ctx.db, auth.tenant_id()).await?;
+    format::json(rows)
+}
+
+async fn import_users_handler(
+    auth: TenantAuth,
+    State(ctx): State<AppContext>,
+    Json(body): Json<ImportUsersPayload>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let res = import_users_as_employees(
+        &ctx.db,
+        auth.tenant_id(),
+        body.user_ids,
+        body.default_position,
+        body.default_base_salary,
+    )
+    .await?;
+    format::json(res)
+}
+
+async fn my_slips_handler(
+    auth: TenantAuth,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    // Any logged-in employee can view ONLY their own paid slips (strictly scoped by tenant_id & user.id)
+    auth.require_active()?;
+    let rows = get_my_payroll_slips(&ctx.db, auth.tenant_id(), auth.user.id).await?;
+    format::json(rows)
+}
+
 pub fn routes() -> Routes {
     Routes::new()
         .prefix("api")
         .add("/payroll/employees", get(list_employees_handler).post(create_employee_handler))
+        .add("/payroll/employees/import-users", post(import_users_handler))
         .add("/payroll/employees/{id}", put(update_employee_handler).delete(delete_employee_handler))
         .add("/payroll/employees/{id}/toggle", post(toggle_employee_handler))
+        .add("/payroll/linkable-users", get(list_linkable_users_handler))
+        .add("/payroll/my-slips", get(my_slips_handler))
         .add("/payroll/records", get(list_payroll_records_handler))
         .add("/payroll/generate", post(generate_payroll_handler))
         .add("/payroll/records/{id}", put(update_payroll_draft_handler))

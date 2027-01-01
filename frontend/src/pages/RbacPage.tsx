@@ -103,6 +103,9 @@ export const RbacPage: React.FC = () => {
     active: true,
     password: '',
     confirm_password: '',
+    create_employee: false,
+    employee_position: '',
+    employee_base_salary: '',
   });
   const [userModalErr, setUserModalErr] = useState<string | null>(null);
 
@@ -531,6 +534,9 @@ export const RbacPage: React.FC = () => {
                           active: u.active,
                           password: '',
                           confirm_password: '',
+                          create_employee: false,
+                          employee_position: '',
+                          employee_base_salary: '',
                         });
                         setUserModalErr(null);
                         setShowUserModal(true);
@@ -591,7 +597,14 @@ export const RbacPage: React.FC = () => {
       header: 'Username & Nama Lengkap',
       render: (u) => (
         <div>
-          <div className="font-mono font-semibold text-white">{u.username}</div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-mono font-semibold text-white">{u.username}</span>
+            {u.linked_employee_code && (
+              <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-mono font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800/70">
+                {u.linked_employee_code}
+              </span>
+            )}
+          </div>
           <div className="text-[11px] text-slate-400">{u.full_name || '—'}</div>
         </div>
       ),
@@ -737,6 +750,9 @@ export const RbacPage: React.FC = () => {
                     active: true,
                     password: '',
                     confirm_password: '',
+                    create_employee: false,
+                    employee_position: '',
+                    employee_base_salary: '',
                   });
                   setUserModalErr(null);
                   setShowUserModal(true);
@@ -1635,7 +1651,18 @@ export const RbacPage: React.FC = () => {
               } else {
                 await api('/api/rbac/users', {
                   method: 'POST',
-                  body: JSON.stringify(userForm),
+                  body: JSON.stringify({
+                    username: userForm.username,
+                    full_name: userForm.full_name,
+                    phone: userForm.phone,
+                    role: userForm.role,
+                    active: userForm.active,
+                    password: userForm.password,
+                    confirm_password: userForm.confirm_password,
+                    create_employee: userForm.create_employee,
+                    employee_position: userForm.employee_position.trim() || null,
+                    employee_base_salary: userForm.employee_base_salary ? Number(userForm.employee_base_salary) : null,
+                  }),
                 });
               }
               setShowUserModal(false);
@@ -1715,6 +1742,43 @@ export const RbacPage: React.FC = () => {
             />
             Akun Aktif (diizinkan login)
           </label>
+          {!editUserId && (
+            <div className="rounded-xs bg-slate-950/70 border border-slate-800 p-3 space-y-2 text-xs">
+              <label className="flex items-center gap-2 text-sky-300 font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={userForm.create_employee}
+                  onChange={(e) => setUserForm({ ...userForm, create_employee: e.target.checked })}
+                  className="rounded-xs accent-sky-500"
+                />
+                Sekalian daftarkan sebagai karyawan Payroll
+              </label>
+              {userForm.create_employee && (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Jabatan (opsional)</label>
+                    <input
+                      placeholder="Otomatis dari role"
+                      value={userForm.employee_position}
+                      onChange={(e) => setUserForm({ ...userForm, employee_position: e.target.value })}
+                      className="w-full px-2.5 py-1.5 rounded-xs bg-slate-900 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Gaji Pokok (Rp)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      placeholder="0"
+                      value={userForm.employee_base_salary}
+                      onChange={(e) => setUserForm({ ...userForm, employee_base_salary: e.target.value })}
+                      className="w-full px-2.5 py-1.5 rounded-xs bg-slate-900 border border-slate-700 font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
             <button type="button" onClick={() => setShowUserModal(false)} className="px-4 py-2 rounded-xs bg-slate-800 cursor-pointer">
               Batal

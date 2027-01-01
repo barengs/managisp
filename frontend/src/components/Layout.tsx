@@ -33,6 +33,7 @@ import {
   Tags,
   Ticket,
   UserCog,
+  UserPlus,
   Users,
   Wallet,
   Wifi,
@@ -49,6 +50,7 @@ const ICON_MAP: Record<string, React.ReactNode> = {
   Network: <Network className="w-4 h-4" />,
   Wallet: <Wallet className="w-4 h-4" />,
   UserCog: <UserCog className="w-4 h-4" />,
+  UserPlus: <UserPlus className="w-4 h-4" />,
   Settings: <Settings className="w-4 h-4" />,
   Tags: <Tags className="w-4 h-4" />,
   BookOpen: <BookOpen className="w-4 h-4" />,
@@ -76,6 +78,8 @@ const MENU_MODULE_MAP: Record<string, string> = {
   r_vouchers: 'hotspot',
   r_reports: 'hotspot',
   r_ppp: 'pppoe',
+  registrations: 'pppoe',
+  payroll: 'finance',
   r_auto_isolir: 'auto_isolir',
   finance: 'finance',
   finance_types: 'finance',
@@ -469,6 +473,7 @@ export const Layout: React.FC = () => {
                   {navLink('/sessions', 'Router Sessions', <Layers className="w-4 h-4" />)}
                   {navLink('/olts', 'OLT Multi-Vendor', <Cable className="w-4 h-4" />)}
                   {navLink('/vlans', 'Monitoring VLAN', <Network className="w-4 h-4" />)}
+                  {navLink('/registrations', 'Pendaftaran Baru', <UserPlus className="w-4 h-4" />)}
                   {navLink('/finance', 'Transaksi Keuangan', <Wallet className="w-4 h-4" />)}
                   {navLink('/finance/reports', 'Laporan Keuangan', <BarChart3 className="w-4 h-4" />)}
                   {navLink('/payroll', 'Penggajian', <Users className="w-4 h-4" />)}
@@ -570,6 +575,12 @@ export const Layout: React.FC = () => {
                     </React.Fragment>
                   );
                 })}
+                {!visibleMenus.some((m) => m.code === 'payroll') && (
+                  <>
+                    {renderGroupHeader('Akun Saya', 'text-slate-500 pt-4')}
+                    {navLink('/payroll?tab=my_slips', 'Slip Gaji Saya', <FileText className="w-4 h-4" />)}
+                  </>
+                )}
               </>
             );
           })()}
@@ -692,13 +703,14 @@ export const Layout: React.FC = () => {
               const normalizedPath = routerId
                 ? location.pathname.replace(`/r/${routerId}`, '/r/:routerId')
                 : location.pathname;
+              const isSelfServicePayroll = normalizedPath === '/payroll';
               const fullNormalized = `${normalizedPath}${location.search}`;
               const matchedExact = allPerms.filter((m) => m.path_pattern === fullNormalized);
               const matched =
                 matchedExact.length > 0
                   ? matchedExact
                   : allPerms.filter((m) => m.path_pattern.split('?')[0] === normalizedPath);
-              if (matched.length > 0 && !matched.some((m) => m.can_view)) {
+              if (!isSelfServicePayroll && matched.length > 0 && !matched.some((m) => m.can_view)) {
                 return (
                   <div className="max-w-lg mx-auto mt-16 p-6 rounded-xs bg-rose-950/50 border border-rose-800 text-rose-200 space-y-2 text-center">
                     <h2 className="text-lg font-bold">Akses Ditolak (403)</h2>

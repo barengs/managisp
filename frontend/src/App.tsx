@@ -21,6 +21,7 @@ import { FinancePage } from './pages/FinancePage';
 import { FinanceMasterPage } from './pages/FinanceMasterPage';
 import { FinanceReportsPage } from './pages/FinanceReportsPage';
 import { PayrollPage } from './pages/PayrollPage';
+import { RegistrationsPage } from './pages/RegistrationsPage';
 import { PublicStatusPage } from './pages/PublicStatusPage';
 import { QuickPrintPage } from './pages/QuickPrintPage';
 import { RbacPage } from './pages/RbacPage';
@@ -87,6 +88,7 @@ export function App() {
           <Route path="finance/reports" element={<FinanceReportsPage />} />
           <Route path="finance/master" element={<FinanceMasterPage />} />
           <Route path="payroll" element={<PayrollPage />} />
+          <Route path="registrations" element={<RegistrationsPage />} />
           <Route path="olts" element={<OltPage />} />
           <Route path="vlans" element={<VlanPage />} />
           <Route path="rbac" element={<RbacPage />} />

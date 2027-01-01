@@ -6,6 +6,8 @@ pub mod app_settings;
 pub mod customer_discounts;
 pub mod customer_invoices;
 pub mod customer_payments;
+pub mod customer_registration_logs;
+pub mod customer_registrations;
 pub mod employees;
 pub mod finance_accounts;
 pub mod hotspot_profiles;

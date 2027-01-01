@@ -747,6 +747,104 @@ export interface EmployeeDto {
   default_deduction: number;
   payment_account_id: number | null;
   notes: string;
+  linked_user_username?: string | null;
+  linked_user_name?: string | null;
+  linked_user_role?: string | null;
+  linked_user_active?: boolean | null;
+}
+
+export interface LinkableUserDto {
+  id: number;
+  username: string;
+  full_name: string;
+  role: string;
+  phone: string;
+  active: boolean;
+  linked_employee_id: number | null;
+  linked_employee_code: string | null;
+}
+
+export interface TechnicianOptionDto {
+  employee_id: number;
+  employee_code: string;
+  full_name: string;
+  position: string;
+  user_id: number | null;
+  username: string | null;
+}
+
+export interface CustomerRegistrationDto {
+  id: number;
+  tenant_id: number;
+  registration_code: string;
+  customer_name: string;
+  phone: string;
+  email: string | null;
+  address: string;
+  latitude: number | null;
+  longitude: number | null;
+  location_note: string | null;
+  odp_info: string | null;
+  router_id: number | null;
+  router_name?: string | null;
+  ppp_profile: string;
+  desired_username: string | null;
+  desired_password: string | null;
+  service_type: string;
+  registration_fee: number;
+  discount_amount: number;
+  discount_reason: string | null;
+  net_registration_fee: number;
+  payment_mode: 'paid_now' | 'invoice_unpaid' | 'free';
+  assigned_employee_id: number | null;
+  assigned_employee_name?: string | null;
+  assigned_employee_code?: string | null;
+  assigned_user_id: number | null;
+  assigned_user_username?: string | null;
+  scheduled_at: string | null;
+  field_notes: string | null;
+  ont_serial_number: string | null;
+  cable_length_m: number | null;
+  odp_port: string | null;
+  status: 'registered' | 'survey' | 'assigned' | 'in_progress' | 'completed' | 'cancelled';
+  cancel_reason: string | null;
+  ppp_secret_id: number | null;
+  invoice_id: number | null;
+  journal_entry_id: number | null;
+  created_by_user_id: number | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RegistrationSummaryDto {
+  total: number;
+  registered: number;
+  survey: number;
+  assigned: number;
+  in_progress: number;
+  completed: number;
+  cancelled: number;
+}
+
+export interface RegistrationLogDto {
+  id: number;
+  registration_id: number;
+  from_status: string | null;
+  to_status: string;
+  actor_user_id: number | null;
+  actor_name: string;
+  note: string;
+  created_at: string;
+}
+
+export interface RegistrationListResponse {
+  summary: RegistrationSummaryDto;
+  items: CustomerRegistrationDto[];
+}
+
+export interface RegistrationDetailResponse extends CustomerRegistrationDto {
+  logs: RegistrationLogDto[];
 }
 
 export interface PayrollRecordDto {
@@ -841,6 +939,16 @@ export function clearToken() {
   localStorage.removeItem('managisp_account_type');
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 export async function api<T = unknown>(path: string, init?: RequestInit): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = {
@@ -873,7 +981,7 @@ export async function api<T = unknown>(path: string, init?: RequestInit): Promis
         msg = `HTTP ${res.status}: Respons HTML dari server (pastikan backend ManagISP versi terbaru sudah di-build & restart).`;
       }
     }
-    throw new Error(msg || `HTTP ${res.status}`);
+    throw new ApiError(msg || `HTTP ${res.status}`, res.status);
   }
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
@@ -1465,6 +1573,8 @@ export interface UserAccountItem {
   active: boolean;
   created_at: string;
   updated_at: string;
+  linked_employee_id?: number | null;
+  linked_employee_code?: string | null;
 }
 
 export interface AppRoleItem {

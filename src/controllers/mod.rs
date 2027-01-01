@@ -10,6 +10,7 @@ pub mod olt;
 pub mod payroll;
 pub mod quick_print;
 pub mod rbac;
+pub mod registrations;
 pub mod reports;
 pub mod routers;
 pub mod saas;

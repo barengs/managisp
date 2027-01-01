@@ -53,6 +53,9 @@ pub struct CreateUserPayload {
     pub full_name: Option<String>,
     pub phone: Option<String>,
     pub active: Option<bool>,
+    pub create_employee: Option<bool>,
+    pub employee_position: Option<String>,
+    pub employee_base_salary: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -153,7 +156,40 @@ async fn list_users(auth: TenantAuth, State(ctx): State<AppContext>) -> Result<R
         .order_by_asc(users::Column::Id)
         .all(&ctx.db)
         .await?;
-    format::json(rows)
+    let emp_rows = crate::models::employees::Entity::find()
+        .filter(crate::models::employees::Column::TenantId.eq(auth.tenant_id()))
+        .all(&ctx.db)
+        .await
+        .unwrap_or_default();
+    let mut emp_by_uid: std::collections::HashMap<i32, (i32, String)> =
+        std::collections::HashMap::new();
+    for e in emp_rows {
+        if let Some(uid) = e.user_id {
+            emp_by_uid.insert(uid, (e.id, e.employee_code));
+        }
+    }
+    let out: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|u| {
+            let link = emp_by_uid.get(&u.id);
+            serde_json::json!({
+                "id": u.id,
+                "tenant_id": u.tenant_id,
+                "is_platform_admin": u.is_platform_admin,
+                "pid": u.pid,
+                "username": u.username,
+                "role": u.role,
+                "full_name": u.full_name,
+                "phone": u.phone,
+                "active": u.active,
+                "created_at": u.created_at,
+                "updated_at": u.updated_at,
+                "linked_employee_id": link.map(|x| x.0),
+                "linked_employee_code": link.map(|x| x.1.as_str()),
+            })
+        })
+        .collect();
+    format::json(out)
 }
 
 async fn create_user(
@@ -218,6 +254,47 @@ async fn create_user(
     }
     .insert(&ctx.db)
     .await?;
+
+    if body.create_employee.unwrap_or(false) {
+        let code = crate::services::payroll_service::generate_next_employee_code(&ctx.db, tid).await?;
+        let pos = body
+            .employee_position
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| crate::services::payroll_service::default_position_from_role(&created.role))
+            .to_string();
+        let display_name = if created.full_name.trim().is_empty() {
+            created.username.clone()
+        } else {
+            created.full_name.clone()
+        };
+        let _ = crate::services::payroll_service::create_employee(
+            &ctx.db,
+            tid,
+            crate::services::payroll_service::CreateEmployeeInput {
+                user_id: Some(created.id),
+                employee_code: code,
+                full_name: display_name,
+                position: pos,
+                department: None,
+                phone: created.phone.clone(),
+                bank_name: String::new(),
+                bank_account_number: String::new(),
+                bank_account_holder: String::new(),
+                employment_status: if created.active { "active".into() } else { "inactive".into() },
+                join_date: crate::services::finance_service::today_wib().format("%Y-%m-%d").to_string(),
+                base_salary: body.employee_base_salary.unwrap_or(0).max(0),
+                transport_allowance: 0,
+                meal_allowance: 0,
+                position_allowance: 0,
+                default_deduction: 0,
+                payment_account_id: None,
+                notes: format!("Otomatis dibuat saat registrasi user @{}", created.username),
+            },
+        )
+        .await?;
+    }
 
     format::json(created)
 }

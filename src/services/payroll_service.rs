@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    models::{employees, finance_accounts, journal_entries, payroll_records},
+    models::{employees, finance_accounts, journal_entries, payroll_records, users},
     services::{
         finance_service::{
             check_period_open, ensure_default_coa_for_tenant, get_account_by_code,
@@ -79,12 +79,294 @@ pub struct UpdateEmployeeInput {
     pub notes: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct EmployeeDto {
+    #[serde(flatten)]
+    pub employee: employees::Model,
+    pub linked_user_username: Option<String>,
+    pub linked_user_name: Option<String>,
+    pub linked_user_role: Option<String>,
+    pub linked_user_active: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LinkableUserDto {
+    pub id: i32,
+    pub username: String,
+    pub full_name: String,
+    pub role: String,
+    pub phone: String,
+    pub active: bool,
+    pub linked_employee_id: Option<i32>,
+    pub linked_employee_code: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImportUsersResult {
+    pub created_count: usize,
+    pub skipped_count: usize,
+    pub created_codes: Vec<String>,
+}
+
+pub async fn validate_unique_employee_user_link(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    user_id: i32,
+    exclude_employee_id: Option<i32>,
+) -> Result<users::Model> {
+    let user = users::Entity::find_by_id(user_id)
+        .filter(users::Column::TenantId.eq(tenant_id))
+        .one(db)
+        .await?
+        .ok_or_else(|| {
+            Error::BadRequest("Akun user login tidak ditemukan pada perusahaan ini".into())
+        })?;
+
+    let dup = employees::Entity::find()
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .filter(employees::Column::UserId.eq(user_id))
+        .one(db)
+        .await?;
+    if let Some(other) = dup {
+        if exclude_employee_id != Some(other.id) {
+            return Err(Error::BadRequest(format!(
+                "Akun user '@{}' sudah tertaut ke karyawan {} ({})",
+                user.username, other.full_name, other.employee_code
+            )));
+        }
+    }
+    Ok(user)
+}
+
+pub async fn generate_next_employee_code(db: &DatabaseConnection, tenant_id: i32) -> Result<String> {
+    let existing: HashSet<String> = employees::Entity::find()
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|e| e.employee_code.to_uppercase())
+        .collect();
+    let mut seq = existing.len() + 1;
+    loop {
+        let code = format!("EMP-{seq:03}");
+        if !existing.contains(&code) {
+            return Ok(code);
+        }
+        seq += 1;
+    }
+}
+
+pub fn default_position_from_role(role: &str) -> &'static str {
+    match role.trim().to_lowercase().as_str() {
+        "admin" => "Admin",
+        "kasir" => "Kasir / Billing",
+        "noc" => "NOC",
+        "teknisi" => "Teknisi",
+        _ => "Staf",
+    }
+}
+
+pub async fn list_linkable_users(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+) -> Result<Vec<LinkableUserDto>> {
+    let user_rows = users::Entity::find()
+        .filter(users::Column::TenantId.eq(tenant_id))
+        .order_by_asc(users::Column::Username)
+        .all(db)
+        .await?;
+    let emp_rows = employees::Entity::find()
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .all(db)
+        .await?;
+    let mut by_uid: HashMap<i32, (i32, String)> = HashMap::new();
+    for e in emp_rows {
+        if let Some(uid) = e.user_id {
+            by_uid.insert(uid, (e.id, e.employee_code));
+        }
+    }
+    Ok(user_rows
+        .into_iter()
+        .map(|u| {
+            let link = by_uid.get(&u.id);
+            LinkableUserDto {
+                id: u.id,
+                username: u.username,
+                full_name: u.full_name,
+                role: u.role,
+                phone: u.phone,
+                active: u.active,
+                linked_employee_id: link.map(|x| x.0),
+                linked_employee_code: link.map(|x| x.1.clone()),
+            }
+        })
+        .collect())
+}
+
+pub async fn import_users_as_employees(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    user_ids: Vec<i32>,
+    default_position: Option<String>,
+    default_base_salary: Option<i64>,
+) -> Result<ImportUsersResult> {
+    let mut created_count = 0usize;
+    let mut skipped_count = 0usize;
+    let mut created_codes = Vec::new();
+    let seen_ids: HashSet<i32> = user_ids.into_iter().collect();
+
+    for uid in seen_ids {
+        let Some(u) = users::Entity::find_by_id(uid)
+            .filter(users::Column::TenantId.eq(tenant_id))
+            .one(db)
+            .await?
+        else {
+            skipped_count += 1;
+            continue;
+        };
+        let already = employees::Entity::find()
+            .filter(employees::Column::TenantId.eq(tenant_id))
+            .filter(employees::Column::UserId.eq(u.id))
+            .one(db)
+            .await?;
+        if already.is_some() {
+            skipped_count += 1;
+            continue;
+        }
+        let code = generate_next_employee_code(db, tenant_id).await?;
+        let display_name = if u.full_name.trim().is_empty() {
+            u.username.clone()
+        } else {
+            u.full_name.clone()
+        };
+        let pos = default_position
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_position_from_role(&u.role))
+            .to_string();
+        let created = create_employee(
+            db,
+            tenant_id,
+            CreateEmployeeInput {
+                user_id: Some(u.id),
+                employee_code: code.clone(),
+                full_name: display_name,
+                position: pos,
+                department: None,
+                phone: u.phone,
+                bank_name: String::new(),
+                bank_account_number: String::new(),
+                bank_account_holder: String::new(),
+                employment_status: if u.active { "active".into() } else { "inactive".into() },
+                join_date: today_wib().format("%Y-%m-%d").to_string(),
+                base_salary: default_base_salary.unwrap_or(0).max(0),
+                transport_allowance: 0,
+                meal_allowance: 0,
+                position_allowance: 0,
+                default_deduction: 0,
+                payment_account_id: None,
+                notes: format!("Diimpor dari akun user @{}", u.username),
+            },
+        )
+        .await?;
+        created_codes.push(created.employee_code);
+        created_count += 1;
+    }
+
+    Ok(ImportUsersResult {
+        created_count,
+        skipped_count,
+        created_codes,
+    })
+}
+
+pub async fn get_my_payroll_slips(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    user_id: i32,
+) -> Result<Vec<PayrollRecordDto>> {
+    let Some(emp) = employees::Entity::find()
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .filter(employees::Column::UserId.eq(user_id))
+        .one(db)
+        .await?
+    else {
+        return Ok(Vec::new());
+    };
+
+    let recs = payroll_records::Entity::find()
+        .filter(payroll_records::Column::TenantId.eq(tenant_id))
+        .filter(payroll_records::Column::EmployeeId.eq(emp.id))
+        .filter(payroll_records::Column::Status.eq("paid"))
+        .order_by_desc(payroll_records::Column::PeriodYm)
+        .order_by_desc(payroll_records::Column::Id)
+        .all(db)
+        .await?;
+
+    let acc_map: HashMap<i32, finance_accounts::Model> = finance_accounts::Entity::find()
+        .filter(finance_accounts::Column::TenantId.eq(tenant_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|a| (a.id, a))
+        .collect();
+    let jrn_ids: Vec<i32> = recs.iter().filter_map(|r| r.journal_entry_id).collect();
+    let jrn_map: HashMap<i32, String> = if jrn_ids.is_empty() {
+        HashMap::new()
+    } else {
+        journal_entries::Entity::find()
+            .filter(journal_entries::Column::TenantId.eq(tenant_id))
+            .filter(journal_entries::Column::Id.is_in(jrn_ids))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|j| (j.id, j.entry_number))
+            .collect()
+    };
+
+    Ok(recs
+        .into_iter()
+        .map(|r| {
+            let pay_acc = r.payment_account_id.and_then(|aid| acc_map.get(&aid));
+            PayrollRecordDto {
+                id: r.id,
+                employee_id: r.employee_id,
+                employee_code: emp.employee_code.clone(),
+                full_name: emp.full_name.clone(),
+                position: emp.position.clone(),
+                department: emp.department.clone(),
+                bank_name: emp.bank_name.clone(),
+                bank_account_number: emp.bank_account_number.clone(),
+                bank_account_holder: emp.bank_account_holder.clone(),
+                period_ym: r.period_ym,
+                base_salary: r.base_salary,
+                transport_allowance: r.transport_allowance,
+                meal_allowance: r.meal_allowance,
+                position_allowance: r.position_allowance,
+                overtime_bonus: r.overtime_bonus,
+                deductions_total: r.deductions_total,
+                gross_salary: r.gross_salary,
+                net_salary: r.net_salary,
+                status: r.status,
+                paid_at: r.paid_at.map(|d| d.to_rfc3339()),
+                payment_account_id: r.payment_account_id,
+                payment_account_code: pay_acc.map(|a| a.code.clone()),
+                payment_account_name: pay_acc.map(|a| a.name.clone()),
+                journal_entry_id: r.journal_entry_id,
+                journal_entry_number: r.journal_entry_id.and_then(|jid| jrn_map.get(&jid).cloned()),
+                notes: r.notes,
+            }
+        })
+        .collect())
+}
+
 pub async fn list_employees(
     db: &DatabaseConnection,
     tenant_id: i32,
     status_filter: Option<&str>,
     search: Option<&str>,
-) -> Result<Vec<employees::Model>> {
+) -> Result<Vec<EmployeeDto>> {
     let mut q = employees::Entity::find()
         .filter(employees::Column::TenantId.eq(tenant_id))
         .order_by_asc(employees::Column::FullName)
@@ -96,6 +378,13 @@ pub async fn list_employees(
         q = q.filter(employees::Column::EmploymentStatus.eq(st));
     }
     let rows = q.all(db).await?;
+    let user_map: HashMap<i32, users::Model> = users::Entity::find()
+        .filter(users::Column::TenantId.eq(tenant_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|u| (u.id, u))
+        .collect();
     let sq = search
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -106,11 +395,23 @@ pub async fn list_employees(
             let Some(ref q) = sq else {
                 return true;
             };
+            let u = e.user_id.and_then(|uid| user_map.get(&uid));
             e.full_name.to_lowercase().contains(q)
                 || e.employee_code.to_lowercase().contains(q)
                 || e.position.to_lowercase().contains(q)
                 || e.department.as_deref().unwrap_or("").to_lowercase().contains(q)
                 || e.phone.to_lowercase().contains(q)
+                || u.is_some_and(|x| x.username.to_lowercase().contains(q))
+        })
+        .map(|e| {
+            let u = e.user_id.and_then(|uid| user_map.get(&uid));
+            EmployeeDto {
+                linked_user_username: u.map(|x| x.username.clone()),
+                linked_user_name: u.map(|x| x.full_name.clone()),
+                linked_user_role: u.map(|x| x.role.clone()),
+                linked_user_active: u.map(|x| x.active),
+                employee: e,
+            }
         })
         .collect())
 }
@@ -143,6 +444,9 @@ pub async fn create_employee(
     } else {
         "active".to_string()
     };
+    if let Some(uid) = input.user_id {
+        let _ = validate_unique_employee_user_link(db, tenant_id, uid, None).await?;
+    }
     if let Some(pid) = input.payment_account_id {
         let acc = finance_accounts::Entity::find_by_id(pid)
             .filter(finance_accounts::Column::TenantId.eq(tenant_id))
@@ -212,6 +516,10 @@ pub async fn update_employee(
                 )));
             }
         }
+    }
+
+    if let Some(Some(uid)) = input.user_id {
+        let _ = validate_unique_employee_user_link(db, tenant_id, uid, Some(existing.id)).await?;
     }
 
     if let Some(Some(pid)) = input.payment_account_id {
@@ -992,5 +1300,123 @@ mod tests {
         .await
         .unwrap();
         assert!(generate_payroll(&db, 1, "2026-12").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn links_users_uniquely_imports_idempotently_and_scopes_my_slips_to_paid_own_records() {
+        let (db, bank_id) = setup_db().await;
+        let now = Utc::now().fixed_offset();
+
+        let mk_user = |tid: i32, uname: &str, role: &str| users::ActiveModel {
+            tenant_id: Set(tid),
+            is_platform_admin: Set(false),
+            pid: Set(uuid::Uuid::new_v4().to_string()),
+            username: Set(uname.into()),
+            password_hash: Set("h".into()),
+            role: Set(role.into()),
+            full_name: Set(format!("User {uname}")),
+            phone: Set("0811".into()),
+            active: Set(true),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        let u1 = mk_user(1, "budi_tek", "teknisi").insert(&db).await.unwrap();
+        let u2 = mk_user(1, "siti_kasir", "kasir").insert(&db).await.unwrap();
+        let u_other_tenant = mk_user(2, "other_t2", "teknisi").insert(&db).await.unwrap();
+
+        // Cross-tenant link MUST fail
+        assert!(create_employee(
+            &db,
+            1,
+            CreateEmployeeInput {
+                user_id: Some(u_other_tenant.id),
+                employee_code: "EMP-999".into(),
+                full_name: "Cross".into(),
+                position: "Teknisi".into(),
+                department: None,
+                phone: "".into(),
+                bank_name: "".into(),
+                bank_account_number: "".into(),
+                bank_account_holder: "".into(),
+                employment_status: "active".into(),
+                join_date: "2027-01-01".into(),
+                base_salary: 1_000_000,
+                transport_allowance: 0,
+                meal_allowance: 0,
+                position_allowance: 0,
+                default_deduction: 0,
+                payment_account_id: None,
+                notes: "".into(),
+            },
+        )
+        .await
+        .is_err());
+
+        // Import u1 & u2 idempotently
+        let imp1 = import_users_as_employees(&db, 1, vec![u1.id, u2.id, u_other_tenant.id], None, Some(2_000_000))
+            .await
+            .unwrap();
+        assert_eq!(imp1.created_count, 2);
+        assert_eq!(imp1.skipped_count, 1);
+
+        let imp2 = import_users_as_employees(&db, 1, vec![u1.id, u2.id], None, Some(2_000_000))
+            .await
+            .unwrap();
+        assert_eq!(imp2.created_count, 0);
+        assert_eq!(imp2.skipped_count, 2);
+
+        // Duplicate user link on another employee MUST fail
+        assert!(create_employee(
+            &db,
+            1,
+            CreateEmployeeInput {
+                user_id: Some(u1.id),
+                employee_code: "EMP-DUP".into(),
+                full_name: "Dup".into(),
+                position: "Teknisi".into(),
+                department: None,
+                phone: "".into(),
+                bank_name: "".into(),
+                bank_account_number: "".into(),
+                bank_account_holder: "".into(),
+                employment_status: "active".into(),
+                join_date: "2027-01-01".into(),
+                base_salary: 1_000_000,
+                transport_allowance: 0,
+                meal_allowance: 0,
+                position_allowance: 0,
+                default_deduction: 0,
+                payment_account_id: None,
+                notes: "".into(),
+            },
+        )
+        .await
+        .is_err());
+
+        // Generate payroll -> drafts NOT visible in my-slips
+        generate_payroll(&db, 1, "2027-01").await.unwrap();
+        assert!(get_my_payroll_slips(&db, 1, u1.id).await.unwrap().is_empty());
+
+        // Pay only u1's payroll -> u1 sees 1 paid slip, u2 sees 0!
+        let ov = get_payroll_overview(&db, 1, "2027-01").await.unwrap();
+        let u1_emp_id = list_employees(&db, 1, None, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| e.employee.user_id == Some(u1.id))
+            .unwrap()
+            .employee
+            .id;
+        let u1_rec_id = ov.records.iter().find(|r| r.employee_id == u1_emp_id).unwrap().id;
+        pay_payroll(&db, 1, u1_rec_id, Some(bank_id), Some("2027-01-25".into()), "admin")
+            .await
+            .unwrap();
+
+        let slips_u1 = get_my_payroll_slips(&db, 1, u1.id).await.unwrap();
+        assert_eq!(slips_u1.len(), 1);
+        assert_eq!(slips_u1[0].status, "paid");
+        assert!(get_my_payroll_slips(&db, 1, u2.id).await.unwrap().is_empty());
+        assert!(get_my_payroll_slips(&db, 2, u1.id).await.unwrap().is_empty());
     }
 }

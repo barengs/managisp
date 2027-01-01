@@ -72,7 +72,7 @@ pub const ALL_PLAN_MODULES: &[PlanModuleMeta] = &[
 pub fn menu_required_module(menu_code: &str) -> Option<&'static str> {
     match menu_code {
         "r_users" | "r_profiles" | "r_quick_print" | "r_vouchers" | "r_reports" => Some("hotspot"),
-        "r_ppp" => Some("pppoe"),
+        "r_ppp" | "registrations" => Some("pppoe"),
         "r_auto_isolir" => Some("auto_isolir"),
         "finance" | "finance_reports" | "finance_types" | "finance_coa" | "finance_mapping"
         | "payroll" | "r_finance" => Some("finance"),
