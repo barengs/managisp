@@ -939,6 +939,16 @@ export function clearToken() {
   localStorage.removeItem('managisp_account_type');
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 export async function api<T = unknown>(path: string, init?: RequestInit): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = {
@@ -971,7 +981,7 @@ export async function api<T = unknown>(path: string, init?: RequestInit): Promis
         msg = `HTTP ${res.status}: Respons HTML dari server (pastikan backend ManagISP versi terbaru sudah di-build & restart).`;
       }
     }
-    throw new Error(msg || `HTTP ${res.status}`);
+    throw new ApiError(msg || `HTTP ${res.status}`, res.status);
   }
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {

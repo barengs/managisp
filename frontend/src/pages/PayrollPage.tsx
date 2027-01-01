@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Banknote,
   CheckCircle2,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  ApiError,
   EmployeeDto,
   FinanceAccount,
   formatCurrency,
@@ -29,6 +31,14 @@ import { AlertBanner, Modal, PageHeader, RupiahInput, StatCard } from '../compon
 import { useAppSelector } from '../store';
 
 type PayrollTab = 'monthly' | 'employees' | 'my_slips';
+
+function isForbiddenOrModuleError(err: unknown): boolean {
+  if (err instanceof ApiError && err.status === 403) return true;
+  if (err instanceof Error) {
+    return /\b(403|forbidden|akses ditolak|permission|tidak termasuk dalam paket)\b/i.test(err.message);
+  }
+  return false;
+}
 
 function roleToPosition(role: string): string {
   switch (role.trim().toLowerCase()) {
@@ -77,11 +87,31 @@ const emptyEmpForm = {
 };
 
 export const PayrollPage: React.FC = () => {
+  const [searchParams] = useSearchParams();
   const authProfile = useAppSelector((s) => s.auth.profile);
   const companyName = authProfile?.tenant?.company_name || 'SabaLink';
   const currency = 'Rp';
 
-  const [tab, setTab] = useState<PayrollTab>('monthly');
+  const hasAdminPayrollPermission = useMemo(() => {
+    if (!authProfile) return false;
+    if (authProfile.is_platform_admin) return true;
+    const role = (authProfile.role || '').toLowerCase();
+    if (role === 'admin' || role === 'kasir') return true;
+    const perms = authProfile.permissions || [];
+    return perms.some(
+      (p) =>
+        (p.code === 'finance' && (p.can_view || p.can_create || p.can_edit)) ||
+        (p.code === 'payroll' && (p.can_create || p.can_edit || p.can_delete)),
+    );
+  }, [authProfile]);
+
+  const requestedTab = searchParams.get('tab');
+  const [adminAccessDenied, setAdminAccessDenied] = useState(false);
+  const canShowAdmin = hasAdminPayrollPermission && !adminAccessDenied;
+
+  const [tab, setTab] = useState<PayrollTab>(() =>
+    requestedTab === 'my_slips' ? 'my_slips' : 'monthly',
+  );
   const [periodYm, setPeriodYm] = useState(currentPeriodYm());
   const [accounts, setAccounts] = useState<FinanceAccount[]>([]);
   const [overview, setOverview] = useState<PayrollOverviewResponse | null>(null);
@@ -124,32 +154,93 @@ export const PayrollPage: React.FC = () => {
     [accounts],
   );
 
+  useEffect(() => {
+    if (requestedTab === 'my_slips' || (authProfile && !canShowAdmin)) {
+      setTab('my_slips');
+    }
+  }, [requestedTab, authProfile, canShowAdmin]);
+
   const loadAll = async () => {
     setLoading(true);
     setErrMsg(null);
     try {
-      // Always load own paid slips (independent of finance module access)
-      api<PayrollRecordDto[]>('/api/payroll/my-slips')
-        .then((sl) => setMySlips(sl || []))
-        .catch(() => setMySlips([]));
+      // Always load own paid slips independently (available to every active logged-in user)
+      const mySlipsPromise = api<PayrollRecordDto[]>('/api/payroll/my-slips');
+
+      if (!hasAdminPayrollPermission) {
+        try {
+          const sl = await mySlipsPromise;
+          setMySlips(sl || []);
+        } catch (err: unknown) {
+          setMySlips([]);
+          setErrMsg(err instanceof Error ? err.message : 'Gagal memuat slip gaji');
+        }
+        if (authProfile) {
+          setTab('my_slips');
+        }
+        return;
+      }
+
       const sq = empSearch.trim() ? `&search=${encodeURIComponent(empSearch.trim())}` : '';
-      const [accs, ov, emps, users] = await Promise.all([
+      const [slRes, accsRes, ovRes, empsRes, usersRes] = await Promise.allSettled([
+        mySlipsPromise,
         api<FinanceAccount[]>('/api/finance/accounts'),
         api<PayrollOverviewResponse>(`/api/payroll/records?period_ym=${encodeURIComponent(periodYm)}`),
         api<EmployeeDto[]>(`/api/payroll/employees?status=${empStatusFilter}${sq}`),
-        api<LinkableUserDto[]>('/api/payroll/linkable-users').catch(() => [] as LinkableUserDto[]),
+        api<LinkableUserDto[]>('/api/payroll/linkable-users'),
       ]);
-      setAccounts(accs);
-      setOverview(ov);
-      setEmployees(emps);
-      setLinkableUsers(users);
-      if (!payForm.payment_account_id) {
-        const bank = accs.find((a) => a.active && !a.is_header && a.code === '1103') ||
-          accs.find((a) => a.active && !a.is_header && a.is_cash_bank);
-        if (bank) setPayForm((p) => ({ ...p, payment_account_id: String(bank.id) }));
+
+      let mySlipsOk = false;
+      if (slRes.status === 'fulfilled') {
+        mySlipsOk = true;
+        setMySlips(slRes.value || []);
+      } else {
+        setMySlips([]);
       }
-    } catch (err: unknown) {
-      setErrMsg(err instanceof Error ? err.message : 'Gagal memuat data penggajian');
+
+      const adminResults = [accsRes, ovRes, empsRes, usersRes];
+      const hasForbiddenAdmin = adminResults.some(
+        (r) => r.status === 'rejected' && isForbiddenOrModuleError(r.reason),
+      );
+      const nonForbiddenErrors = adminResults
+        .filter((r): r is PromiseRejectedResult => r.status === 'rejected' && !isForbiddenOrModuleError(r.reason))
+        .map((r) => (r.reason instanceof Error ? r.reason.message : 'Gagal memuat data penggajian'));
+
+      if (hasForbiddenAdmin) {
+        setAdminAccessDenied(true);
+        setAccounts([]);
+        setOverview(null);
+        setEmployees([]);
+        setLinkableUsers([]);
+        setTab('my_slips');
+        if (!mySlipsOk && slRes.status === 'rejected') {
+          setErrMsg(slRes.reason instanceof Error ? slRes.reason.message : 'Gagal memuat slip gaji');
+        } else if (nonForbiddenErrors.length > 0) {
+          setErrMsg(nonForbiddenErrors[0]);
+        }
+        return;
+      }
+
+      setAdminAccessDenied(false);
+      if (accsRes.status === 'fulfilled') {
+        const accs = accsRes.value;
+        setAccounts(accs);
+        if (!payForm.payment_account_id) {
+          const bank =
+            accs.find((a) => a.active && !a.is_header && a.code === '1103') ||
+            accs.find((a) => a.active && !a.is_header && a.is_cash_bank);
+          if (bank) setPayForm((p) => ({ ...p, payment_account_id: String(bank.id) }));
+        }
+      }
+      if (ovRes.status === 'fulfilled') setOverview(ovRes.value);
+      if (empsRes.status === 'fulfilled') setEmployees(empsRes.value);
+      if (usersRes.status === 'fulfilled') setLinkableUsers(usersRes.value);
+
+      if (nonForbiddenErrors.length > 0) {
+        setErrMsg(nonForbiddenErrors[0]);
+      } else if (!mySlipsOk && slRes.status === 'rejected') {
+        setErrMsg(slRes.reason instanceof Error ? slRes.reason.message : 'Gagal memuat slip gaji');
+      }
     } finally {
       setLoading(false);
     }
@@ -158,7 +249,7 @@ export const PayrollPage: React.FC = () => {
   useEffect(() => {
     loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [periodYm, empStatusFilter]);
+  }, [periodYm, empStatusFilter, hasAdminPayrollPermission]);
 
   const summary = overview?.summary;
 
@@ -210,37 +301,43 @@ export const PayrollPage: React.FC = () => {
     <div className="space-y-5">
       <div className="no-print">
         <PageHeader
-          title="Penggajian Karyawan (Payroll)"
-          subtitle="Kelola data karyawan, generate gaji bulanan anti-dobel, bayar otomatis ke COA 5104 Beban Gaji & cetak slip gaji."
+          title={canShowAdmin ? 'Penggajian Karyawan (Payroll)' : 'Slip Gaji Saya'}
+          subtitle={
+            canShowAdmin
+              ? 'Kelola data karyawan, generate gaji bulanan anti-dobel, bayar otomatis ke COA 5104 Beban Gaji & cetak slip gaji.'
+              : 'Lihat dan cetak riwayat slip gaji Anda yang sudah dibayarkan.'
+          }
           icon={<Users className="w-6 h-6 text-sky-400" />}
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex gap-1 bg-slate-900 p-1 rounded-xs border border-slate-800 text-xs">
-                <button
-                  onClick={() => setTab('monthly')}
-                  className={`px-3 py-1.5 rounded-xs font-medium cursor-pointer ${
-                    tab === 'monthly' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Penggajian Bulanan
-                </button>
-                <button
-                  onClick={() => setTab('employees')}
-                  className={`px-3 py-1.5 rounded-xs font-medium cursor-pointer ${
-                    tab === 'employees' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Data Karyawan &amp; Gaji
-                </button>
-                <button
-                  onClick={() => setTab('my_slips')}
-                  className={`px-3 py-1.5 rounded-xs font-medium cursor-pointer ${
-                    tab === 'my_slips' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Slip Gaji Saya
-                </button>
-              </div>
+              {canShowAdmin && (
+                <div className="flex gap-1 bg-slate-900 p-1 rounded-xs border border-slate-800 text-xs">
+                  <button
+                    onClick={() => setTab('monthly')}
+                    className={`px-3 py-1.5 rounded-xs font-medium cursor-pointer ${
+                      tab === 'monthly' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Penggajian Bulanan
+                  </button>
+                  <button
+                    onClick={() => setTab('employees')}
+                    className={`px-3 py-1.5 rounded-xs font-medium cursor-pointer ${
+                      tab === 'employees' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Data Karyawan &amp; Gaji
+                  </button>
+                  <button
+                    onClick={() => setTab('my_slips')}
+                    className={`px-3 py-1.5 rounded-xs font-medium cursor-pointer ${
+                      tab === 'my_slips' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Slip Gaji Saya
+                  </button>
+                </div>
+              )}
               <button
                 onClick={() => loadAll()}
                 disabled={loading}
@@ -256,32 +353,34 @@ export const PayrollPage: React.FC = () => {
       {errMsg && <AlertBanner variant="error" message={errMsg} onDismiss={() => setErrMsg(null)} />}
       {msg && <AlertBanner variant="info" message={msg} onDismiss={() => setMsg(null)} />}
 
-      {/* KPI Ringkas */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 no-print">
-        <StatCard
-          label="Karyawan Aktif"
-          value={`${summary?.active_employees || 0} orang`}
-          tone="sky"
-        />
-        <StatCard
-          label={`Total Draft (${periodYm})`}
-          value={formatCurrency(summary?.draft_total || 0, currency)}
-          tone="amber"
-        />
-        <StatCard
-          label={`Total Dibayar (${periodYm})`}
-          value={formatCurrency(summary?.paid_total || 0, currency)}
-          tone="emerald"
-        />
-        <StatCard
-          label="Total Beban Gaji Bulan Ini"
-          value={formatCurrency(summary?.total_expense_month || 0, currency)}
-          tone="sky"
-        />
-      </div>
+      {/* KPI Ringkas (khusus admin/keuangan) */}
+      {canShowAdmin && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 no-print">
+          <StatCard
+            label="Karyawan Aktif"
+            value={`${summary?.active_employees || 0} orang`}
+            tone="sky"
+          />
+          <StatCard
+            label={`Total Draft (${periodYm})`}
+            value={formatCurrency(summary?.draft_total || 0, currency)}
+            tone="amber"
+          />
+          <StatCard
+            label={`Total Dibayar (${periodYm})`}
+            value={formatCurrency(summary?.paid_total || 0, currency)}
+            tone="emerald"
+          />
+          <StatCard
+            label="Total Beban Gaji Bulan Ini"
+            value={formatCurrency(summary?.total_expense_month || 0, currency)}
+            tone="sky"
+          />
+        </div>
+      )}
 
       {/* TAB 1: PENGGAJIAN BULANAN */}
-      {tab === 'monthly' && (
+      {canShowAdmin && tab === 'monthly' && (
         <div className="space-y-4 no-print">
           <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2">
@@ -457,7 +556,7 @@ export const PayrollPage: React.FC = () => {
       )}
 
       {/* TAB 2: DATA KARYAWAN & GAJI */}
-      {tab === 'employees' && (
+      {canShowAdmin && tab === 'employees' && (
         <div className="space-y-4 no-print">
           <div className="bg-slate-900 border border-slate-800 rounded-xs p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
@@ -606,7 +705,7 @@ export const PayrollPage: React.FC = () => {
       )}
 
       {/* TAB 3: SLIP GAJI SAYA */}
-      {tab === 'my_slips' && (
+      {(!canShowAdmin || tab === 'my_slips') && (
         <div className="bg-slate-900 border border-slate-800 rounded-xs overflow-hidden no-print">
           <div className="p-4 border-b border-slate-800 flex items-center justify-between">
             <div>

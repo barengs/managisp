@@ -575,6 +575,12 @@ export const Layout: React.FC = () => {
                     </React.Fragment>
                   );
                 })}
+                {!visibleMenus.some((m) => m.code === 'payroll') && (
+                  <>
+                    {renderGroupHeader('Akun Saya', 'text-slate-500 pt-4')}
+                    {navLink('/payroll?tab=my_slips', 'Slip Gaji Saya', <FileText className="w-4 h-4" />)}
+                  </>
+                )}
               </>
             );
           })()}
@@ -697,13 +703,14 @@ export const Layout: React.FC = () => {
               const normalizedPath = routerId
                 ? location.pathname.replace(`/r/${routerId}`, '/r/:routerId')
                 : location.pathname;
+              const isSelfServicePayroll = normalizedPath === '/payroll';
               const fullNormalized = `${normalizedPath}${location.search}`;
               const matchedExact = allPerms.filter((m) => m.path_pattern === fullNormalized);
               const matched =
                 matchedExact.length > 0
                   ? matchedExact
                   : allPerms.filter((m) => m.path_pattern.split('?')[0] === normalizedPath);
-              if (matched.length > 0 && !matched.some((m) => m.can_view)) {
+              if (!isSelfServicePayroll && matched.length > 0 && !matched.some((m) => m.can_view)) {
                 return (
                   <div className="max-w-lg mx-auto mt-16 p-6 rounded-xs bg-rose-950/50 border border-rose-800 text-rose-200 space-y-2 text-center">
                     <h2 className="text-lg font-bold">Akses Ditolak (403)</h2>
