@@ -35,6 +35,11 @@ use crate::{
         unskip_recurring_expense_for_period, update_recurring_expense,
         CreateRecurringExpenseInput, UpdateRecurringExpenseInput,
     },
+    services::registration_fee_service::{
+        get_or_create_registration_fee_settings, record_registration_fee_for_secret,
+        update_registration_fee_settings, RecordRegistrationFeeInput,
+        UpdateRegistrationFeeSettingsInput,
+    },
     tenant_ctx::TenantAuth,
 };
 
@@ -185,6 +190,35 @@ pub struct UpdateCustomerDiscountPayload {
     pub end_period: Option<Option<String>>,
     pub max_cycles: Option<Option<i32>>,
     pub is_active: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct RegistrationFeeSettingsPayload {
+    pub is_enabled: bool,
+    pub default_fee: i64,
+    pub discount_type: String,
+    pub discount_value: i64,
+    pub max_discount_amount: Option<i64>,
+    pub promo_name: Option<String>,
+    pub promo_start_date: Option<String>,
+    pub promo_end_date: Option<String>,
+    pub revenue_account_code: Option<String>,
+    pub default_payment_account_id: Option<i32>,
+    pub notes: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ManualRegistrationFeePayload {
+    pub ppp_secret_id: i32,
+    pub fee_amount: Option<i64>,
+    pub discount_type: Option<String>,
+    pub discount_value: Option<i64>,
+    pub max_discount_amount: Option<i64>,
+    pub discount_reason: Option<String>,
+    pub payment_mode: Option<String>,
+    pub payment_account_id: Option<i32>,
+    pub entry_date: Option<String>,
     pub notes: Option<String>,
 }
 
@@ -1542,6 +1576,77 @@ async fn delete_customer_discount_handler(
     format::json(serde_json::json!({ "deleted": true }))
 }
 
+async fn get_registration_fee_settings_handler(
+    auth: TenantAuth,
+    State(ctx): State<AppContext>,
+) -> Result<Response> {
+    auth.require_active()?;
+    let st = get_or_create_registration_fee_settings(&ctx.db, auth.tenant_id()).await?;
+    format::json(st)
+}
+
+async fn put_registration_fee_settings_handler(
+    auth: TenantAuth,
+    State(ctx): State<AppContext>,
+    Json(body): Json<RegistrationFeeSettingsPayload>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let updated = update_registration_fee_settings(
+        &ctx.db,
+        auth.tenant_id(),
+        UpdateRegistrationFeeSettingsInput {
+            is_enabled: body.is_enabled,
+            default_fee: body.default_fee,
+            discount_type: body.discount_type,
+            discount_value: body.discount_value,
+            max_discount_amount: body.max_discount_amount,
+            promo_name: body.promo_name,
+            promo_start_date: body.promo_start_date,
+            promo_end_date: body.promo_end_date,
+            revenue_account_code: body.revenue_account_code,
+            default_payment_account_id: body.default_payment_account_id,
+            notes: body.notes.unwrap_or_default(),
+        },
+    )
+    .await?;
+    format::json(updated)
+}
+
+async fn post_manual_registration_fee_handler(
+    auth: TenantAuth,
+    Path(router_id): Path<i32>,
+    State(ctx): State<AppContext>,
+    Json(body): Json<ManualRegistrationFeePayload>,
+) -> Result<Response> {
+    auth.require_module("finance")?;
+    let _ = auth.find_router(&ctx.db, router_id).await?;
+    let secret = ppp_secrets::Entity::find_by_id(body.ppp_secret_id)
+        .filter(ppp_secrets::Column::RouterId.eq(router_id))
+        .one(&ctx.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let res = record_registration_fee_for_secret(
+        &ctx.db,
+        auth.tenant_id(),
+        router_id,
+        &secret,
+        RecordRegistrationFeeInput {
+            fee_amount: body.fee_amount,
+            discount_type: body.discount_type,
+            discount_value: body.discount_value,
+            max_discount_amount: body.max_discount_amount,
+            discount_reason: body.discount_reason,
+            payment_mode: body.payment_mode,
+            payment_account_id: body.payment_account_id,
+            entry_date: body.entry_date,
+            notes: body.notes,
+        },
+        &auth.user.username,
+    )
+    .await?;
+    format::json(res)
+}
+
 async fn list_finance_customers(
     auth: TenantAuth,
     Path(router_id): Path<i32>,
@@ -1892,6 +1997,14 @@ pub fn routes() -> Routes {
         .add(
             "/finance/customer-discounts/{id}/toggle",
             post(toggle_customer_discount_handler),
+        )
+        .add(
+            "/finance/registration-fee-settings",
+            get(get_registration_fee_settings_handler).put(put_registration_fee_settings_handler),
+        )
+        .add(
+            "/routers/{router_id}/finance/registration-fee",
+            post(post_manual_registration_fee_handler),
         )
         .add("/routers/{router_id}/finance/customers", get(list_finance_customers))
         .add("/routers/{router_id}/finance/customers/{secret_id}/tariff", put(update_customer_tariff))

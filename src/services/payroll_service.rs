@@ -1,0 +1,996 @@
+use chrono::Utc;
+use loco_rs::prelude::*;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
+    QueryOrder, Set, TransactionTrait,
+};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+
+use crate::{
+    models::{employees, finance_accounts, journal_entries, payroll_records},
+    services::{
+        finance_service::{
+            check_period_open, ensure_default_coa_for_tenant, get_account_by_code,
+            period_key_from_date, post_journal_in_txn, today_wib, void_journal_in_txn,
+            JournalLineInput, PostJournalRequest, CODE_EXP_SALARY,
+        },
+        recurring_service::validate_period_key,
+    },
+};
+
+pub fn compute_salary_totals(
+    base: i64,
+    transport: i64,
+    meal: i64,
+    position: i64,
+    overtime_bonus: i64,
+    deductions: i64,
+) -> (i64, i64) {
+    let gross = base
+        .max(0)
+        .saturating_add(transport.max(0))
+        .saturating_add(meal.max(0))
+        .saturating_add(position.max(0))
+        .saturating_add(overtime_bonus.max(0));
+    let net = gross.saturating_sub(deductions.max(0)).max(0);
+    (gross, net)
+}
+
+pub struct CreateEmployeeInput {
+    pub user_id: Option<i32>,
+    pub employee_code: String,
+    pub full_name: String,
+    pub position: String,
+    pub department: Option<String>,
+    pub phone: String,
+    pub bank_name: String,
+    pub bank_account_number: String,
+    pub bank_account_holder: String,
+    pub employment_status: String,
+    pub join_date: String,
+    pub base_salary: i64,
+    pub transport_allowance: i64,
+    pub meal_allowance: i64,
+    pub position_allowance: i64,
+    pub default_deduction: i64,
+    pub payment_account_id: Option<i32>,
+    pub notes: String,
+}
+
+pub struct UpdateEmployeeInput {
+    pub user_id: Option<Option<i32>>,
+    pub employee_code: Option<String>,
+    pub full_name: Option<String>,
+    pub position: Option<String>,
+    pub department: Option<Option<String>>,
+    pub phone: Option<String>,
+    pub bank_name: Option<String>,
+    pub bank_account_number: Option<String>,
+    pub bank_account_holder: Option<String>,
+    pub employment_status: Option<String>,
+    pub join_date: Option<String>,
+    pub base_salary: Option<i64>,
+    pub transport_allowance: Option<i64>,
+    pub meal_allowance: Option<i64>,
+    pub position_allowance: Option<i64>,
+    pub default_deduction: Option<i64>,
+    pub payment_account_id: Option<Option<i32>>,
+    pub notes: Option<String>,
+}
+
+pub async fn list_employees(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    status_filter: Option<&str>,
+    search: Option<&str>,
+) -> Result<Vec<employees::Model>> {
+    let mut q = employees::Entity::find()
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .order_by_asc(employees::Column::FullName)
+        .order_by_asc(employees::Column::Id);
+    if let Some(st) = status_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+    {
+        q = q.filter(employees::Column::EmploymentStatus.eq(st));
+    }
+    let rows = q.all(db).await?;
+    let sq = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    Ok(rows
+        .into_iter()
+        .filter(|e| {
+            let Some(ref q) = sq else {
+                return true;
+            };
+            e.full_name.to_lowercase().contains(q)
+                || e.employee_code.to_lowercase().contains(q)
+                || e.position.to_lowercase().contains(q)
+                || e.department.as_deref().unwrap_or("").to_lowercase().contains(q)
+                || e.phone.to_lowercase().contains(q)
+        })
+        .collect())
+}
+
+pub async fn create_employee(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    input: CreateEmployeeInput,
+) -> Result<employees::Model> {
+    let code = input.employee_code.trim().to_uppercase();
+    let name = input.full_name.trim();
+    if code.is_empty() {
+        return Err(Error::BadRequest("Kode / NIK karyawan wajib diisi".into()));
+    }
+    if name.is_empty() {
+        return Err(Error::BadRequest("Nama lengkap karyawan wajib diisi".into()));
+    }
+    let dup = employees::Entity::find()
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .filter(employees::Column::EmployeeCode.eq(&code))
+        .one(db)
+        .await?;
+    if dup.is_some() {
+        return Err(Error::BadRequest(format!(
+            "Kode karyawan '{code}' sudah terdaftar"
+        )));
+    }
+    let status = if input.employment_status.trim().eq_ignore_ascii_case("inactive") {
+        "inactive".to_string()
+    } else {
+        "active".to_string()
+    };
+    if let Some(pid) = input.payment_account_id {
+        let acc = finance_accounts::Entity::find_by_id(pid)
+            .filter(finance_accounts::Column::TenantId.eq(tenant_id))
+            .one(db)
+            .await?;
+        if acc.is_none() {
+            return Err(Error::BadRequest("Akun kas/bank default tidak ditemukan".into()));
+        }
+    }
+    let now = Utc::now().fixed_offset();
+    let created = employees::ActiveModel {
+        tenant_id: Set(tenant_id),
+        user_id: Set(input.user_id),
+        employee_code: Set(code),
+        full_name: Set(name.to_string()),
+        position: Set(if input.position.trim().is_empty() {
+            "Teknisi".into()
+        } else {
+            input.position.trim().to_string()
+        }),
+        department: Set(input.department.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())),
+        phone: Set(input.phone.trim().to_string()),
+        bank_name: Set(input.bank_name.trim().to_string()),
+        bank_account_number: Set(input.bank_account_number.trim().to_string()),
+        bank_account_holder: Set(input.bank_account_holder.trim().to_string()),
+        employment_status: Set(status),
+        join_date: Set(input.join_date.trim().to_string()),
+        base_salary: Set(input.base_salary.max(0)),
+        transport_allowance: Set(input.transport_allowance.max(0)),
+        meal_allowance: Set(input.meal_allowance.max(0)),
+        position_allowance: Set(input.position_allowance.max(0)),
+        default_deduction: Set(input.default_deduction.max(0)),
+        payment_account_id: Set(input.payment_account_id),
+        notes: Set(input.notes.trim().to_string()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(db)
+    .await?;
+    Ok(created)
+}
+
+pub async fn update_employee(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    id: i32,
+    input: UpdateEmployeeInput,
+) -> Result<employees::Model> {
+    let existing = employees::Entity::find_by_id(id)
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .one(db)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    if let Some(ref raw_code) = input.employee_code {
+        let code = raw_code.trim().to_uppercase();
+        if !code.is_empty() && code != existing.employee_code {
+            let dup = employees::Entity::find()
+                .filter(employees::Column::TenantId.eq(tenant_id))
+                .filter(employees::Column::EmployeeCode.eq(&code))
+                .one(db)
+                .await?;
+            if dup.is_some() {
+                return Err(Error::BadRequest(format!(
+                    "Kode karyawan '{code}' sudah digunakan"
+                )));
+            }
+        }
+    }
+
+    if let Some(Some(pid)) = input.payment_account_id {
+        let acc = finance_accounts::Entity::find_by_id(pid)
+            .filter(finance_accounts::Column::TenantId.eq(tenant_id))
+            .one(db)
+            .await?;
+        if acc.is_none() {
+            return Err(Error::BadRequest("Akun kas/bank default tidak ditemukan".into()));
+        }
+    }
+
+    let mut am: employees::ActiveModel = existing.into_active_model();
+    if let Some(u) = input.user_id {
+        am.user_id = Set(u);
+    }
+    if let Some(c) = input.employee_code.map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty()) {
+        am.employee_code = Set(c);
+    }
+    if let Some(n) = input.full_name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        am.full_name = Set(n);
+    }
+    if let Some(p) = input.position.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        am.position = Set(p);
+    }
+    if let Some(d) = input.department {
+        am.department = Set(d.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+    }
+    if let Some(ph) = input.phone {
+        am.phone = Set(ph.trim().to_string());
+    }
+    if let Some(bn) = input.bank_name {
+        am.bank_name = Set(bn.trim().to_string());
+    }
+    if let Some(ba) = input.bank_account_number {
+        am.bank_account_number = Set(ba.trim().to_string());
+    }
+    if let Some(bh) = input.bank_account_holder {
+        am.bank_account_holder = Set(bh.trim().to_string());
+    }
+    if let Some(st) = input.employment_status {
+        am.employment_status = Set(if st.trim().eq_ignore_ascii_case("inactive") {
+            "inactive".into()
+        } else {
+            "active".into()
+        });
+    }
+    if let Some(jd) = input.join_date {
+        am.join_date = Set(jd.trim().to_string());
+    }
+    if let Some(v) = input.base_salary {
+        am.base_salary = Set(v.max(0));
+    }
+    if let Some(v) = input.transport_allowance {
+        am.transport_allowance = Set(v.max(0));
+    }
+    if let Some(v) = input.meal_allowance {
+        am.meal_allowance = Set(v.max(0));
+    }
+    if let Some(v) = input.position_allowance {
+        am.position_allowance = Set(v.max(0));
+    }
+    if let Some(v) = input.default_deduction {
+        am.default_deduction = Set(v.max(0));
+    }
+    if let Some(pid) = input.payment_account_id {
+        am.payment_account_id = Set(pid);
+    }
+    if let Some(notes) = input.notes {
+        am.notes = Set(notes.trim().to_string());
+    }
+    am.updated_at = Set(Utc::now().fixed_offset());
+    Ok(am.update(db).await?)
+}
+
+pub async fn toggle_employee_status(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    id: i32,
+) -> Result<employees::Model> {
+    let existing = employees::Entity::find_by_id(id)
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .one(db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let next = if existing.employment_status == "active" {
+        "inactive"
+    } else {
+        "active"
+    };
+    let mut am: employees::ActiveModel = existing.into_active_model();
+    am.employment_status = Set(next.to_string());
+    am.updated_at = Set(Utc::now().fixed_offset());
+    Ok(am.update(db).await?)
+}
+
+pub async fn delete_employee(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    id: i32,
+) -> Result<()> {
+    let existing = employees::Entity::find_by_id(id)
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .one(db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let paid_cnt = payroll_records::Entity::find()
+        .filter(payroll_records::Column::TenantId.eq(tenant_id))
+        .filter(payroll_records::Column::EmployeeId.eq(existing.id))
+        .filter(payroll_records::Column::Status.eq("paid"))
+        .count(db)
+        .await?;
+    if paid_cnt > 0 {
+        return Err(Error::BadRequest(
+            "Karyawan sudah memiliki riwayat payroll dibayar dan tidak dapat dihapus. Ubah status menjadi Nonaktif.".into(),
+        ));
+    }
+    // Clean up any draft/void records first so FK Restrict succeeds cleanly
+    payroll_records::Entity::delete_many()
+        .filter(payroll_records::Column::TenantId.eq(tenant_id))
+        .filter(payroll_records::Column::EmployeeId.eq(existing.id))
+        .exec(db)
+        .await?;
+    employees::Entity::delete_by_id(existing.id).exec(db).await?;
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct PayrollRecordDto {
+    pub id: i32,
+    pub employee_id: i32,
+    pub employee_code: String,
+    pub full_name: String,
+    pub position: String,
+    pub department: Option<String>,
+    pub bank_name: String,
+    pub bank_account_number: String,
+    pub bank_account_holder: String,
+    pub period_ym: String,
+    pub base_salary: i64,
+    pub transport_allowance: i64,
+    pub meal_allowance: i64,
+    pub position_allowance: i64,
+    pub overtime_bonus: i64,
+    pub deductions_total: i64,
+    pub gross_salary: i64,
+    pub net_salary: i64,
+    pub status: String,
+    pub paid_at: Option<String>,
+    pub payment_account_id: Option<i32>,
+    pub payment_account_code: Option<String>,
+    pub payment_account_name: Option<String>,
+    pub journal_entry_id: Option<i32>,
+    pub journal_entry_number: Option<String>,
+    pub notes: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PayrollSummaryDto {
+    pub period_ym: String,
+    pub active_employees: usize,
+    pub draft_count: usize,
+    pub draft_total: i64,
+    pub paid_count: usize,
+    pub paid_total: i64,
+    pub void_count: usize,
+    pub total_expense_month: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PayrollOverviewResponse {
+    pub period_ym: String,
+    pub summary: PayrollSummaryDto,
+    pub records: Vec<PayrollRecordDto>,
+}
+
+pub async fn get_payroll_overview(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    period_ym: &str,
+) -> Result<PayrollOverviewResponse> {
+    let pk = validate_period_key(period_ym)?;
+    let emps = employees::Entity::find()
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .all(db)
+        .await?;
+    let active_employees = emps
+        .iter()
+        .filter(|e| e.employment_status == "active")
+        .count();
+    let emp_map: HashMap<i32, employees::Model> =
+        emps.into_iter().map(|e| (e.id, e)).collect();
+
+    let recs = payroll_records::Entity::find()
+        .filter(payroll_records::Column::TenantId.eq(tenant_id))
+        .filter(payroll_records::Column::PeriodYm.eq(&pk))
+        .order_by_asc(payroll_records::Column::Id)
+        .all(db)
+        .await?;
+
+    let acc_map: HashMap<i32, finance_accounts::Model> = finance_accounts::Entity::find()
+        .filter(finance_accounts::Column::TenantId.eq(tenant_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|a| (a.id, a))
+        .collect();
+
+    let jrn_ids: Vec<i32> = recs.iter().filter_map(|r| r.journal_entry_id).collect();
+    let jrn_map: HashMap<i32, String> = if jrn_ids.is_empty() {
+        HashMap::new()
+    } else {
+        journal_entries::Entity::find()
+            .filter(journal_entries::Column::TenantId.eq(tenant_id))
+            .filter(journal_entries::Column::Id.is_in(jrn_ids))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|j| (j.id, j.entry_number))
+            .collect()
+    };
+
+    let mut draft_count = 0usize;
+    let mut draft_total = 0i64;
+    let mut paid_count = 0usize;
+    let mut paid_total = 0i64;
+    let mut void_count = 0usize;
+
+    let mut records = Vec::with_capacity(recs.len());
+    for r in recs {
+        match r.status.as_str() {
+            "draft" => {
+                draft_count += 1;
+                draft_total += r.net_salary;
+            }
+            "paid" => {
+                paid_count += 1;
+                paid_total += r.net_salary;
+            }
+            "void" => void_count += 1,
+            _ => {}
+        }
+        let emp = emp_map.get(&r.employee_id);
+        let pay_acc = r.payment_account_id.and_then(|aid| acc_map.get(&aid));
+        records.push(PayrollRecordDto {
+            id: r.id,
+            employee_id: r.employee_id,
+            employee_code: emp.map(|e| e.employee_code.clone()).unwrap_or_default(),
+            full_name: emp.map(|e| e.full_name.clone()).unwrap_or_default(),
+            position: emp.map(|e| e.position.clone()).unwrap_or_default(),
+            department: emp.and_then(|e| e.department.clone()),
+            bank_name: emp.map(|e| e.bank_name.clone()).unwrap_or_default(),
+            bank_account_number: emp.map(|e| e.bank_account_number.clone()).unwrap_or_default(),
+            bank_account_holder: emp.map(|e| e.bank_account_holder.clone()).unwrap_or_default(),
+            period_ym: r.period_ym,
+            base_salary: r.base_salary,
+            transport_allowance: r.transport_allowance,
+            meal_allowance: r.meal_allowance,
+            position_allowance: r.position_allowance,
+            overtime_bonus: r.overtime_bonus,
+            deductions_total: r.deductions_total,
+            gross_salary: r.gross_salary,
+            net_salary: r.net_salary,
+            status: r.status,
+            paid_at: r.paid_at.map(|d| d.to_rfc3339()),
+            payment_account_id: r.payment_account_id,
+            payment_account_code: pay_acc.map(|a| a.code.clone()),
+            payment_account_name: pay_acc.map(|a| a.name.clone()),
+            journal_entry_id: r.journal_entry_id,
+            journal_entry_number: r.journal_entry_id.and_then(|jid| jrn_map.get(&jid).cloned()),
+            notes: r.notes,
+        });
+    }
+
+    Ok(PayrollOverviewResponse {
+        period_ym: pk.clone(),
+        summary: PayrollSummaryDto {
+            period_ym: pk,
+            active_employees,
+            draft_count,
+            draft_total,
+            paid_count,
+            paid_total,
+            void_count,
+            total_expense_month: draft_total + paid_total,
+        },
+        records,
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct GeneratePayrollReport {
+    pub period_ym: String,
+    pub created_count: usize,
+    pub skipped_count: usize,
+}
+
+pub async fn generate_payroll(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    period_ym: &str,
+) -> Result<GeneratePayrollReport> {
+    let pk = validate_period_key(period_ym)?;
+    let txn = db.begin().await?;
+    check_period_open(&txn, tenant_id, &pk).await?;
+
+    let active_emps = employees::Entity::find()
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .filter(employees::Column::EmploymentStatus.eq("active"))
+        .order_by_asc(employees::Column::Id)
+        .all(&txn)
+        .await?;
+
+    let existing_active: HashSet<i32> = payroll_records::Entity::find()
+        .filter(payroll_records::Column::TenantId.eq(tenant_id))
+        .filter(payroll_records::Column::PeriodYm.eq(&pk))
+        .filter(payroll_records::Column::Status.ne("void"))
+        .all(&txn)
+        .await?
+        .into_iter()
+        .map(|r| r.employee_id)
+        .collect();
+
+    let now = Utc::now().fixed_offset();
+    let mut created_count = 0usize;
+    let mut skipped_count = 0usize;
+
+    for e in active_emps {
+        if existing_active.contains(&e.id) {
+            skipped_count += 1;
+            continue;
+        }
+        let (gross, net) = compute_salary_totals(
+            e.base_salary,
+            e.transport_allowance,
+            e.meal_allowance,
+            e.position_allowance,
+            0,
+            e.default_deduction,
+        );
+        payroll_records::ActiveModel {
+            tenant_id: Set(tenant_id),
+            employee_id: Set(e.id),
+            period_ym: Set(pk.clone()),
+            base_salary: Set(e.base_salary),
+            transport_allowance: Set(e.transport_allowance),
+            meal_allowance: Set(e.meal_allowance),
+            position_allowance: Set(e.position_allowance),
+            overtime_bonus: Set(0),
+            deductions_total: Set(e.default_deduction),
+            gross_salary: Set(gross),
+            net_salary: Set(net),
+            status: Set("draft".to_string()),
+            paid_at: Set(None),
+            payment_account_id: Set(e.payment_account_id),
+            journal_entry_id: Set(None),
+            notes: Set(String::new()),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&txn)
+        .await?;
+        created_count += 1;
+    }
+
+    txn.commit().await?;
+    Ok(GeneratePayrollReport {
+        period_ym: pk,
+        created_count,
+        skipped_count,
+    })
+}
+
+pub async fn update_payroll_draft(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    id: i32,
+    overtime_bonus: Option<i64>,
+    deductions_total: Option<i64>,
+    notes: Option<String>,
+) -> Result<payroll_records::Model> {
+    let existing = payroll_records::Entity::find_by_id(id)
+        .filter(payroll_records::Column::TenantId.eq(tenant_id))
+        .one(db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if existing.status != "draft" {
+        return Err(Error::BadRequest(
+            "Hanya payroll berstatus draft yang dapat diubah".into(),
+        ));
+    }
+    let next_ot = overtime_bonus.unwrap_or(existing.overtime_bonus).max(0);
+    let next_ded = deductions_total.unwrap_or(existing.deductions_total).max(0);
+    let (gross, net) = compute_salary_totals(
+        existing.base_salary,
+        existing.transport_allowance,
+        existing.meal_allowance,
+        existing.position_allowance,
+        next_ot,
+        next_ded,
+    );
+    let mut am: payroll_records::ActiveModel = existing.into_active_model();
+    am.overtime_bonus = Set(next_ot);
+    am.deductions_total = Set(next_ded);
+    am.gross_salary = Set(gross);
+    am.net_salary = Set(net);
+    if let Some(n) = notes {
+        am.notes = Set(n.trim().to_string());
+    }
+    am.updated_at = Set(Utc::now().fixed_offset());
+    Ok(am.update(db).await?)
+}
+
+#[derive(Debug, Serialize)]
+pub struct PayPayrollResult {
+    pub record: payroll_records::Model,
+    pub journal_entry_number: Option<String>,
+}
+
+pub async fn pay_payroll(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    id: i32,
+    payment_account_id: Option<i32>,
+    paid_date_opt: Option<String>,
+    paid_by: &str,
+) -> Result<PayPayrollResult> {
+    ensure_default_coa_for_tenant(db, tenant_id).await?;
+    let txn = db.begin().await?;
+    let rec = payroll_records::Entity::find_by_id(id)
+        .filter(payroll_records::Column::TenantId.eq(tenant_id))
+        .one(&txn)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if rec.status != "draft" {
+        return Err(Error::BadRequest(format!(
+            "Payroll sudah berstatus '{}', tidak dapat dibayar ulang",
+            rec.status
+        )));
+    }
+    if rec.net_salary <= 0 {
+        return Err(Error::BadRequest(
+            "Gaji bersih (net salary) harus lebih dari Rp 0 untuk dibayarkan".into(),
+        ));
+    }
+
+    check_period_open(&txn, tenant_id, &rec.period_ym).await?;
+    let paid_date = paid_date_opt
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| today_wib().format("%Y-%m-%d").to_string());
+    let entry_period = period_key_from_date(&paid_date)?;
+    check_period_open(&txn, tenant_id, &entry_period).await?;
+
+    let cash_acc_id = match payment_account_id.or(rec.payment_account_id) {
+        Some(aid) => {
+            let acc = finance_accounts::Entity::find_by_id(aid)
+                .filter(finance_accounts::Column::TenantId.eq(tenant_id))
+                .one(&txn)
+                .await?
+                .ok_or_else(|| Error::BadRequest("Akun kas/bank pembayaran tidak ditemukan".into()))?;
+            if acc.is_header {
+                return Err(Error::BadRequest("Akun kas/bank tidak boleh akun header".into()));
+            }
+            acc.id
+        }
+        None => get_account_by_code(&txn, tenant_id, "1103").await?.id,
+    };
+
+    let salary_acc = get_account_by_code(&txn, tenant_id, CODE_EXP_SALARY).await?;
+    let emp = employees::Entity::find_by_id(rec.employee_id)
+        .filter(employees::Column::TenantId.eq(tenant_id))
+        .one(&txn)
+        .await?;
+    let emp_label = emp
+        .as_ref()
+        .map(|e| format!("{} ({})", e.full_name, e.employee_code))
+        .unwrap_or_else(|| format!("Karyawan #{}", rec.employee_id));
+
+    let desc = format!("Pembayaran gaji {} periode {}", emp_label, rec.period_ym);
+    let jrn = post_journal_in_txn(
+        &txn,
+        PostJournalRequest {
+            tenant_id,
+            router_id: None,
+            entry_date: paid_date,
+            description: desc.clone(),
+            source_type: "payroll".to_string(),
+            source_id: Some(rec.id),
+            transaction_type_code: Some("GAJI".to_string()),
+            attachment_filename: None,
+            created_by: paid_by.to_string(),
+            lines: vec![
+                JournalLineInput {
+                    account_id: salary_acc.id,
+                    debit: rec.net_salary,
+                    credit: 0,
+                    memo: desc.clone(),
+                },
+                JournalLineInput {
+                    account_id: cash_acc_id,
+                    debit: 0,
+                    credit: rec.net_salary,
+                    memo: desc,
+                },
+            ],
+        },
+    )
+    .await?;
+
+    let now = Utc::now().fixed_offset();
+    let mut am: payroll_records::ActiveModel = rec.into_active_model();
+    am.status = Set("paid".to_string());
+    am.paid_at = Set(Some(now));
+    am.payment_account_id = Set(Some(cash_acc_id));
+    am.journal_entry_id = Set(Some(jrn.id));
+    am.updated_at = Set(now);
+    let updated = am.update(&txn).await?;
+
+    txn.commit().await?;
+    Ok(PayPayrollResult {
+        record: updated,
+        journal_entry_number: Some(jrn.entry_number),
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct BatchPayPayrollResult {
+    pub period_ym: String,
+    pub paid_count: usize,
+    pub total_paid: i64,
+    pub skipped_count: usize,
+}
+
+pub async fn pay_payroll_batch(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    period_ym: &str,
+    payment_account_id: Option<i32>,
+    paid_date_opt: Option<String>,
+    paid_by: &str,
+) -> Result<BatchPayPayrollResult> {
+    let pk = validate_period_key(period_ym)?;
+    let drafts = payroll_records::Entity::find()
+        .filter(payroll_records::Column::TenantId.eq(tenant_id))
+        .filter(payroll_records::Column::PeriodYm.eq(&pk))
+        .filter(payroll_records::Column::Status.eq("draft"))
+        .order_by_asc(payroll_records::Column::Id)
+        .all(db)
+        .await?;
+
+    let mut paid_count = 0usize;
+    let mut total_paid = 0i64;
+    let mut skipped_count = 0usize;
+
+    for d in drafts {
+        if d.net_salary <= 0 {
+            skipped_count += 1;
+            continue;
+        }
+        let res = pay_payroll(
+            db,
+            tenant_id,
+            d.id,
+            payment_account_id,
+            paid_date_opt.clone(),
+            paid_by,
+        )
+        .await?;
+        paid_count += 1;
+        total_paid += res.record.net_salary;
+    }
+
+    Ok(BatchPayPayrollResult {
+        period_ym: pk,
+        paid_count,
+        total_paid,
+        skipped_count,
+    })
+}
+
+pub async fn void_payroll(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    id: i32,
+    voided_by: &str,
+    reason: &str,
+) -> Result<payroll_records::Model> {
+    let txn = db.begin().await?;
+    let rec = payroll_records::Entity::find_by_id(id)
+        .filter(payroll_records::Column::TenantId.eq(tenant_id))
+        .one(&txn)
+        .await?
+        .ok_or(Error::NotFound)?;
+
+    if rec.status == "void" {
+        return Err(Error::BadRequest("Payroll sudah berstatus void".into()));
+    }
+
+    if rec.status == "paid" {
+        check_period_open(&txn, tenant_id, &rec.period_ym).await?;
+        if let Some(jid) = rec.journal_entry_id {
+            void_journal_in_txn(
+                &txn,
+                tenant_id,
+                jid,
+                voided_by,
+                &format!(
+                    "Void payroll #{} ({})",
+                    rec.id,
+                    if reason.trim().is_empty() { "Koreksi" } else { reason.trim() }
+                ),
+            )
+            .await?;
+        }
+    }
+
+    let mut am: payroll_records::ActiveModel = rec.into_active_model();
+    am.status = Set("void".to_string());
+    am.updated_at = Set(Utc::now().fixed_offset());
+    if !reason.trim().is_empty() {
+        let cur = am.notes.as_ref().clone();
+        am.notes = Set(if cur.is_empty() {
+            format!("VOID: {}", reason.trim())
+        } else {
+            format!("{cur} | VOID: {}", reason.trim())
+        });
+    }
+    let updated = am.update(&txn).await?;
+    txn.commit().await?;
+    Ok(updated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{accounting_periods, journal_lines, tenants};
+    use migration::{Migrator, MigratorTrait};
+    use sea_orm::Database;
+
+    async fn setup_db() -> (DatabaseConnection, i32) {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        Migrator::up(&db, None).await.unwrap();
+        let now = Utc::now().fixed_offset();
+        for (tid, code) in [(1, "t1"), (2, "t2")] {
+            if tenants::Entity::find_by_id(tid).one(&db).await.unwrap().is_none() {
+                tenants::ActiveModel {
+                    id: Set(tid),
+                    company_code: Set(code.into()),
+                    company_name: Set(format!("ISP {tid}")),
+                    status: Set("active".into()),
+                    created_at: Set(now),
+                    updated_at: Set(now),
+                    ..Default::default()
+                }
+                .insert(&db)
+                .await
+                .unwrap();
+            }
+        }
+        ensure_default_coa_for_tenant(&db, 1).await.unwrap();
+        let bank_id = finance_accounts::Entity::find()
+            .filter(finance_accounts::Column::TenantId.eq(1))
+            .filter(finance_accounts::Column::Code.eq("1103"))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        (db, bank_id)
+    }
+
+    #[tokio::test]
+    async fn full_payroll_lifecycle_anti_dup_coa_5104_period_lock_void_reversal_and_tenant_isolation() {
+        let (db, bank_id) = setup_db().await;
+
+        let e1 = create_employee(
+            &db,
+            1,
+            CreateEmployeeInput {
+                user_id: None,
+                employee_code: "EMP-001".into(),
+                full_name: "Andi Teknisi".into(),
+                position: "Teknisi".into(),
+                department: Some("Lapangan".into()),
+                phone: "0812345".into(),
+                bank_name: "BRI".into(),
+                bank_account_number: "1234567890".into(),
+                bank_account_holder: "Andi".into(),
+                employment_status: "active".into(),
+                join_date: "2026-01-01".into(),
+                base_salary: 2_500_000,
+                transport_allowance: 300_000,
+                meal_allowance: 200_000,
+                position_allowance: 0,
+                default_deduction: 100_000,
+                payment_account_id: Some(bank_id),
+                notes: "".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Tenant 2 isolation
+        assert!(list_employees(&db, 2, None, None).await.unwrap().is_empty());
+        assert!(delete_employee(&db, 2, e1.id).await.is_err());
+
+        // Generate payroll idempotently
+        let g1 = generate_payroll(&db, 1, "2027-01").await.unwrap();
+        assert_eq!((g1.created_count, g1.skipped_count), (1, 0));
+        let g2 = generate_payroll(&db, 1, "2027-01").await.unwrap();
+        assert_eq!((g2.created_count, g2.skipped_count), (0, 1));
+
+        // Update draft (add overtime 250k)
+        let ov = get_payroll_overview(&db, 1, "2027-01").await.unwrap();
+        let rec_id = ov.records[0].id;
+        assert_eq!(ov.records[0].net_salary, 2_900_000);
+        let upd = update_payroll_draft(&db, 1, rec_id, Some(250_000), Some(150_000), Some("Lembur gangguan".into()))
+            .await
+            .unwrap();
+        assert_eq!(upd.gross_salary, 3_250_000);
+        assert_eq!(upd.net_salary, 3_100_000);
+
+        // Pay payroll -> balanced journal Dr 5104 / Cr 1103
+        let paid = pay_payroll(&db, 1, rec_id, Some(bank_id), Some("2027-01-25".into()), "admin")
+            .await
+            .unwrap();
+        assert_eq!(paid.record.status, "paid");
+        let jid = paid.record.journal_entry_id.unwrap();
+        let jlines = journal_lines::Entity::find()
+            .filter(journal_lines::Column::JournalEntryId.eq(jid))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(jlines.iter().map(|l| l.debit).sum::<i64>(), 3_100_000);
+        assert_eq!(jlines.iter().map(|l| l.credit).sum::<i64>(), 3_100_000);
+        let salary_acc_id = finance_accounts::Entity::find()
+            .filter(finance_accounts::Column::TenantId.eq(1))
+            .filter(finance_accounts::Column::Code.eq(CODE_EXP_SALARY))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        assert!(jlines.iter().any(|l| l.account_id == salary_acc_id && l.debit == 3_100_000));
+
+        // Cannot delete employee with paid payroll
+        assert!(delete_employee(&db, 1, e1.id).await.is_err());
+
+        // Cannot pay twice
+        assert!(pay_payroll(&db, 1, rec_id, Some(bank_id), None, "admin").await.is_err());
+
+        // Void paid payroll -> creates reversal journal!
+        let voided = void_payroll(&db, 1, rec_id, "admin", "Salah nominal").await.unwrap();
+        assert_eq!(voided.status, "void");
+        let rev = journal_entries::Entity::find()
+            .filter(journal_entries::Column::ReversedEntryId.eq(jid))
+            .one(&db)
+            .await
+            .unwrap();
+        assert!(rev.is_some());
+
+        // After voiding, partial unique index allows re-generating for same month!
+        let g3 = generate_payroll(&db, 1, "2027-01").await.unwrap();
+        assert_eq!(g3.created_count, 1);
+
+        // Closed period blocks payroll generation & payment
+        accounting_periods::ActiveModel {
+            tenant_id: Set(1),
+            period_key: Set("2026-12".into()),
+            is_closed: Set(true),
+            closed_by: Set(Some("admin".into())),
+            closed_at: Set(Some(Utc::now().fixed_offset())),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        assert!(generate_payroll(&db, 1, "2026-12").await.is_err());
+    }
+}

@@ -111,6 +111,11 @@ const SOURCE_LABELS: Record<string, string> = {
   ppp_payment: 'Pembayaran PPPoE',
   saldo_auto_deduct: 'Auto Potong Saldo',
   hotspot_sale: 'Rekap Voucher Hotspot',
+  recurring_expense: 'Beban Berulang',
+  prepaid_initial: 'Bayar di Muka (1105)',
+  prepaid_amortization: 'Amortisasi Prepaid',
+  registration_fee: 'Biaya Pendaftaran',
+  payroll: 'Penggajian (Payroll)',
   reversal: 'Jurnal Pembalik',
   custom: 'Jurnal Manual',
 };

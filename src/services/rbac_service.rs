@@ -183,6 +183,7 @@ fn default_menus() -> &'static [(&'static str, &'static str, &'static str, &'sta
         ("vlans", "Monitoring VLAN", "Manajemen", "/vlans", "Network", 30),
         ("finance", "Transaksi Keuangan", "Manajemen", "/finance", "Wallet", 40),
         ("finance_reports", "Laporan Keuangan", "Manajemen", "/finance/reports", "BarChart3", 45),
+        ("payroll", "Penggajian", "Manajemen", "/payroll", "Users", 48),
         ("rbac", "User, Menu & Role Matrix", "Manajemen", "/rbac", "UserCog", 50),
         ("notifications", "Setting WA & Telegram", "Manajemen", "/notifications", "MessageSquare", 55),
         ("subscription", "Langganan & Paket", "Manajemen", "/subscription", "CreditCard", 58),
@@ -215,7 +216,7 @@ fn preset_allow(role_slug: &str, menu_code: &str) -> (bool, bool, bool, bool) {
                 (true, false, false, false)
             }
             "finance" | "finance_types" | "finance_coa" | "finance_mapping" | "r_finance"
-            | "r_quick_print" | "r_vouchers" => (true, true, true, false),
+            | "payroll" | "r_quick_print" | "r_vouchers" => (true, true, true, false),
             _ => (false, false, false, false),
         },
         "noc" => match menu_code {

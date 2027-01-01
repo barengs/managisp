@@ -45,11 +45,12 @@ import {
 import { CustomerDiscountModal, formatDiscountBadgeText } from '../components/CustomerDiscountModal';
 import { CustomerDiscountsTab } from '../components/CustomerDiscountsTab';
 import { RecurringExpensesTab } from '../components/RecurringExpensesTab';
+import { RegistrationFeeSettingsTab } from '../components/RegistrationFeeSettingsTab';
 import { useAppDispatch, useAppSelector } from '../store';
 import { fetchFinanceOverview } from '../store/financeSlice';
 import { fetchRouters, setSelectedRouterId } from '../store/routersSlice';
 
-type FinanceTab = 'customers' | 'invoices' | 'discounts' | 'journal' | 'recurring';
+type FinanceTab = 'customers' | 'invoices' | 'discounts' | 'registration' | 'journal' | 'recurring';
 
 const MANUAL_JOURNAL_SOURCES = new Set([
   'manual_income',
@@ -76,6 +77,11 @@ const JOURNAL_SOURCE_LABELS: Record<string, string> = {
   ppp_payment: 'Pembayaran PPPoE',
   saldo_auto_deduct: 'Auto Potong Saldo',
   hotspot_sale: 'Voucher Hotspot',
+  recurring_expense: 'Beban Berulang',
+  prepaid_initial: 'Bayar di Muka (1105)',
+  prepaid_amortization: 'Amortisasi Prepaid',
+  registration_fee: 'Biaya Pendaftaran',
+  payroll: 'Penggajian (Payroll)',
   reversal: 'Jurnal Pembalik',
   custom: 'Jurnal Manual',
 };
@@ -563,6 +569,7 @@ export const FinancePage: React.FC = () => {
                   ['customers', 'Pelanggan & Tunggakan'],
                   ['invoices', 'Invoice & Bayar'],
                   ['discounts', 'Diskon Pelanggan'],
+                  ['registration', 'Biaya Pendaftaran'],
                   ['journal', 'Transaksi & Kas'],
                   ['recurring', 'Beban Berulang'],
                 ] as [FinanceTab, string][]
@@ -1868,6 +1875,16 @@ export const FinancePage: React.FC = () => {
           customers={customers}
           currency={currency}
           onChanged={() => load()}
+          onMessage={(m) => setMsg(m)}
+          onError={(e) => setErrMsg(e)}
+        />
+      )}
+
+      {/* TAB: PENGATURAN BIAYA PENDAFTARAN */}
+      {tab === 'registration' && (
+        <RegistrationFeeSettingsTab
+          accounts={accounts}
+          currency={currency}
           onMessage={(m) => setMsg(m)}
           onError={(e) => setErrMsg(e)}
         />
