@@ -1,16 +1,17 @@
-use chrono::Utc;
+use chrono::{NaiveDate, Utc};
 use loco_rs::prelude::*;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
-    QueryOrder, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, PaginatorTrait,
+    QueryFilter, QueryOrder, Set, TransactionTrait,
 };
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::{
     models::{
-        customer_registration_logs, customer_registrations, employees, ppp_secrets, routers, users,
+        customer_registration_logs, customer_registrations, employees, ppp_secrets,
+        registration_fee_settings, routers, users,
     },
     services::{
         finance_service::today_wib,
@@ -42,21 +43,206 @@ fn normalize_payment_mode(raw: Option<&str>, net_fee: i64) -> String {
     }
 }
 
-fn slug_username(name: &str) -> String {
-    let cleaned: String = name
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    let trimmed = cleaned.trim_matches('_').replace("__", "_");
-    let base = if trimmed.is_empty() {
-        "pelanggan".to_string()
+pub const PPPOE_USERNAME_PATTERN: &str = "{SEQ}{YYYY}{MM}{DD}_{NAMA}";
+const PPPOE_USERNAME_MAX_LEN: usize = 48;
+
+pub fn sanitize_pppoe_customer_name(raw: &str, space_mode: &str) -> String {
+    let upper = raw.trim().to_ascii_uppercase();
+    let compact = space_mode.trim().eq_ignore_ascii_case("compact");
+    let mut out = String::with_capacity(upper.len());
+    let mut prev_underscore = false;
+
+    for ch in upper.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_underscore = false;
+        } else if !compact && !out.is_empty() && !prev_underscore {
+            out.push('_');
+            prev_underscore = true;
+        }
+    }
+
+    let cleaned = out.trim_matches('_').to_string();
+    if cleaned.is_empty() {
+        "PELANGGAN".to_string()
     } else {
-        trimmed.chars().take(18).collect()
+        cleaned
+    }
+}
+
+pub fn format_pppoe_username(
+    seq: u64,
+    seq_digits: i32,
+    date_part: &str,
+    raw_name: &str,
+    space_mode: &str,
+) -> (String, String) {
+    let width = seq_digits.clamp(1, 6) as usize;
+    let seq_str = format!("{seq:0width$}");
+    let prefix = format!("{seq_str}{date_part}_");
+    let max_name_len = PPPOE_USERNAME_MAX_LEN.saturating_sub(prefix.len()).max(4);
+    let mut safe_name = sanitize_pppoe_customer_name(raw_name, space_mode);
+    if safe_name.len() > max_name_len {
+        safe_name.truncate(max_name_len);
+        safe_name = safe_name.trim_end_matches('_').to_string();
+        if safe_name.is_empty() {
+            safe_name = "PELANGGAN"[..max_name_len.min("PELANGGAN".len())].to_string();
+        }
+    }
+    (format!("{prefix}{safe_name}"), safe_name)
+}
+
+pub fn extract_pppoe_sequence(username: &str) -> Option<u64> {
+    let trimmed = username.trim();
+    let underscore_idx = trimmed.find('_')?;
+    if underscore_idx < 9 {
+        return None;
+    }
+    let prefix = &trimmed[..underscore_idx];
+    if !prefix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let date_part = &prefix[prefix.len() - 8..];
+    if NaiveDate::parse_from_str(date_part, "%Y%m%d").is_err() {
+        return None;
+    }
+    let seq_part = &prefix[..prefix.len() - 8];
+    let seq = seq_part.parse::<u64>().ok()?;
+    if seq == 0 {
+        None
+    } else {
+        Some(seq)
+    }
+}
+
+pub fn resolve_pppoe_date_part(date_opt: Option<&str>) -> Result<String> {
+    let Some(raw) = date_opt.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(today_wib().format("%Y%m%d").to_string());
     };
-    let tail = &Uuid::new_v4().simple().to_string()[..4];
-    format!("{base}_{tail}")
+    if let Ok(d) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+        return Ok(d.format("%Y%m%d").to_string());
+    }
+    if raw.len() == 8 {
+        if let Ok(d) = NaiveDate::parse_from_str(raw, "%Y%m%d") {
+            return Ok(d.format("%Y%m%d").to_string());
+        }
+    }
+    Err(Error::BadRequest(
+        "Format tanggal harus YYYY-MM-DD atau YYYYMMDD".into(),
+    ))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SuggestedPppoeUsernameDto {
+    pub suggested_username: String,
+    pub sequence: u64,
+    pub date_part: String,
+    pub sanitized_name: String,
+    pub auto_enabled: bool,
+    pub pattern: String,
+}
+
+async fn resolve_unique_pppoe_username_on_conn(
+    conn: &impl ConnectionTrait,
+    tenant_id: i32,
+    settings: &registration_fee_settings::Model,
+    customer_name: &str,
+    date_part: &str,
+) -> Result<SuggestedPppoeUsernameDto> {
+    let router_ids: Vec<i32> = routers::Entity::find()
+        .filter(routers::Column::TenantId.eq(tenant_id))
+        .all(conn)
+        .await?
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+
+    let mut used_upper: HashSet<String> = HashSet::new();
+    let mut max_seq: u64 = 0;
+
+    if !router_ids.is_empty() {
+        let secret_rows = ppp_secrets::Entity::find()
+            .filter(ppp_secrets::Column::RouterId.is_in(router_ids))
+            .all(conn)
+            .await?;
+        for s in secret_rows {
+            let uname = s.name.trim();
+            if !uname.is_empty() {
+                used_upper.insert(uname.to_ascii_uppercase());
+                if let Some(seq) = extract_pppoe_sequence(uname) {
+                    max_seq = max_seq.max(seq);
+                }
+            }
+        }
+    }
+
+    let reg_rows = customer_registrations::Entity::find()
+        .filter(customer_registrations::Column::TenantId.eq(tenant_id))
+        .filter(customer_registrations::Column::Status.ne("cancelled"))
+        .all(conn)
+        .await?;
+    for r in reg_rows {
+        if let Some(uname) = r.desired_username.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            used_upper.insert(uname.to_ascii_uppercase());
+            if let Some(seq) = extract_pppoe_sequence(uname) {
+                max_seq = max_seq.max(seq);
+            }
+        }
+    }
+
+    let configured_next = settings.pppoe_username_next_seq.max(1) as u64;
+    let mut seq = (max_seq.saturating_add(1)).max(configured_next).max(1);
+    let seq_digits = settings.pppoe_username_seq_digits.clamp(1, 6);
+    let space_mode = if settings
+        .pppoe_username_name_space_mode
+        .trim()
+        .eq_ignore_ascii_case("compact")
+    {
+        "compact"
+    } else {
+        "underscore"
+    };
+
+    let (suggested_username, sanitized_name) = loop {
+        let (cand, sname) =
+            format_pppoe_username(seq, seq_digits, date_part, customer_name, space_mode);
+        if !used_upper.contains(&cand.to_ascii_uppercase()) {
+            break (cand, sname);
+        }
+        seq = seq.saturating_add(1);
+    };
+
+    Ok(SuggestedPppoeUsernameDto {
+        suggested_username,
+        sequence: seq,
+        date_part: date_part.to_string(),
+        sanitized_name,
+        auto_enabled: settings.pppoe_auto_username_enabled,
+        pattern: PPPOE_USERNAME_PATTERN.to_string(),
+    })
+}
+
+pub async fn resolve_next_pppoe_sequence(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+) -> Result<u64> {
+    let settings = get_or_create_registration_fee_settings(db, tenant_id).await?;
+    let date_part = today_wib().format("%Y%m%d").to_string();
+    let res =
+        resolve_unique_pppoe_username_on_conn(db, tenant_id, &settings, "NAMA", &date_part).await?;
+    Ok(res.sequence)
+}
+
+pub async fn suggest_pppoe_username(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    customer_name: &str,
+    date_opt: Option<&str>,
+) -> Result<SuggestedPppoeUsernameDto> {
+    let settings = get_or_create_registration_fee_settings(db, tenant_id).await?;
+    let date_part = resolve_pppoe_date_part(date_opt)?;
+    resolve_unique_pppoe_username_on_conn(db, tenant_id, &settings, customer_name, &date_part).await
 }
 
 fn random_password() -> String {
@@ -420,6 +606,7 @@ pub async fn create_registration(
     }
 
     let today = today_wib().format("%Y-%m-%d").to_string();
+    let today_compact = today_wib().format("%Y%m%d").to_string();
     let ym_compact = today_wib().format("%Y%m").to_string();
     let settings = get_or_create_registration_fee_settings(db, tenant_id).await?;
 
@@ -447,6 +634,25 @@ pub async fn create_registration(
 
     let txn = db.begin().await?;
     let code = next_registration_code(&txn, tenant_id, &ym_compact).await?;
+    let resolved_username = match input
+        .desired_username
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(manual) => Some(manual),
+        None if settings.pppoe_auto_username_enabled => Some(
+            resolve_unique_pppoe_username_on_conn(
+                &txn,
+                tenant_id,
+                &settings,
+                cname,
+                &today_compact,
+            )
+            .await?
+            .suggested_username,
+        ),
+        None => None,
+    };
     let now = Utc::now().fixed_offset();
 
     let created = customer_registrations::ActiveModel {
@@ -462,7 +668,7 @@ pub async fn create_registration(
         odp_info: Set(input.odp_info.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())),
         router_id: Set(input.router_id.filter(|&r| r > 0)),
         ppp_profile: Set(input.ppp_profile.trim().to_string()),
-        desired_username: Set(input.desired_username.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())),
+        desired_username: Set(resolved_username),
         desired_password: Set(input.desired_password.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())),
         service_type: Set(input.service_type.unwrap_or_else(|| "pppoe".into())),
         registration_fee: Set(gross_fee),
@@ -866,14 +1072,21 @@ pub async fn activate_registration(
         .ok_or_else(|| Error::BadRequest("Paket / profil PPPoE wajib diisi".into()))?
         .to_string();
 
-    let username = input
+    let username = match input
         .username
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
         .or_else(|| reg.desired_username.clone().filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| slug_username(&reg.customer_name));
+    {
+        Some(u) => u,
+        None => {
+            suggest_pppoe_username(db, tenant_id, &reg.customer_name, input.entry_date.as_deref())
+                .await?
+                .suggested_username
+        }
+    };
 
     let password = input
         .password
@@ -1364,5 +1577,252 @@ mod tests {
 
         let detail = get_registration_detail(&db, 1, reg.id).await.unwrap();
         assert_eq!(detail.logs.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn auto_pppoe_username_format_sequence_detection_space_modes_collision_and_tenant_isolation() {
+        use crate::services::registration_fee_service::{
+            update_registration_fee_settings, UpdateRegistrationFeeSettingsInput,
+        };
+
+        // Pure formatting & sanitization checks
+        let (u_exact, sname_exact) = format_pppoe_username(112, 3, "20270101", "NAMA", "underscore");
+        assert_eq!(u_exact, "11220270101_NAMA");
+        assert_eq!(sname_exact, "NAMA");
+
+        let (u_pad, _) = format_pppoe_username(1, 3, "20270101", "Budi @ Santoso!!", "underscore");
+        assert_eq!(u_pad, "00120270101_BUDI_SANTOSO");
+
+        let (u_compact, _) = format_pppoe_username(12, 3, "20270101", "  Budi Santoso  ", "compact");
+        assert_eq!(u_compact, "01220270101_BUDISANTOSO");
+
+        let (u_grow, _) = format_pppoe_username(1234, 3, "20270101", "!!!", "underscore");
+        assert_eq!(u_grow, "123420270101_PELANGGAN");
+
+        assert_eq!(extract_pppoe_sequence("11120261231_ANDI"), Some(111));
+        assert_eq!(extract_pppoe_sequence("00520270101_BUDI_SANTOSO"), Some(5));
+        assert_eq!(extract_pppoe_sequence("123420270101_CHARLIE"), Some(1234));
+        assert_eq!(extract_pppoe_sequence("joko20"), None);
+        assert_eq!(extract_pppoe_sequence("9920279999_BADDATE"), None);
+
+        let (db, router_id, _, _) = setup_db().await;
+        let now = Utc::now().fixed_offset();
+
+        // Tenant 2 router with a very high sequence must NOT pollute tenant 1!
+        let r2 = routers::ActiveModel {
+            tenant_id: Set(2),
+            session_name: Set("T2-POP".into()),
+            hotspot_name: Set("T2-ISP".into()),
+            host: Set("10.0.0.2".into()),
+            port: Set(8728),
+            use_ssl: Set(false),
+            api_user: Set("admin".into()),
+            api_password_enc: Set("enc".into()),
+            dns_name: Set("".into()),
+            currency: Set("Rp".into()),
+            auto_reload_sec: Set(0),
+            traffic_iface: Set(0),
+            idle_timeout_min: Set(10),
+            live_report: Set(false),
+            info_landing: Set("".into()),
+            sync_interval_sec: Set(60),
+            last_sync_status: Set("ok".into()),
+            device_role: Set("pop".into()),
+            location_name: Set("".into()),
+            health_status: Set("online".into()),
+            consecutive_failures: Set(0),
+            last_uptime: Set("".into()),
+            last_board_name: Set("".into()),
+            last_ros_version: Set("".into()),
+            hotspot_enabled: Set(false),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        ppp_secrets::ActiveModel {
+            router_id: Set(r2.id),
+            mikrotik_id: Set(Some("*99".into())),
+            name: Set("99920270101_TENANT_DUA".into()),
+            password: Set("pw".into()),
+            service: Set("pppoe".into()),
+            profile: Set("20Mb".into()),
+            remote_address: Set("".into()),
+            comment: Set("".into()),
+            disabled: Set(false),
+            sync_status: Set("synced".into()),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        // Tenant 1 starts at 001 (isolated from tenant 2's 999)
+        let s1 = suggest_pppoe_username(&db, 1, "Budi Santoso", Some("2027-01-01"))
+            .await
+            .unwrap();
+        assert_eq!(s1.sequence, 1);
+        assert_eq!(s1.suggested_username, "00120270101_BUDI_SANTOSO");
+
+        // Configure starting sequence = 112 via settings
+        update_registration_fee_settings(
+            &db,
+            1,
+            UpdateRegistrationFeeSettingsInput {
+                is_enabled: false,
+                default_fee: 0,
+                discount_type: "none".into(),
+                discount_value: 0,
+                max_discount_amount: None,
+                promo_name: None,
+                promo_start_date: None,
+                promo_end_date: None,
+                revenue_account_code: None,
+                default_payment_account_id: None,
+                pppoe_auto_username_enabled: Some(true),
+                pppoe_username_seq_digits: Some(3),
+                pppoe_username_next_seq: Some(112),
+                pppoe_username_name_space_mode: Some("underscore".into()),
+                notes: "".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let s112 = suggest_pppoe_username(&db, 1, "NAMA", Some("2027-01-01"))
+            .await
+            .unwrap();
+        assert_eq!(s112.sequence, 112);
+        assert_eq!(s112.suggested_username, "11220270101_NAMA");
+
+        // Insert existing PPP secret 11520261231_ANDI -> resolver automatically advances to 116!
+        ppp_secrets::ActiveModel {
+            router_id: Set(router_id),
+            mikrotik_id: Set(Some("*115".into())),
+            name: Set("11520261231_ANDI".into()),
+            password: Set("pw".into()),
+            service: Set("pppoe".into()),
+            profile: Set("20Mb".into()),
+            remote_address: Set("".into()),
+            comment: Set("".into()),
+            disabled: Set(false),
+            sync_status: Set("synced".into()),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        // create_registration auto-generates 116...
+        let reg116 = create_registration(
+            &db,
+            1,
+            CreateRegistrationInput {
+                customer_name: "Siti Aminah".into(),
+                phone: "0812".into(),
+                email: None,
+                address: "Jl. Kenanga".into(),
+                latitude: None,
+                longitude: None,
+                location_note: None,
+                odp_info: None,
+                router_id: Some(router_id),
+                ppp_profile: "20Mb".into(),
+                desired_username: None,
+                desired_password: None,
+                service_type: None,
+                registration_fee: Some(0),
+                discount_amount: Some(0),
+                discount_reason: None,
+                payment_mode: Some("free".into()),
+                scheduled_at: None,
+                field_notes: None,
+            },
+            None,
+            "admin",
+        )
+        .await
+        .unwrap();
+        let u116 = reg116.desired_username.clone().unwrap();
+        assert!(u116.starts_with("116"), "expected seq 116, got {u116}");
+        assert!(u116.ends_with("_SITI_AMINAH"), "expected _SITI_AMINAH, got {u116}");
+
+        // Next suggestion sees non-cancelled registration 116 -> advances to 117!
+        assert_eq!(resolve_next_pppoe_sequence(&db, 1).await.unwrap(), 117);
+
+        // Collision check: pre-populate 11720270101_DEDI -> jumps cleanly to 118!
+        ppp_secrets::ActiveModel {
+            router_id: Set(router_id),
+            mikrotik_id: Set(Some("*117".into())),
+            name: Set("11720270101_DEDI".into()),
+            password: Set("pw".into()),
+            service: Set("pppoe".into()),
+            profile: Set("20Mb".into()),
+            remote_address: Set("".into()),
+            comment: Set("".into()),
+            disabled: Set(false),
+            sync_status: Set("synced".into()),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let s118 = suggest_pppoe_username(&db, 1, "Dedi", Some("2027-01-01"))
+            .await
+            .unwrap();
+        assert_eq!(s118.sequence, 118);
+        assert_eq!(s118.suggested_username, "11820270101_DEDI");
+
+        // activate_registration when desired_username is None uses new format (NOT random slug)!
+        let reg_empty = customer_registrations::ActiveModel {
+            tenant_id: Set(1),
+            registration_code: Set("PSB-TEST-ACT".into()),
+            customer_name: Set("Rudi Hartono".into()),
+            phone: Set("0855".into()),
+            address: Set("Jl. Anggrek".into()),
+            router_id: Set(Some(router_id)),
+            ppp_profile: Set("20Mb".into()),
+            desired_username: Set(None),
+            service_type: Set("pppoe".into()),
+            payment_mode: Set("free".into()),
+            status: Set("in_progress".into()),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let act = activate_registration(
+            &db,
+            1,
+            reg_empty.id,
+            ActivateRegistrationInput {
+                router_id: Some(router_id),
+                ppp_profile: Some("20Mb".into()),
+                username: None,
+                password: Some("pw12345".into()),
+                ont_serial_number: None,
+                cable_length_m: None,
+                odp_port: None,
+                field_notes: None,
+                payment_account_id: None,
+                payment_mode: Some("free".into()),
+                sync_to_router: false,
+                entry_date: Some("2027-01-01".into()),
+            },
+            None,
+            "admin",
+        )
+        .await
+        .unwrap();
+        assert_eq!(act.ppp_username, "11820270101_RUDI_HARTONO");
     }
 }

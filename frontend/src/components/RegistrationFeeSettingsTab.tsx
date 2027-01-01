@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Percent, Save, Tag, UserPlus } from 'lucide-react';
+import { Hash, Percent, Save, Tag, UserPlus } from 'lucide-react';
 import {
   api,
   FinanceAccount,
@@ -39,8 +39,13 @@ export const RegistrationFeeSettingsTab: React.FC<Props> = ({
     promo_end_date: '',
     revenue_account_code: '4103',
     default_payment_account_id: '',
+    pppoe_auto_username_enabled: true,
+    pppoe_username_seq_digits: '3',
+    pppoe_username_next_seq: '1',
+    pppoe_username_name_space_mode: 'underscore' as 'underscore' | 'compact',
     notes: '',
   });
+  const [sampleName, setSampleName] = useState('NAMA');
 
   const postingAccounts = useMemo(() => accounts.filter((a) => a.active && !a.is_header), [accounts]);
   const revenueAccounts = useMemo(
@@ -69,6 +74,12 @@ export const RegistrationFeeSettingsTab: React.FC<Props> = ({
           default_payment_account_id: res.default_payment_account_id
             ? String(res.default_payment_account_id)
             : '',
+          pppoe_auto_username_enabled:
+            res.pppoe_auto_username_enabled !== undefined ? Boolean(res.pppoe_auto_username_enabled) : true,
+          pppoe_username_seq_digits: String(res.pppoe_username_seq_digits || 3),
+          pppoe_username_next_seq: String(res.pppoe_username_next_seq || 1),
+          pppoe_username_name_space_mode:
+            res.pppoe_username_name_space_mode === 'compact' ? 'compact' : 'underscore',
           notes: res.notes || '',
         });
       })
@@ -105,6 +116,23 @@ export const RegistrationFeeSettingsTab: React.FC<Props> = ({
     };
   }, [form]);
 
+  const usernamePreview = useMemo(() => {
+    const seq = Math.max(1, Number(form.pppoe_username_next_seq) || 1);
+    const digits = Math.min(6, Math.max(1, Number(form.pppoe_username_seq_digits) || 3));
+    const seqStr = String(seq).padStart(digits, '0');
+    const datePart = todayStr().replace(/-/g, '');
+    const upper = (sampleName || '').trim().toUpperCase();
+    const compact = form.pppoe_username_name_space_mode === 'compact';
+    let safe = compact
+      ? upper.replace(/[^A-Z0-9]/g, '')
+      : upper.replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    if (!safe) safe = 'PELANGGAN';
+    const prefix = `${seqStr}${datePart}_`;
+    const maxName = Math.max(4, 48 - prefix.length);
+    if (safe.length > maxName) safe = safe.slice(0, maxName).replace(/_+$/g, '') || 'PELANGGAN';
+    return `${prefix}${safe}`;
+  }, [form.pppoe_username_next_seq, form.pppoe_username_seq_digits, form.pppoe_username_name_space_mode, sampleName]);
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -127,10 +155,14 @@ export const RegistrationFeeSettingsTab: React.FC<Props> = ({
           default_payment_account_id: form.default_payment_account_id
             ? Number(form.default_payment_account_id)
             : null,
+          pppoe_auto_username_enabled: form.pppoe_auto_username_enabled,
+          pppoe_username_seq_digits: Math.min(6, Math.max(1, Number(form.pppoe_username_seq_digits) || 3)),
+          pppoe_username_next_seq: Math.max(1, Number(form.pppoe_username_next_seq) || 1),
+          pppoe_username_name_space_mode: form.pppoe_username_name_space_mode,
           notes: form.notes,
         }),
       });
-      onMessage('Pengaturan biaya pendaftaran & promo diskon berhasil disimpan.');
+      onMessage('Pengaturan biaya pendaftaran, promo & penamaan PPPoE berhasil disimpan.');
     } catch (err: unknown) {
       onError(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan biaya pendaftaran');
     } finally {
@@ -327,6 +359,87 @@ export const RegistrationFeeSettingsTab: React.FC<Props> = ({
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
               className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
             />
+          </div>
+
+          <div className="md:col-span-2 border-t border-slate-800 pt-4 mt-1 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
+                  <Hash className="w-4 h-4 text-sky-400" /> Aturan Penamaan Username PPPoE Otomatis
+                </h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Format: <span className="font-mono text-sky-300">{'{NOMOR_URUT}{YYYY}{MM}{DD}_{NAMA}'}</span> — otomatis mendeteksi nomor urut tertinggi dari pelanggan &amp; pendaftaran aktif.
+                </p>
+              </div>
+              <label className="flex items-center gap-2 px-3 py-1 rounded-xs bg-slate-950 border border-slate-700 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.pppoe_auto_username_enabled}
+                  onChange={(e) => setForm({ ...form, pppoe_auto_username_enabled: e.target.checked })}
+                />
+                <span className={form.pppoe_auto_username_enabled ? 'text-emerald-300 font-semibold' : 'text-slate-400'}>
+                  {form.pppoe_auto_username_enabled ? 'Aktif' : 'Nonaktif'}
+                </span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Panjang Digit Urut (1–6)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={6}
+                  value={form.pppoe_username_seq_digits}
+                  onChange={(e) => setForm({ ...form, pppoe_username_seq_digits: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Nomor Urut Berikutnya</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={form.pppoe_username_next_seq}
+                  onChange={(e) => setForm({ ...form, pppoe_username_next_seq: e.target.value })}
+                  placeholder="112"
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700 font-mono"
+                />
+                <p className="text-[10px] text-slate-500 mt-0.5">mis. isi 112 untuk melanjutkan dari pelanggan sebelumnya.</p>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Mode Spasi pada Nama</label>
+                <select
+                  value={form.pppoe_username_name_space_mode}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      pppoe_username_name_space_mode: e.target.value as 'underscore' | 'compact',
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-xs bg-slate-950 border border-slate-700"
+                >
+                  <option value="underscore">Ganti spasi dengan _ (BUDI_SANTOSO)</option>
+                  <option value="compact">Gabung tanpa spasi (BUDISANTOSO)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="rounded-xs bg-slate-950 border border-slate-800 p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="text-slate-400">Tes Nama:</span>
+                <input
+                  value={sampleName}
+                  onChange={(e) => setSampleName(e.target.value)}
+                  placeholder="Budi Santoso"
+                  className="px-2 py-1 rounded-xs bg-slate-900 border border-slate-700 text-xs w-40"
+                />
+              </div>
+              <div className="text-right">
+                <div className="text-[10px] uppercase tracking-wider text-slate-500">Live Preview Username</div>
+                <div className="font-mono font-bold text-sky-300 text-sm">{usernamePreview}</div>
+              </div>
+            </div>
           </div>
         </div>
 

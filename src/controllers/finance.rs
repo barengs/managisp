@@ -205,6 +205,10 @@ pub struct RegistrationFeeSettingsPayload {
     pub promo_end_date: Option<String>,
     pub revenue_account_code: Option<String>,
     pub default_payment_account_id: Option<i32>,
+    pub pppoe_auto_username_enabled: Option<bool>,
+    pub pppoe_username_seq_digits: Option<i32>,
+    pub pppoe_username_next_seq: Option<i32>,
+    pub pppoe_username_name_space_mode: Option<String>,
     pub notes: Option<String>,
 }
 
@@ -1605,6 +1609,10 @@ async fn put_registration_fee_settings_handler(
             promo_end_date: body.promo_end_date,
             revenue_account_code: body.revenue_account_code,
             default_payment_account_id: body.default_payment_account_id,
+            pppoe_auto_username_enabled: body.pppoe_auto_username_enabled,
+            pppoe_username_seq_digits: body.pppoe_username_seq_digits,
+            pppoe_username_next_seq: body.pppoe_username_next_seq,
+            pppoe_username_name_space_mode: body.pppoe_username_name_space_mode,
             notes: body.notes.unwrap_or_default(),
         },
     )

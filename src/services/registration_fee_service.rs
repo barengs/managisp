@@ -119,6 +119,10 @@ pub async fn get_or_create_registration_fee_settings(
         promo_end_date: Set(None),
         revenue_account_code: Set(CODE_REV_INSTALL.to_string()),
         default_payment_account_id: Set(None),
+        pppoe_auto_username_enabled: Set(true),
+        pppoe_username_seq_digits: Set(3),
+        pppoe_username_next_seq: Set(1),
+        pppoe_username_name_space_mode: Set("underscore".to_string()),
         notes: Set(String::new()),
         created_at: Set(now),
         updated_at: Set(now),
@@ -140,6 +144,10 @@ pub struct UpdateRegistrationFeeSettingsInput {
     pub promo_end_date: Option<String>,
     pub revenue_account_code: Option<String>,
     pub default_payment_account_id: Option<i32>,
+    pub pppoe_auto_username_enabled: Option<bool>,
+    pub pppoe_username_seq_digits: Option<i32>,
+    pub pppoe_username_next_seq: Option<i32>,
+    pub pppoe_username_name_space_mode: Option<String>,
     pub notes: String,
 }
 
@@ -218,6 +226,32 @@ pub async fn update_registration_fee_settings(
         }
     }
 
+    if let Some(digits) = input.pppoe_username_seq_digits {
+        if !(1..=6).contains(&digits) {
+            return Err(Error::BadRequest(
+                "Panjang digit nomor urut PPPoE harus antara 1 sampai 6".into(),
+            ));
+        }
+    }
+    if let Some(next_seq) = input.pppoe_username_next_seq {
+        if next_seq < 1 {
+            return Err(Error::BadRequest(
+                "Nomor urut PPPoE berikutnya minimal 1".into(),
+            ));
+        }
+    }
+    let space_mode_opt = if let Some(ref raw) = input.pppoe_username_name_space_mode {
+        let m = raw.trim().to_lowercase();
+        if !matches!(m.as_str(), "underscore" | "compact") {
+            return Err(Error::BadRequest(
+                "Mode spasi nama PPPoE harus 'underscore' atau 'compact'".into(),
+            ));
+        }
+        Some(m)
+    } else {
+        None
+    };
+
     let existing = get_or_create_registration_fee_settings(db, tenant_id).await?;
     let mut am: registration_fee_settings::ActiveModel = existing.into_active_model();
     am.is_enabled = Set(input.is_enabled);
@@ -230,6 +264,18 @@ pub async fn update_registration_fee_settings(
     am.promo_end_date = Set(end_d);
     am.revenue_account_code = Set(rev_code);
     am.default_payment_account_id = Set(input.default_payment_account_id);
+    if let Some(auto_en) = input.pppoe_auto_username_enabled {
+        am.pppoe_auto_username_enabled = Set(auto_en);
+    }
+    if let Some(digits) = input.pppoe_username_seq_digits {
+        am.pppoe_username_seq_digits = Set(digits);
+    }
+    if let Some(next_seq) = input.pppoe_username_next_seq {
+        am.pppoe_username_next_seq = Set(next_seq);
+    }
+    if let Some(mode) = space_mode_opt {
+        am.pppoe_username_name_space_mode = Set(mode);
+    }
     am.notes = Set(input.notes.trim().to_string());
     am.updated_at = Set(Utc::now().fixed_offset());
     Ok(am.update(db).await?)
