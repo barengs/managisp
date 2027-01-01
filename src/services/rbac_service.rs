@@ -181,6 +181,7 @@ fn default_menus() -> &'static [(&'static str, &'static str, &'static str, &'sta
         ("network_map", "Peta & Topologi", "Manajemen", "/topology", "MapPin", 15),
         ("olts", "OLT Multi-Vendor", "Manajemen", "/olts", "Cable", 20),
         ("vlans", "Monitoring VLAN", "Manajemen", "/vlans", "Network", 30),
+        ("registrations", "Pendaftaran Baru", "Manajemen", "/registrations", "UserPlus", 35),
         ("finance", "Transaksi Keuangan", "Manajemen", "/finance", "Wallet", 40),
         ("finance_reports", "Laporan Keuangan", "Manajemen", "/finance/reports", "BarChart3", 45),
         ("payroll", "Penggajian", "Manajemen", "/payroll", "Users", 48),
@@ -216,18 +217,19 @@ fn preset_allow(role_slug: &str, menu_code: &str) -> (bool, bool, bool, bool) {
                 (true, false, false, false)
             }
             "finance" | "finance_types" | "finance_coa" | "finance_mapping" | "r_finance"
-            | "payroll" | "r_quick_print" | "r_vouchers" => (true, true, true, false),
+            | "payroll" | "registrations" | "r_quick_print" | "r_vouchers" => (true, true, true, false),
             _ => (false, false, false, false),
         },
         "noc" => match menu_code {
             "noc_overview" | "network_map" | "sessions" | "olts" | "vlans" | "r_dashboard"
             | "r_active" | "r_ppp" | "r_olts" | "r_vlans" | "r_auto_isolir" | "r_network"
-            | "r_users" | "r_profiles" => (true, true, true, true),
+            | "r_users" | "r_profiles" | "registrations" => (true, true, true, true),
             _ => (false, false, false, false),
         },
         "teknisi" => match menu_code {
             "noc_overview" | "network_map" | "olts" | "vlans" | "r_dashboard" | "r_active"
             | "r_ppp" | "r_olts" | "r_vlans" => (true, false, true, false),
+            "registrations" => (true, false, true, false),
             _ => (false, false, false, false),
         },
         _ => (false, false, false, false),
