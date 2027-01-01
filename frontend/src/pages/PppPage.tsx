@@ -1,7 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Edit3, Lock, Plus, RefreshCw, Search, ShieldAlert, Trash2, Unlock, UserX, X } from 'lucide-react';
-import { api, formatCurrency, PppProfile, PppSecret, RouterItem, SyncReport } from '../lib/api';
+import { Edit3, Lock, Plus, RefreshCw, Search, ShieldAlert, Tag, Trash2, Unlock, UserX, X } from 'lucide-react';
+import {
+  api,
+  CustomerDiscountDto,
+  CustomerDiscountListResponse,
+  formatCurrency,
+  PppProfile,
+  PppSecret,
+  RouterItem,
+  SyncReport,
+} from '../lib/api';
+import { CustomerDiscountModal, formatDiscountBadgeText } from '../components/CustomerDiscountModal';
 import { MapPicker } from '../components/MapPicker';
 import { Modal } from '../components/Modal';
 import { RupiahInput } from '../components/RupiahInput';
@@ -50,6 +60,8 @@ export const PppPage: React.FC = () => {
   const [deletingActive, setDeletingActive] = useState(false);
   const [secretStatusFilter, setSecretStatusFilter] = useState<'all' | 'active' | 'isolated' | 'disabled' | 'free'>('all');
   const [secretProfileFilter, setSecretProfileFilter] = useState<string>('all');
+  const [activeDiscounts, setActiveDiscounts] = useState<Record<number, CustomerDiscountDto>>({});
+  const [discountModalTarget, setDiscountModalTarget] = useState<{ id: number; name: string; sub?: string } | null>(null);
   const [secretForm, setSecretForm] = useState(emptySecretForm);
   const [profForm, setProfForm] = useState({
     name: '',
@@ -72,6 +84,19 @@ export const PppPage: React.FC = () => {
     if (tab === 'secrets') {
       const data = await api<PppSecret[]>(`/api/routers/${rid}/ppp/secrets`);
       setSecrets(data);
+      const now = new Date();
+      const pk = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      api<CustomerDiscountListResponse>(
+        `/api/finance/customer-discounts?router_id=${rid}&period_key=${pk}&status=active`,
+      )
+        .then((res) => {
+          const map: Record<number, CustomerDiscountDto> = {};
+          for (const d of res.items || []) {
+            if (!map[d.ppp_secret_id]) map[d.ppp_secret_id] = d;
+          }
+          setActiveDiscounts(map);
+        })
+        .catch(() => setActiveDiscounts({}));
     } else if (tab === 'active') {
       const data = await api<ActivePppRow[]>(`/api/routers/${rid}/ppp/active`);
       setActiveRows(data);
@@ -819,6 +844,21 @@ export const PppPage: React.FC = () => {
                       <Edit3 className="w-4 h-4" />
                     </button>
                     <button
+                      title="Atur Diskon Berjangka"
+                      onClick={() =>
+                        setDiscountModalTarget({
+                          id: Number(r.id),
+                          name: r.nama_pengguna || r.name,
+                          sub: `PPP: ${r.name} • Paket: ${r.original_profile || r.profile}`,
+                        })
+                      }
+                      className={`cursor-pointer ${
+                        activeDiscounts[Number(r.id)] ? 'text-purple-400' : 'text-slate-400 hover:text-purple-300'
+                      }`}
+                    >
+                      <Tag className="w-4 h-4" />
+                    </button>
+                    <button
                       title={r.disabled ? 'Enable' : 'Disable'}
                       onClick={async () => {
                         await api(`/api/routers/${rid}/ppp/secrets/${encodeURIComponent(r.id)}/toggle?disabled=${!r.disabled}`, {
@@ -851,6 +891,23 @@ export const PppPage: React.FC = () => {
                         <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-semibold bg-purple-950 text-purple-300 border border-purple-800/70">
                           BEBAS BIAYA
                         </span>
+                      )}
+                      {activeDiscounts[Number(r.id)] && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDiscountModalTarget({
+                              id: Number(r.id),
+                              name: r.nama_pengguna || r.name,
+                              sub: `PPP: ${r.name} • Paket: ${r.original_profile || r.profile}`,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs text-[10px] font-semibold bg-purple-950/90 text-purple-200 border border-purple-700/70 hover:bg-purple-900 cursor-pointer"
+                          title={`Diskon aktif: ${activeDiscounts[Number(r.id)].name}`}
+                        >
+                          <Tag className="w-2.5 h-2.5" />
+                          {formatDiscountBadgeText(activeDiscounts[Number(r.id)])}
+                        </button>
                       )}
                       {r.is_isolated && (
                         <span className="px-1.5 py-0.5 rounded-xs text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800/70">
@@ -1080,6 +1137,17 @@ export const PppPage: React.FC = () => {
         </>
         )}
       </div>
+
+      <CustomerDiscountModal
+        open={Boolean(discountModalTarget)}
+        onClose={() => setDiscountModalTarget(null)}
+        customer={discountModalTarget}
+        onSaved={async (msg) => {
+          if (msg) setStatusMsg(msg);
+          await load();
+        }}
+        onError={(err) => setStatusMsg(err)}
+      />
     </div>
   );
 };
