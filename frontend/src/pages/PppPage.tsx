@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Edit3, Lock, Plus, RefreshCw, Search, ShieldAlert, Sparkles, Tag, Trash2, Unlock, UserX, X } from 'lucide-react';
+import { Edit3, Lock, Plus, RefreshCw, Search, ShieldAlert, Sparkles, Tag, Trash2, Unlock, UserPlus, UserX, X } from 'lucide-react';
 import {
   api,
   CustomerDiscountDto,
@@ -364,6 +364,12 @@ export const PppPage: React.FC = () => {
               </button>
             ))}
           </div>
+          <Link
+            to="/registrations"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-sky-300 text-sm font-medium"
+          >
+            <UserPlus className="w-4 h-4" /> Pendaftaran Baru (PSB)
+          </Link>
           <Link
             to={`/r/${rid}/auto-isolir`}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-amber-300 text-sm font-medium"
