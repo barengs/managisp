@@ -44,8 +44,17 @@ import {
 } from '../components';
 import { CustomerDiscountModal, formatDiscountBadgeText } from '../components/CustomerDiscountModal';
 import { CustomerDiscountsTab } from '../components/CustomerDiscountsTab';
+import { PrinterConfigModal } from '../components/PrinterConfigModal';
+import { ReceiptPrintModal } from '../components/ReceiptPrintModal';
 import { RecurringExpensesTab } from '../components/RecurringExpensesTab';
 import { RegistrationFeeSettingsTab } from '../components/RegistrationFeeSettingsTab';
+import {
+  loadPrinterConfig,
+  paymentToReceiptData,
+  PrinterConfig,
+  printReceipt,
+  ReceiptData,
+} from '../lib/printer';
 import { useAppDispatch, useAppSelector } from '../store';
 import { fetchFinanceOverview } from '../store/financeSlice';
 import { fetchRouters, setSelectedRouterId } from '../store/routersSlice';
@@ -195,8 +204,10 @@ export const FinancePage: React.FC = () => {
     notes: '',
   });
 
-  // Receipt modal
-  const [receiptPayment, setReceiptPayment] = useState<CustomerPayment | null>(null);
+  // Receipt & printer config modal
+  const [receiptData, setReceiptData] = useState<ReceiptData | null>(null);
+  const [showPrinterConfig, setShowPrinterConfig] = useState(false);
+  const [printerCfg, setPrinterCfg] = useState<PrinterConfig>(() => loadPrinterConfig());
 
   // Tariff modal
   const [tariffTarget, setTariffTarget] = useState<CustomerFinanceRow | null>(null);
@@ -591,6 +602,14 @@ export const FinancePage: React.FC = () => {
             >
               <BarChart3 className="w-3.5 h-3.5" /> Laporan Keuangan
             </Link>
+            <button
+              type="button"
+              onClick={() => setShowPrinterConfig(true)}
+              title={`Konfigurasi Printer (${printerCfg.paperSize.toUpperCase()})`}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5 text-sky-400" /> Printer
+            </button>
             <button
               onClick={() => load().catch((e) => setErrMsg(typeof e === 'string' ? e : 'Gagal memuat'))}
               className="flex items-center gap-1 px-3 py-2 rounded-xs bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer"
@@ -1122,10 +1141,20 @@ export const FinancePage: React.FC = () => {
                       <td className="p-3">{p.received_by}</td>
                       <td className="p-3 flex items-center gap-3">
                         <button
-                          onClick={() => setReceiptPayment(p)}
+                          onClick={() => {
+                            const cust = customers.find((c) => c.secret_id === p.ppp_secret_id);
+                            setReceiptData(
+                              paymentToReceiptData(p, {
+                                businessName: activeRouter?.hotspot_name || 'SabaLink',
+                                customerName: cust?.nama_pengguna || p.secret_name,
+                                packageName: cust?.profile || undefined,
+                                currency,
+                              }),
+                            );
+                          }}
                           className="flex items-center gap-1 text-sky-400 hover:underline cursor-pointer"
                         >
-                          <Printer className="w-3.5 h-3.5" /> Kwitansi
+                          <Printer className="w-3.5 h-3.5" /> Struk
                         </button>
                         {p.attachment_filename && (
                           <a
@@ -1947,6 +1976,18 @@ export const FinancePage: React.FC = () => {
                   notesParts.push(`pakai saldo ${formatCurrency(res.credit_used, currency)}`);
                 }
                 const extraNote = notesParts.length > 0 ? ` (${notesParts.join(', ')})` : '';
+                const paidTarget = payTarget;
+                const receipt = paymentToReceiptData(res.payment, {
+                  businessName: activeRouter?.hotspot_name || 'SabaLink',
+                  customerName: paidTarget.nama_pengguna || paidTarget.secret_name,
+                  packageName: paidTarget.profile || undefined,
+                  journalEntryNumber: res.journal_entry_number,
+                  newCreditBalance: res.new_credit_balance,
+                  unisolated: res.unisolated,
+                  currency,
+                });
+                const latestCfg = loadPrinterConfig();
+                setPrinterCfg(latestCfg);
                 setMsg(
                   `Pembayaran ${res.payment.payment_number} (${res.journal_entry_number}) dicatat${extraNote}.${
                     res.unisolated ? ' Isolir pelanggan otomatis dibuka!' : ''
@@ -1954,6 +1995,19 @@ export const FinancePage: React.FC = () => {
                 );
                 setPayTarget(null);
                 await load();
+                if (latestCfg.autoOpenAfterPayment) {
+                  setReceiptData(receipt);
+                }
+                if (latestCfg.autoPrintAfterPayment) {
+                  printReceipt(receipt, latestCfg).catch((printErr: unknown) => {
+                    setErrMsg(
+                      `Pembayaran tersimpan, namun cetak otomatis gagal: ${
+                        printErr instanceof Error ? printErr.message : 'Periksa koneksi printer'
+                      }`,
+                    );
+                    setReceiptData(receipt);
+                  });
+                }
               } catch (err: unknown) {
                 setErrMsg(err instanceof Error ? err.message : 'Gagal mencatat pembayaran');
               }
@@ -2821,70 +2875,19 @@ export const FinancePage: React.FC = () => {
         </form>
       </Modal>
 
-      {/* MODAL KWITANSI PEMBAYARAN */}
-      {receiptPayment && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setReceiptPayment(null)}>
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white text-slate-900 rounded-xs w-full max-w-md p-6 space-y-4 text-sm"
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <div>
-                <h2 className="text-lg font-bold flex items-center gap-1.5">
-                  <FileText className="w-5 h-5 text-sky-600" /> Kwitansi Pembayaran
-                </h2>
-                <p className="text-xs text-slate-500">{activeRouter?.hotspot_name || 'SabaLink'}</p>
-              </div>
-              <span className="font-mono text-xs font-bold">{receiptPayment.payment_number}</span>
-            </div>
-            <div className="space-y-1.5 text-xs">
-              <div className="flex justify-between"><span className="text-slate-500">Pelanggan</span><strong>{receiptPayment.secret_name}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">Tanggal Bayar</span><span>{new Date(receiptPayment.paid_at).toLocaleString('id-ID')}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Metode</span><span className="uppercase">{receiptPayment.payment_method}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Diterima Oleh</span><span>{receiptPayment.received_by}</span></div>
-              {(receiptPayment.discount_amount || 0) > 0 && (
-                <>
-                  <div className="flex justify-between border-t border-slate-200 pt-2">
-                    <span className="text-slate-500">Subtotal Tagihan</span>
-                    <span>
-                      {formatCurrency(
-                        receiptPayment.gross_amount || receiptPayment.amount + (receiptPayment.discount_amount || 0),
-                        currency,
-                      )}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-amber-700">
-                    <span>Diskon Pembayaran</span>
-                    <span>-{formatCurrency(receiptPayment.discount_amount || 0, currency)}</span>
-                  </div>
-                </>
-              )}
-              {(receiptPayment.credit_used || 0) > 0 && (
-                <div className="flex justify-between text-cyan-700">
-                  <span>Pemakaian Saldo Pelanggan</span>
-                  <span>{formatCurrency(receiptPayment.credit_used || 0, currency)}</span>
-                </div>
-              )}
-              {(receiptPayment.credit_added || 0) > 0 && (
-                <div className="flex justify-between text-cyan-700">
-                  <span>Kelebihan Masuk Saldo (+)</span>
-                  <span>+{formatCurrency(receiptPayment.credit_added || 0, currency)}</span>
-                </div>
-              )}
-              <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-bold">
-                <span>Total Dibayar</span>
-                <span className="text-emerald-700">{formatCurrency(receiptPayment.amount, currency)}</span>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 no-print">
-              <button onClick={() => setReceiptPayment(null)} className="px-3 py-1.5 rounded-xs bg-slate-200 text-xs cursor-pointer">Tutup</button>
-              <button onClick={() => window.print()} className="px-3 py-1.5 rounded-xs bg-sky-600 text-white text-xs font-semibold cursor-pointer">
-                Cetak Kwitansi
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* MODAL STRUK PEMBAYARAN & KONFIGURASI PRINTER */}
+      <ReceiptPrintModal
+        receipt={receiptData}
+        onClose={() => setReceiptData(null)}
+        onConfigChanged={(cfg) => setPrinterCfg(cfg)}
+      />
+
+      <PrinterConfigModal
+        open={showPrinterConfig}
+        onClose={() => setShowPrinterConfig(false)}
+        businessName={activeRouter?.hotspot_name || 'SabaLink'}
+        onSaved={(cfg) => setPrinterCfg(cfg)}
+      />
 
       {/* MODAL ATUR DISKON PELANGGAN */}
       <CustomerDiscountModal

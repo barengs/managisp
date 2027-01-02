@@ -3,6 +3,8 @@ import { KeyRound, RotateCcw, Save, ShieldCheck } from 'lucide-react';
 import { api, VoucherTemplate } from '../lib/api';
 import { VoucherCard } from '../components/VoucherRenderer';
 import { Modal } from '../components/Modal';
+import { PrinterConfigPanel } from '../components/PrinterConfigModal';
+import { useAppSelector } from '../store';
 import {
   PasswordInput,
   PasswordWithConfirm,
@@ -10,6 +12,8 @@ import {
 } from '../components';
 
 export const SettingsPage: React.FC = () => {
+  const authProfile = useAppSelector((s) => s.auth.profile);
+  const companyName = authProfile?.tenant?.company_name || 'SabaLink';
   const [adminForm, setAdminForm] = useState({
     current_password: '',
     new_username: 'mikhmon',
@@ -167,6 +171,13 @@ export const SettingsPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      {/* Konfigurasi Printer Browser & Struk Pembayaran */}
+      <PrinterConfigPanel
+        businessName={companyName}
+        onMessage={(m) => setMsg(m)}
+        onError={(e) => setMsg(e)}
+      />
 
       {/* Safe Declarative Voucher Template Editor */}
       <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 space-y-4">
