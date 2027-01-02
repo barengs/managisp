@@ -18,7 +18,7 @@ pub fn calculate_discount_amount(
     max_discount_amount: Option<i64>,
     gross_amount: i64,
 ) -> i64 {
-    if gross_amount <= 1 || discount_value <= 0 {
+    if gross_amount <= 0 || discount_value <= 0 {
         return 0;
     }
     let raw = if discount_type == "percent" {
@@ -31,8 +31,8 @@ pub fn calculate_discount_amount(
     } else {
         discount_value
     };
-    // Ensure net invoice is always >= 1 (use Bebas Biaya for Rp 0 billing)
-    raw.clamp(0, gross_amount - 1)
+    // Allow up to 100% discount (net invoice = Rp 0, settled automatically without stray Rp 1 AR)
+    raw.clamp(0, gross_amount)
 }
 
 pub fn periods_overlap(
@@ -927,12 +927,13 @@ mod tests {
     #[test]
     fn calculates_fixed_percent_capped_and_clamped_discounts() {
         assert_eq!(calculate_discount_amount("fixed", 50_000, None, 200_000), 50_000);
-        // Clamped to gross - 1 so net invoice stays >= 1
-        assert_eq!(calculate_discount_amount("fixed", 250_000, None, 200_000), 199_999);
+        // Clamped to gross so net invoice is exactly Rp 0 (never negative)
+        assert_eq!(calculate_discount_amount("fixed", 250_000, None, 200_000), 200_000);
         assert_eq!(calculate_discount_amount("percent", 25, None, 200_000), 50_000);
         // Percent capped by max_discount_amount
         assert_eq!(calculate_discount_amount("percent", 50, Some(60_000), 200_000), 60_000);
-        assert_eq!(calculate_discount_amount("percent", 100, None, 100_000), 99_999);
+        // Full 100% discount equals full gross amount (no stray Rp 1 receivable)
+        assert_eq!(calculate_discount_amount("percent", 100, None, 100_000), 100_000);
         assert_eq!(calculate_discount_amount("fixed", -100, None, 100_000), 0);
     }
 
@@ -1120,5 +1121,73 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(d2_after.used_cycles, 2);
+    }
+
+    #[tokio::test]
+    async fn full_100_percent_discount_creates_zero_ar_and_paid_invoice() {
+        let (db, router_id, s1_id, _) = setup_db().await;
+
+        // Apply 100% discount on s1 (200_000 monthly price)
+        create_customer_discount(
+            &db,
+            1,
+            CreateCustomerDiscountInput {
+                ppp_secret_id: s1_id,
+                name: "Promo Gratis 100%".into(),
+                discount_type: "percent".into(),
+                discount_value: 100,
+                max_discount_amount: None,
+                start_period: "2027-01".into(),
+                end_period: Some("2027-01".into()),
+                max_cycles: Some(1),
+                is_active: true,
+                notes: "Kompensasi penuh".into(),
+                created_by: "admin".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+        generate_invoices_for_router(&db, router_id, Some("2027-01".into()), None, "admin")
+            .await
+            .unwrap();
+
+        let inv = customer_invoices::Entity::find()
+            .filter(customer_invoices::Column::PppSecretId.eq(s1_id))
+            .filter(customer_invoices::Column::PeriodKey.eq("2027-01"))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(inv.gross_amount, 200_000);
+        assert_eq!(inv.discount_amount, 200_000);
+        assert_eq!(inv.amount, 0);
+        assert_eq!(inv.status, "paid");
+
+        // Journal must be Dr 4104 (200_000) / Cr 4101 (200_000) with NO 1201 AR line!
+        let ar_acc = finance_accounts::Entity::find()
+            .filter(finance_accounts::Column::TenantId.eq(1))
+            .filter(finance_accounts::Column::Code.eq(crate::services::finance_service::CODE_AR_PPPOE))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let disc_acc = finance_accounts::Entity::find()
+            .filter(finance_accounts::Column::TenantId.eq(1))
+            .filter(finance_accounts::Column::Code.eq(CODE_REV_DISCOUNT))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let lines = journal_lines::Entity::find()
+            .filter(journal_lines::Column::JournalEntryId.eq(inv.journal_entry_id.unwrap()))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(!lines.iter().any(|l| l.account_id == ar_acc.id));
+        assert!(lines.iter().any(|l| l.account_id == disc_acc.id && l.debit == 200_000));
+        assert_eq!(lines.iter().map(|l| l.debit).sum::<i64>(), 200_000);
+        assert_eq!(lines.iter().map(|l| l.credit).sum::<i64>(), 200_000);
     }
 }

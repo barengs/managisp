@@ -28,6 +28,7 @@ pub const CODE_PREPAID_EXPENSE: &str = "1105";
 pub const CODE_AR_PPPOE: &str = "1201";
 pub const CODE_CUSTOMER_DEPOSIT: &str = "2101";
 pub const CODE_SALARY_PAYABLE: &str = "2103";
+pub const CODE_RETAINED_EARNINGS: &str = "3201";
 pub const CODE_REV_PPPOE: &str = "4101";
 pub const CODE_REV_HOTSPOT: &str = "4102";
 pub const CODE_REV_INSTALL: &str = "4103";
@@ -802,9 +803,9 @@ async fn insert_invoice_and_journal_in_txn(
     if discount_amount < 0 {
         return Err(Error::BadRequest("Diskon pra-tagihan tidak boleh negatif".into()));
     }
-    if discount_amount >= gross_amount {
+    if discount_amount > gross_amount {
         return Err(Error::BadRequest(
-            "Diskon pra-tagihan harus lebih kecil dari nominal tagihan (gunakan status Bebas Biaya untuk tagihan Rp 0)".into(),
+            "Diskon pra-tagihan tidak boleh melebihi nominal tagihan".into(),
         ));
     }
     let net_amount = gross_amount - discount_amount;
@@ -826,6 +827,14 @@ async fn insert_invoice_and_journal_in_txn(
         }
     }
 
+    let inv_status = if net_amount == 0 {
+        "paid".to_string()
+    } else if today_str > due_date {
+        "overdue".to_string()
+    } else {
+        "unpaid".to_string()
+    };
+
     let inv = customer_invoices::ActiveModel {
         tenant_id: Set(tenant_id),
         router_id: Set(router_id),
@@ -838,11 +847,7 @@ async fn insert_invoice_and_journal_in_txn(
         discount_amount: Set(discount_amount),
         amount: Set(net_amount),
         paid_amount: Set(0),
-        status: Set(if today_str > due_date {
-            "overdue".to_string()
-        } else {
-            "unpaid".to_string()
-        }),
+        status: Set(inv_status),
         notes: Set(notes),
         customer_discount_id: Set(customer_discount_id),
         journal_entry_id: Set(None),
@@ -853,12 +858,15 @@ async fn insert_invoice_and_journal_in_txn(
     .insert(txn)
     .await?;
 
-    let mut j_lines = vec![JournalLineInput {
-        account_id: ar_acc_id,
-        debit: net_amount,
-        credit: 0,
-        memo: format!("Piutang {inv_num}"),
-    }];
+    let mut j_lines = Vec::new();
+    if net_amount > 0 {
+        j_lines.push(JournalLineInput {
+            account_id: ar_acc_id,
+            debit: net_amount,
+            credit: 0,
+            memo: format!("Piutang {inv_num}"),
+        });
+    }
     if discount_amount > 0 {
         let d_id = disc_acc_id
             .ok_or_else(|| Error::BadRequest("Akun potongan/diskon (4104) tidak ditemukan".into()))?;
@@ -1214,8 +1222,17 @@ pub async fn generate_invoices_for_router(
             auto_paid_from_credit_count += 1;
             total_credit_applied += used;
             if inv_after.status == "paid" {
-                settled_full_secrets.push((secret_after.clone(), inv_after.invoice_number.clone()));
+                settled_full_secrets.push((
+                    secret_after.clone(),
+                    format!("Lunas otomatis dari saldo ({})", inv_after.invoice_number),
+                ));
             }
+        } else if net_billed == 0 && inv_after.status == "paid" {
+            // 100% discounted invoice is immediately settled; keep customer active
+            settled_full_secrets.push((
+                secret_after.clone(),
+                format!("Lunas otomatis diskon 100% ({})", inv_after.invoice_number),
+            ));
         }
         notify_invoices.push((inv_after, secret_after));
 
@@ -1225,16 +1242,8 @@ pub async fn generate_invoices_for_router(
 
     txn.commit().await?;
 
-    for (sec, inv_num) in settled_full_secrets {
-        let _ = extend_paid_until_if_clear(
-            db,
-            router_id,
-            sec,
-            &settings,
-            1,
-            &format!("Lunas otomatis dari saldo ({inv_num})"),
-        )
-        .await;
+    for (sec, reason) in settled_full_secrets {
+        let _ = extend_paid_until_if_clear(db, router_id, sec, &settings, 1, &reason).await;
     }
 
     if !notify_invoices.is_empty() {
@@ -1266,7 +1275,11 @@ pub async fn generate_invoices_for_router(
                             .filter(|v| !v.trim().is_empty())
                             .unwrap_or(&sec.name);
                         let nominal_str = if inv.status == "paid" {
-                            format!("{} (Lunas via Saldo)", format_idr(inv.amount))
+                            if inv.amount == 0 && inv.discount_amount >= inv.gross_amount && inv.gross_amount > 0 {
+                                format!("{} (Lunas - Diskon 100%)", format_idr(inv.amount))
+                            } else {
+                                format!("{} (Lunas via Saldo)", format_idr(inv.amount))
+                            }
                         } else if inv.paid_amount > 0 {
                             format!(
                                 "{} (Sisa {})",
@@ -1413,9 +1426,9 @@ pub async fn create_single_invoice_for_customer(
     if discount_amount < 0 {
         return Err(Error::BadRequest("Diskon pra-tagihan tidak boleh negatif".into()));
     }
-    if discount_amount >= amount {
+    if discount_amount > amount {
         return Err(Error::BadRequest(
-            "Diskon pra-tagihan harus lebih kecil dari nominal tagihan (gunakan status Bebas Biaya untuk tagihan Rp 0)".into(),
+            "Diskon pra-tagihan tidak boleh melebihi nominal tagihan".into(),
         ));
     }
 
@@ -1497,6 +1510,16 @@ pub async fn create_single_invoice_for_customer(
             &format!("Lunas otomatis dari saldo ({})", inv_after.invoice_number),
         )
         .await;
+    } else if inv_after.amount == 0 && inv_after.status == "paid" {
+        let _ = extend_paid_until_if_clear(
+            db,
+            router_id,
+            secret_after,
+            &settings,
+            1,
+            &format!("Lunas otomatis diskon 100% ({})", inv_after.invoice_number),
+        )
+        .await;
     }
 
     {
@@ -1518,7 +1541,14 @@ pub async fn create_single_invoice_for_customer(
                     .filter(|v| !v.trim().is_empty())
                     .unwrap_or(&notify_sec.name);
                 let nominal_str = if notify_inv.status == "paid" {
-                    format!("{} (Lunas via Saldo)", format_idr(notify_inv.amount))
+                    if notify_inv.amount == 0
+                        && notify_inv.discount_amount >= notify_inv.gross_amount
+                        && notify_inv.gross_amount > 0
+                    {
+                        format!("{} (Lunas - Diskon 100%)", format_idr(notify_inv.amount))
+                    } else {
+                        format!("{} (Lunas via Saldo)", format_idr(notify_inv.amount))
+                    }
                 } else if notify_inv.paid_amount > 0 {
                     format!(
                         "{} (Sisa {})",
@@ -2419,6 +2449,222 @@ async fn load_posted_lines_in_range(
     Ok((accounts, filtered))
 }
 
+pub async fn toggle_accounting_period(
+    db: &DatabaseConnection,
+    tenant_id: i32,
+    period_key: &str,
+    actor: &str,
+) -> Result<accounting_periods::Model> {
+    let pk = crate::services::recurring_service::validate_period_key(period_key)?;
+    let start_date = format!("{pk}-01");
+    let end_date = crate::services::payroll_service::last_day_of_period(&pk)?;
+    ensure_default_coa_for_tenant(db, tenant_id).await?;
+
+    let txn = db.begin().await?;
+    let now = Utc::now().fixed_offset();
+
+    let existing = accounting_periods::Entity::find()
+        .filter(accounting_periods::Column::TenantId.eq(tenant_id))
+        .filter(accounting_periods::Column::PeriodKey.eq(&pk))
+        .one(&txn)
+        .await?;
+
+    let currently_closed = existing.as_ref().is_some_and(|p| p.is_closed);
+    let result = if !currently_closed {
+        // Close period: save period row first so we have period.id as source_id
+        let period_row = if let Some(ex) = existing {
+            let mut am: accounting_periods::ActiveModel = ex.into_active_model();
+            am.is_closed = Set(true);
+            am.closed_by = Set(Some(actor.to_string()));
+            am.closed_at = Set(Some(now));
+            am.update(&txn).await?
+        } else {
+            accounting_periods::ActiveModel {
+                tenant_id: Set(tenant_id),
+                period_key: Set(pk.clone()),
+                is_closed: Set(true),
+                closed_by: Set(Some(actor.to_string())),
+                closed_at: Set(Some(now)),
+                ..Default::default()
+            }
+            .insert(&txn)
+            .await?
+        };
+
+        // Remove any stale closing_entry for this period before rebuilding
+        let old_closing = journal_entries::Entity::find()
+            .filter(journal_entries::Column::TenantId.eq(tenant_id))
+            .filter(journal_entries::Column::PeriodKey.eq(&pk))
+            .filter(journal_entries::Column::SourceType.eq("closing_entry"))
+            .all(&txn)
+            .await?;
+        for oc in old_closing {
+            journal_lines::Entity::delete_many()
+                .filter(journal_lines::Column::JournalEntryId.eq(oc.id))
+                .exec(&txn)
+                .await?;
+            journal_entries::Entity::delete_by_id(oc.id).exec(&txn).await?;
+        }
+
+        // Compute net nominal (revenue & expense) balances for [start_date, end_date]
+        let accounts = finance_accounts::Entity::find()
+            .filter(finance_accounts::Column::TenantId.eq(tenant_id))
+            .order_by_asc(finance_accounts::Column::Code)
+            .all(&txn)
+            .await?;
+        let acc_map: HashMap<i32, &finance_accounts::Model> =
+            accounts.iter().map(|a| (a.id, a)).collect();
+
+        let entries = journal_entries::Entity::find()
+            .filter(journal_entries::Column::TenantId.eq(tenant_id))
+            .filter(journal_entries::Column::EntryDate.gte(&start_date))
+            .filter(journal_entries::Column::EntryDate.lte(&end_date))
+            .filter(journal_entries::Column::SourceType.ne("closing_entry"))
+            .all(&txn)
+            .await?;
+
+        if !entries.is_empty() {
+            let eids: Vec<i32> = entries.iter().map(|e| e.id).collect();
+            let lines = journal_lines::Entity::find()
+                .filter(journal_lines::Column::JournalEntryId.is_in(eids))
+                .all(&txn)
+                .await?;
+
+            let mut net_debit_by_acc: BTreeMap<i32, i64> = BTreeMap::new();
+            for l in lines {
+                if let Some(acc) = acc_map.get(&l.account_id) {
+                    if !acc.is_header
+                        && (acc.account_type == "revenue" || acc.account_type == "expense")
+                    {
+                        *net_debit_by_acc.entry(acc.id).or_insert(0) += l.debit - l.credit;
+                    }
+                }
+            }
+
+            let mut closing_lines: Vec<JournalLineInput> = Vec::new();
+            let mut total_net_profit: i64 = 0; // sum(credit - debit) = -sum(debit - credit)
+
+            for (acc_id, net_debit) in net_debit_by_acc {
+                if net_debit == 0 {
+                    continue;
+                }
+                let acc = acc_map[&acc_id];
+                total_net_profit -= net_debit;
+                if net_debit > 0 {
+                    // Expense or contra-revenue (e.g. 5104, 4104) -> credit to zero out
+                    closing_lines.push(JournalLineInput {
+                        account_id: acc_id,
+                        debit: 0,
+                        credit: net_debit,
+                        memo: format!("Tutup {} {} periode {pk}", acc.code, acc.name),
+                    });
+                } else {
+                    // Revenue (e.g. 4101) -> debit to zero out
+                    closing_lines.push(JournalLineInput {
+                        account_id: acc_id,
+                        debit: -net_debit,
+                        credit: 0,
+                        memo: format!("Tutup {} {} periode {pk}", acc.code, acc.name),
+                    });
+                }
+            }
+
+            if !closing_lines.is_empty() {
+                if total_net_profit != 0 {
+                    let re_acc = get_account_by_code(&txn, tenant_id, CODE_RETAINED_EARNINGS).await?;
+                    if total_net_profit > 0 {
+                        closing_lines.push(JournalLineInput {
+                            account_id: re_acc.id,
+                            debit: 0,
+                            credit: total_net_profit,
+                            memo: format!("Laba bersih periode {pk} ke Laba Ditahan"),
+                        });
+                    } else {
+                        closing_lines.push(JournalLineInput {
+                            account_id: re_acc.id,
+                            debit: -total_net_profit,
+                            credit: 0,
+                            memo: format!("Rugi bersih periode {pk} ke Laba Ditahan"),
+                        });
+                    }
+                }
+
+                // Post closing entry directly inside txn (bypass check_period_open since we're closing it now)
+                let count = journal_entries::Entity::find()
+                    .filter(journal_entries::Column::TenantId.eq(tenant_id))
+                    .filter(journal_entries::Column::PeriodKey.eq(&pk))
+                    .count(&txn)
+                    .await?;
+                let total_debit: i64 = closing_lines.iter().map(|l| l.debit).sum();
+                let total_credit: i64 = closing_lines.iter().map(|l| l.credit).sum();
+                if total_debit != total_credit {
+                    return Err(Error::BadRequest(
+                        "Jurnal penutup tidak seimbang (debit != kredit)".into(),
+                    ));
+                }
+                let entry = journal_entries::ActiveModel {
+                    tenant_id: Set(tenant_id),
+                    entry_number: Set(unique_doc_number("CLS", &pk, count + 1)),
+                    router_id: Set(None),
+                    entry_date: Set(end_date),
+                    period_key: Set(pk.clone()),
+                    description: Set(format!(
+                        "Jurnal penutup periode {pk} (akun nominal ke {CODE_RETAINED_EARNINGS} Laba Ditahan)"
+                    )),
+                    source_type: Set("closing_entry".to_string()),
+                    source_id: Set(Some(period_row.id)),
+                    status: Set("posted".to_string()),
+                    reversed_entry_id: Set(None),
+                    attachment_filename: Set(None),
+                    created_by: Set(actor.to_string()),
+                    created_at: Set(now),
+                    ..Default::default()
+                }
+                .insert(&txn)
+                .await?;
+                for l in closing_lines {
+                    journal_lines::ActiveModel {
+                        journal_entry_id: Set(entry.id),
+                        account_id: Set(l.account_id),
+                        debit: Set(l.debit),
+                        credit: Set(l.credit),
+                        memo: Set(l.memo),
+                        ..Default::default()
+                    }
+                    .insert(&txn)
+                    .await?;
+                }
+            }
+        }
+        period_row
+    } else {
+        // Reopen period: delete system-generated closing_entry for this period cleanly
+        let old_closing = journal_entries::Entity::find()
+            .filter(journal_entries::Column::TenantId.eq(tenant_id))
+            .filter(journal_entries::Column::PeriodKey.eq(&pk))
+            .filter(journal_entries::Column::SourceType.eq("closing_entry"))
+            .all(&txn)
+            .await?;
+        for oc in old_closing {
+            journal_lines::Entity::delete_many()
+                .filter(journal_lines::Column::JournalEntryId.eq(oc.id))
+                .exec(&txn)
+                .await?;
+            journal_entries::Entity::delete_by_id(oc.id).exec(&txn).await?;
+        }
+
+        let ex = existing.unwrap();
+        let mut am: accounting_periods::ActiveModel = ex.into_active_model();
+        am.is_closed = Set(false);
+        am.closed_by = Set(None);
+        am.closed_at = Set(None);
+        am.update(&txn).await?
+    };
+
+    txn.commit().await?;
+    Ok(result)
+}
+
 pub async fn get_profit_and_loss(
     db: &DatabaseConnection,
     tenant_id: i32,
@@ -2426,8 +2672,19 @@ pub async fn get_profit_and_loss(
     start_date: String,
     end_date: String,
 ) -> Result<ProfitAndLossReport> {
-    let (accounts, lines) =
-        load_posted_lines_in_range(db, tenant_id, router_id_opt, Some(&start_date), Some(&end_date)).await?;
+    let (accounts, entries, all_lines) =
+        load_posted_entries_and_lines(db, tenant_id, router_id_opt, Some(&start_date), Some(&end_date)).await?;
+    // Exclude closing entries so closed periods still display their real revenue & expense
+    let non_closing_ids: std::collections::HashSet<i32> = entries
+        .iter()
+        .filter(|e| e.source_type != "closing_entry")
+        .map(|e| e.id)
+        .collect();
+    let lines: Vec<(i32, i64, i64)> = all_lines
+        .into_iter()
+        .filter(|l| non_closing_ids.contains(&l.journal_entry_id))
+        .map(|l| (l.account_id, l.debit, l.credit))
+        .collect();
     let rows = aggregate_account_balances(&accounts, &lines);
 
     let revenues: Vec<AccountBalanceRow> = rows
@@ -2767,9 +3024,22 @@ pub fn compute_trial_balance_report(
         .map(|e| (e.id, e.entry_date.as_str()))
         .collect();
 
-    // Per account: (opening_net_debit, mut_debit, mut_credit)
+    // Per account: (opening_debit, opening_credit) and (mutation_debit, mutation_credit)
     let mut opening_totals: HashMap<i32, (i64, i64)> = HashMap::new();
     let mut mutation_totals: HashMap<i32, (i64, i64)> = HashMap::new();
+
+    // Fold prior-period nominal (revenue/expense) opening balances into 3201 Laba Ditahan
+    // so accounts 4xxx/5xxx always start at Rp 0 in a new period (whether already closed or not).
+    let acc_by_id: HashMap<i32, &finance_accounts::Model> =
+        accounts.iter().map(|a| (a.id, a)).collect();
+    let retained_earnings_id: Option<i32> = if !sd.is_empty() {
+        accounts
+            .iter()
+            .find(|a| !a.is_header && a.code == CODE_RETAINED_EARNINGS)
+            .map(|a| a.id)
+    } else {
+        None
+    };
 
     for l in lines {
         let Some(&dt) = entry_dates.get(&l.journal_entry_id) else {
@@ -2779,7 +3049,15 @@ pub fn compute_trial_balance_report(
             continue;
         }
         if !sd.is_empty() && dt < sd {
-            let e = opening_totals.entry(l.account_id).or_insert((0, 0));
+            let target_id = match (retained_earnings_id, acc_by_id.get(&l.account_id)) {
+                (Some(re_id), Some(acc))
+                    if acc.account_type == "revenue" || acc.account_type == "expense" =>
+                {
+                    re_id
+                }
+                _ => l.account_id,
+            };
+            let e = opening_totals.entry(target_id).or_insert((0, 0));
             e.0 += l.debit;
             e.1 += l.credit;
         } else {
@@ -3294,8 +3572,12 @@ pub fn compute_financial_statistics(
             continue;
         };
         let dt = e.entry_date.as_str();
+        let is_closing = e.source_type == "closing_entry";
         if dt <= end_date {
             as_of_lines.push((l.account_id, l.debit, l.credit));
+        }
+        if is_closing {
+            continue;
         }
         if dt >= start_date && dt <= end_date {
             cur_lines.push((l.account_id, l.debit, l.credit));
@@ -4000,5 +4282,147 @@ mod tests {
         assert_eq!(stats.expense_breakdown[1].share_pct, 40.0);
         // 1105 prepaid payment classified as operating cash flow!
         assert_eq!(stats.cash_health.operating_cash_flow, 400_000);
+    }
+
+    #[tokio::test]
+    async fn closes_period_to_retained_earnings_and_resets_nominal_trial_balance_openings() {
+        use migration::{Migrator, MigratorTrait};
+        use sea_orm::Database;
+
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        Migrator::up(&db, None).await.unwrap();
+        let now = Utc::now().fixed_offset();
+        if tenants::Entity::find_by_id(1).one(&db).await.unwrap().is_none() {
+            tenants::ActiveModel {
+                id: Set(1),
+                company_code: Set("t1".into()),
+                company_name: Set("ISP 1".into()),
+                status: Set("active".into()),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        ensure_default_coa_for_tenant(&db, 1).await.unwrap();
+
+        let salary_acc = finance_accounts::Entity::find()
+            .filter(finance_accounts::Column::TenantId.eq(1))
+            .filter(finance_accounts::Column::Code.eq(CODE_EXP_SALARY))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let payable_acc = finance_accounts::Entity::find()
+            .filter(finance_accounts::Column::TenantId.eq(1))
+            .filter(finance_accounts::Column::Code.eq(CODE_SALARY_PAYABLE))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Post Dec 2026 payroll accrual: Dr 5104 800k / Cr 2103 800k
+        let txn = db.begin().await.unwrap();
+        post_journal_in_txn(
+            &txn,
+            PostJournalRequest {
+                tenant_id: 1,
+                router_id: None,
+                entry_date: "2026-12-31".into(),
+                description: "Akrual gaji Des 2026".into(),
+                source_type: "payroll_accrual".into(),
+                source_id: None,
+                transaction_type_code: Some("GAJI".into()),
+                attachment_filename: None,
+                created_by: "admin".into(),
+                lines: vec![
+                    JournalLineInput {
+                        account_id: salary_acc.id,
+                        debit: 800_000,
+                        credit: 0,
+                        memo: "Beban gaji".into(),
+                    },
+                    JournalLineInput {
+                        account_id: payable_acc.id,
+                        debit: 0,
+                        credit: 800_000,
+                        memo: "Hutang gaji".into(),
+                    },
+                ],
+            },
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+
+        // 1) BEFORE closing Dec 2026: Trial Balance Jan 2027 folds 5104 opening into 3201 Laba Ditahan!
+        let tb_before = get_trial_balance(&db, 1, None, "2027-01-01".into(), "2027-01-02".into())
+            .await
+            .unwrap();
+        assert!(tb_before.is_balanced);
+        let row_5104_b = tb_before.rows.iter().find(|r| r.code == CODE_EXP_SALARY).unwrap();
+        let row_3201_b = tb_before.rows.iter().find(|r| r.code == CODE_RETAINED_EARNINGS).unwrap();
+        let row_2103_b = tb_before.rows.iter().find(|r| r.code == CODE_SALARY_PAYABLE).unwrap();
+        assert_eq!((row_5104_b.opening_debit, row_5104_b.opening_credit), (0, 0));
+        assert_eq!((row_3201_b.opening_debit, row_3201_b.opening_credit), (800_000, 0));
+        assert_eq!((row_2103_b.opening_debit, row_2103_b.opening_credit), (0, 800_000));
+
+        // 2) Close Dec 2026 -> creates balanced closing_entry on 2026-12-31
+        let closed = toggle_accounting_period(&db, 1, "2026-12", "admin").await.unwrap();
+        assert!(closed.is_closed);
+        let cls = journal_entries::Entity::find()
+            .filter(journal_entries::Column::TenantId.eq(1))
+            .filter(journal_entries::Column::PeriodKey.eq("2026-12"))
+            .filter(journal_entries::Column::SourceType.eq("closing_entry"))
+            .one(&db)
+            .await
+            .unwrap()
+            .expect("closing entry must be created");
+        assert_eq!(cls.entry_date, "2026-12-31");
+        let cls_lines = journal_lines::Entity::find()
+            .filter(journal_lines::Column::JournalEntryId.eq(cls.id))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(cls_lines.iter().map(|l| l.debit).sum::<i64>(), 800_000);
+        assert_eq!(cls_lines.iter().map(|l| l.credit).sum::<i64>(), 800_000);
+
+        // P&L Dec 2026 STILL reports the real Rp 800.000 salary expense!
+        let pnl_dec = get_profit_and_loss(&db, 1, None, "2026-12-01".into(), "2026-12-31".into())
+            .await
+            .unwrap();
+        assert_eq!(pnl_dec.total_expense, 800_000);
+        assert_eq!(pnl_dec.net_profit, -800_000);
+
+        // Balance Sheet Dec 2026 stays balanced without double-counting 3201!
+        let bs_dec = get_balance_sheet(&db, 1, None, "2026-12-31".into()).await.unwrap();
+        assert!(bs_dec.is_balanced);
+        assert_eq!(bs_dec.total_liabilities, 800_000);
+        assert_eq!(bs_dec.total_equity_base, -800_000);
+        assert_eq!(bs_dec.current_net_profit, 0);
+
+        // Trial Balance Jan 2027 remains clean & balanced!
+        let tb_after = get_trial_balance(&db, 1, None, "2027-01-01".into(), "2027-01-02".into())
+            .await
+            .unwrap();
+        assert!(tb_after.is_balanced);
+        let row_5104_a = tb_after.rows.iter().find(|r| r.code == CODE_EXP_SALARY).unwrap();
+        let row_3201_a = tb_after.rows.iter().find(|r| r.code == CODE_RETAINED_EARNINGS).unwrap();
+        assert_eq!((row_5104_a.opening_debit, row_5104_a.opening_credit), (0, 0));
+        assert_eq!((row_3201_a.opening_debit, row_3201_a.opening_credit), (800_000, 0));
+
+        // 3) Reopen Dec 2026 -> removes closing_entry cleanly
+        let reopened = toggle_accounting_period(&db, 1, "2026-12", "admin").await.unwrap();
+        assert!(!reopened.is_closed);
+        assert!(journal_entries::Entity::find()
+            .filter(journal_entries::Column::TenantId.eq(1))
+            .filter(journal_entries::Column::PeriodKey.eq("2026-12"))
+            .filter(journal_entries::Column::SourceType.eq("closing_entry"))
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none());
     }
 }
