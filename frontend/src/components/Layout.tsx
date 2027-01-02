@@ -477,6 +477,7 @@ export const Layout: React.FC = () => {
                   {navLink('/finance', 'Transaksi Keuangan', <Wallet className="w-4 h-4" />)}
                   {navLink('/finance/reports', 'Laporan Keuangan', <BarChart3 className="w-4 h-4" />)}
                   {navLink('/payroll', 'Penggajian', <Users className="w-4 h-4" />)}
+                  {navLink('/printers', 'Manajemen Printer', <Printer className="w-4 h-4" />)}
                   {navLink('/rbac', 'User, Menu & Role Matrix', <UserCog className="w-4 h-4" />)}
                   {navLink('/settings', 'Admin & Templates', <Settings className="w-4 h-4" />)}
                 </>

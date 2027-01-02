@@ -27,6 +27,7 @@ pub mod ppp_isolir_logs;
 pub mod ppp_isolir_settings;
 pub mod ppp_profiles;
 pub mod ppp_secrets;
+pub mod printers;
 pub mod quick_prints;
 pub mod recurring_expense_logs;
 pub mod recurring_expenses;

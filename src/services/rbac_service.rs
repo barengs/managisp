@@ -186,6 +186,7 @@ fn default_menus() -> &'static [(&'static str, &'static str, &'static str, &'sta
         ("finance_reports", "Laporan Keuangan", "Manajemen", "/finance/reports", "BarChart3", 45),
         ("payroll", "Penggajian", "Manajemen", "/payroll", "Users", 48),
         ("rbac", "User, Menu & Role Matrix", "Manajemen", "/rbac", "UserCog", 50),
+        ("printers", "Manajemen Printer", "Manajemen", "/printers", "Printer", 54),
         ("notifications", "Setting WA & Telegram", "Manajemen", "/notifications", "MessageSquare", 55),
         ("subscription", "Langganan & Paket", "Manajemen", "/subscription", "CreditCard", 58),
         ("activity_logs", "Log Aktivitas User", "Manajemen", "/activity-logs", "History", 59),
@@ -217,19 +218,21 @@ fn preset_allow(role_slug: &str, menu_code: &str) -> (bool, bool, bool, bool) {
                 (true, false, false, false)
             }
             "finance" | "finance_types" | "finance_coa" | "finance_mapping" | "r_finance"
-            | "payroll" | "registrations" | "r_quick_print" | "r_vouchers" => (true, true, true, false),
+            | "payroll" | "registrations" | "printers" | "r_quick_print" | "r_vouchers" => (true, true, true, false),
             _ => (false, false, false, false),
         },
         "noc" => match menu_code {
             "noc_overview" | "network_map" | "sessions" | "olts" | "vlans" | "r_dashboard"
             | "r_active" | "r_ppp" | "r_olts" | "r_vlans" | "r_auto_isolir" | "r_network"
             | "r_users" | "r_profiles" | "registrations" => (true, true, true, true),
+            "printers" => (true, false, false, false),
             _ => (false, false, false, false),
         },
         "teknisi" => match menu_code {
             "noc_overview" | "network_map" | "olts" | "vlans" | "r_dashboard" | "r_active"
             | "r_ppp" | "r_olts" | "r_vlans" => (true, false, true, false),
             "registrations" => (true, false, true, false),
+            "printers" => (true, false, false, false),
             _ => (false, false, false, false),
         },
         _ => (false, false, false, false),

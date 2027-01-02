@@ -24,6 +24,7 @@ import { PayrollPage } from './pages/PayrollPage';
 import { RegistrationsPage } from './pages/RegistrationsPage';
 import { PublicStatusPage } from './pages/PublicStatusPage';
 import { QuickPrintPage } from './pages/QuickPrintPage';
+import { PrintersPage } from './pages/PrintersPage';
 import { RbacPage } from './pages/RbacPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { ReportsPage } from './pages/ReportsPage';
@@ -92,6 +93,7 @@ export function App() {
           <Route path="olts" element={<OltPage />} />
           <Route path="vlans" element={<VlanPage />} />
           <Route path="rbac" element={<RbacPage />} />
+          <Route path="printers" element={<PrintersPage />} />
           <Route path="notifications" element={<NotificationsPage />} />
           <Route path="subscription" element={<SubscriptionPage />} />
           <Route path="activity-logs" element={<ActivityLogsPage />} />

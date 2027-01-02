@@ -5,6 +5,7 @@ pub mod isolir_service;
 pub mod noc_monitor_service;
 pub mod notification_service;
 pub mod payroll_service;
+pub mod printer_service;
 pub mod rbac_service;
 pub mod recurring_service;
 pub mod registration_fee_service;
