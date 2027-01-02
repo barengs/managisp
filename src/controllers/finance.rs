@@ -1123,34 +1123,14 @@ async fn toggle_close_period(
     if period_key.len() != 7 {
         return bad_request("Format periode harus YYYY-MM");
     }
-    let tid = auth.tenant_id();
-    let now = Utc::now().fixed_offset();
-    if let Some(existing) = accounting_periods::Entity::find()
-        .filter(accounting_periods::Column::TenantId.eq(tid))
-        .filter(accounting_periods::Column::PeriodKey.eq(&period_key))
-        .one(&ctx.db)
-        .await?
-    {
-        let next = !existing.is_closed;
-        let mut am: accounting_periods::ActiveModel = existing.into_active_model();
-        am.is_closed = Set(next);
-        am.closed_by = Set(if next { Some(auth.user.username) } else { None });
-        am.closed_at = Set(if next { Some(now) } else { None });
-        let updated = am.update(&ctx.db).await?;
-        format::json(updated)
-    } else {
-        let created = accounting_periods::ActiveModel {
-            tenant_id: Set(tid),
-            period_key: Set(period_key),
-            is_closed: Set(true),
-            closed_by: Set(Some(auth.user.username)),
-            closed_at: Set(Some(now)),
-            ..Default::default()
-        }
-        .insert(&ctx.db)
-        .await?;
-        format::json(created)
-    }
+    let updated = crate::services::finance_service::toggle_accounting_period(
+        &ctx.db,
+        auth.tenant_id(),
+        &period_key,
+        &auth.user.username,
+    )
+    .await?;
+    format::json(updated)
 }
 
 async fn report_pnl(
