@@ -8,6 +8,7 @@ pub mod noc;
 pub mod notification;
 pub mod olt;
 pub mod payroll;
+pub mod printers;
 pub mod quick_print;
 pub mod rbac;
 pub mod registrations;

@@ -7,15 +7,21 @@ import {
   Settings,
   X,
 } from 'lucide-react';
-import { formatCurrency } from '../lib/api';
+import { api, formatCurrency } from '../lib/api';
 import {
   buildReceiptText,
+  connectionTypeLabel,
+  isTcpConnectionType,
   loadPrinterConfig,
   PrinterConfig,
+  PrinterEntityDto,
+  printerEntityToConfig,
   printerModeLabel,
+  PrinterPrintResult,
   printReceipt,
   printReceiptViaBrowser,
   ReceiptData,
+  receiptDataToEscPosPayload,
 } from '../lib/printer';
 import { PrinterConfigModal } from './PrinterConfigModal';
 
@@ -31,6 +37,8 @@ export const ReceiptPrintModal: React.FC<Props> = ({
   onConfigChanged,
 }) => {
   const [cfg, setCfg] = useState<PrinterConfig>(() => loadPrinterConfig());
+  const [dbPrinters, setDbPrinters] = useState<PrinterEntityDto[]>([]);
+  const [selectedPrinterId, setSelectedPrinterId] = useState<string>('');
   const [showConfig, setShowConfig] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -43,6 +51,22 @@ export const ReceiptPrintModal: React.FC<Props> = ({
       setPrintErr(null);
       setPrintOk(null);
       setCopied(false);
+      api<PrinterEntityDto[]>('/api/printers')
+        .then((list) => {
+          const active = list.filter((p) => p.is_active);
+          setDbPrinters(active);
+          const def = active.find((p) => p.is_default) || active[0];
+          if (def) {
+            setSelectedPrinterId(String(def.id));
+            setCfg(printerEntityToConfig(def));
+          } else {
+            setSelectedPrinterId('');
+          }
+        })
+        .catch(() => {
+          setDbPrinters([]);
+          setSelectedPrinterId('');
+        });
     }
   }, [receipt]);
 
@@ -67,6 +91,12 @@ export const ReceiptPrintModal: React.FC<Props> = ({
       ? 'max-w-[340px]'
       : 'max-w-md';
 
+  const selectedDbPrinter =
+    selectedPrinterId ? dbPrinters.find((p) => String(p.id) === selectedPrinterId) || null : null;
+  const isSelectedTcp = Boolean(
+    selectedDbPrinter && isTcpConnectionType(selectedDbPrinter.connection_type),
+  );
+
   const handlePrint = async (forceBrowser = false) => {
     setPrinting(true);
     setPrintErr(null);
@@ -75,12 +105,25 @@ export const ReceiptPrintModal: React.FC<Props> = ({
       if (forceBrowser) {
         await printReceiptViaBrowser(receipt, cfg);
         setPrintOk('Dialog cetak browser dibuka.');
+      } else if (selectedDbPrinter && isTcpConnectionType(selectedDbPrinter.connection_type)) {
+        const res = await api<PrinterPrintResult>(
+          `/api/printers/${selectedDbPrinter.id}/print-receipt`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ receipt: receiptDataToEscPosPayload(receipt) }),
+          },
+        );
+        setPrintOk(
+          `Struk terkirim ke ${selectedDbPrinter.name} (${res.bytes_sent} bytes${
+            res.latency_ms != null ? `, ${res.latency_ms}ms` : ''
+          }).`,
+        );
       } else {
         await printReceipt(receipt, cfg);
         setPrintOk(
           cfg.mode === 'browser'
             ? 'Dialog cetak browser dibuka.'
-            : `Struk terkirim ke ${cfg.pairedDevice?.name || printerModeLabel(cfg.mode)}.`,
+            : `Struk terkirim ke ${selectedDbPrinter?.name || cfg.pairedDevice?.name || printerModeLabel(cfg.mode)}.`,
         );
       }
     } catch (err: unknown) {
@@ -117,8 +160,10 @@ export const ReceiptPrintModal: React.FC<Props> = ({
                 <Printer className="w-4 h-4 text-sky-400" /> Struk Pembayaran
               </h2>
               <p className="text-[11px] text-slate-400 mt-0.5 font-mono">
-                {cfg.paperSize.toUpperCase()} • {printerModeLabel(cfg.mode)}
-                {cfg.pairedDevice ? ` (${cfg.pairedDevice.name})` : ''}
+                {cfg.paperSize.toUpperCase()} •{' '}
+                {selectedDbPrinter
+                  ? `${selectedDbPrinter.name} (${connectionTypeLabel(selectedDbPrinter.connection_type)})`
+                  : `${printerModeLabel(cfg.mode)}${cfg.pairedDevice ? ` (${cfg.pairedDevice.name})` : ''}`}
               </p>
             </div>
             <button
@@ -129,6 +174,35 @@ export const ReceiptPrintModal: React.FC<Props> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {/* Pemilih Printer Terpusat (jika ada printer DB) */}
+          {dbPrinters.length > 0 && (
+            <div className="px-5 pt-3 flex items-center gap-2 text-xs">
+              <span className="text-slate-400 shrink-0">Printer Tujuan:</span>
+              <select
+                value={selectedPrinterId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedPrinterId(val);
+                  const found = dbPrinters.find((p) => String(p.id) === val);
+                  if (found) {
+                    setCfg(printerEntityToConfig(found));
+                  } else {
+                    setCfg(loadPrinterConfig());
+                  }
+                }}
+                className="flex-1 px-2.5 py-1.5 rounded-xs bg-slate-950 border border-slate-700 text-slate-100"
+              >
+                {dbPrinters.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} — {connectionTypeLabel(p.connection_type)} ({p.paper_size.toUpperCase()})
+                    {p.is_default ? ' ★ Default' : ''}
+                  </option>
+                ))}
+                <option value="">Profil Lokal Browser (localStorage)</option>
+              </select>
+            </div>
+          )}
 
           {/* Alerts */}
           {(printOk || printErr) && (
@@ -144,7 +218,7 @@ export const ReceiptPrintModal: React.FC<Props> = ({
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                     <span>{printErr}</span>
                   </div>
-                  {cfg.mode !== 'browser' && (
+                  {(cfg.mode !== 'browser' || isSelectedTcp) && (
                     <button
                       type="button"
                       onClick={() => handlePrint(true)}

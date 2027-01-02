@@ -873,3 +873,267 @@ export function printerModeLabel(mode: PrinterMode): string {
       return 'Browser Print (OS)';
   }
 }
+
+export type PrinterCategory = 'wireless' | 'wired';
+export type PrinterConnectionType =
+  | 'wifi_tcp'
+  | 'webbluetooth'
+  | 'lan_tcp'
+  | 'webusb'
+  | 'webserial'
+  | 'browser';
+export type PrinterStatus = 'online' | 'paired' | 'offline' | 'unverified';
+
+export interface PrinterEntityDto {
+  id: number;
+  tenant_id: number;
+  name: string;
+  location: string | null;
+  connection_category: PrinterCategory;
+  connection_type: PrinterConnectionType;
+  host: string | null;
+  port: number;
+  baud_rate: number;
+  device_meta_json: string | null;
+  paper_size: PaperSize;
+  font_size: ReceiptFontSize;
+  margin_mm: number;
+  copies: number;
+  feed_lines: number;
+  auto_cut: boolean;
+  auto_open_after_payment: boolean;
+  auto_print_after_payment: boolean;
+  show_cashier: boolean;
+  show_notes: boolean;
+  show_discount_breakdown: boolean;
+  show_credit_balance: boolean;
+  show_journal_ref: boolean;
+  header_title: string;
+  header_address: string;
+  header_phone: string;
+  footer_message: string;
+  is_default: boolean;
+  is_active: boolean;
+  last_status: PrinterStatus;
+  last_latency_ms: number | null;
+  last_error: string | null;
+  last_synced_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PrinterFormPayload {
+  name: string;
+  location: string | null;
+  connection_category: PrinterCategory;
+  connection_type: PrinterConnectionType;
+  host: string | null;
+  port: number;
+  baud_rate: number;
+  device_meta_json: string | null;
+  paper_size: PaperSize;
+  font_size: ReceiptFontSize;
+  margin_mm: number;
+  copies: number;
+  feed_lines: number;
+  auto_cut: boolean;
+  auto_open_after_payment: boolean;
+  auto_print_after_payment: boolean;
+  show_cashier: boolean;
+  show_notes: boolean;
+  show_discount_breakdown: boolean;
+  show_credit_balance: boolean;
+  show_journal_ref: boolean;
+  header_title: string;
+  header_address: string;
+  header_phone: string;
+  footer_message: string;
+  is_default: boolean;
+  is_active: boolean;
+}
+
+export interface BrowserPrinterSyncReport {
+  printer_id: number;
+  last_status: PrinterStatus;
+  device_meta_json?: string | null;
+  last_error?: string | null;
+}
+
+export interface PrinterPrintResult {
+  ok: boolean;
+  printer: PrinterEntityDto;
+  latency_ms: number | null;
+  bytes_sent: number;
+}
+
+export function isTcpConnectionType(ct: PrinterConnectionType): boolean {
+  return ct === 'wifi_tcp' || ct === 'lan_tcp';
+}
+
+export function connectionTypeLabel(ct: PrinterConnectionType): string {
+  switch (ct) {
+    case 'wifi_tcp':
+      return 'WiFi TCP (9100)';
+    case 'webbluetooth':
+      return 'Bluetooth (BLE)';
+    case 'lan_tcp':
+      return 'LAN TCP (9100)';
+    case 'webusb':
+      return 'WebUSB';
+    case 'webserial':
+      return 'WebSerial / COM';
+    default:
+      return 'Browser / OS';
+  }
+}
+
+export function connectionCategoryLabel(cat: PrinterCategory): string {
+  return cat === 'wireless' ? 'Wireless' : 'Wired';
+}
+
+export function parseDeviceMeta(raw: string | null | undefined): PairedDeviceMeta | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    return JSON.parse(raw) as PairedDeviceMeta;
+  } catch {
+    return null;
+  }
+}
+
+export function printerEntityToConfig(p: PrinterEntityDto): PrinterConfig {
+  const mode: PrinterMode =
+    p.connection_type === 'webbluetooth'
+      ? 'webbluetooth'
+      : p.connection_type === 'webusb'
+      ? 'webusb'
+      : p.connection_type === 'webserial'
+      ? 'webserial'
+      : 'browser';
+  return {
+    mode,
+    paperSize: p.paper_size || '58mm',
+    fontSize: p.font_size || 'normal',
+    marginMm: p.margin_mm ?? 2,
+    copies: p.copies ?? 1,
+    baudRate: p.baud_rate || 9600,
+    feedLines: p.feed_lines ?? 3,
+    autoCut: Boolean(p.auto_cut),
+    autoOpenAfterPayment: Boolean(p.auto_open_after_payment),
+    autoPrintAfterPayment: Boolean(p.auto_print_after_payment),
+    showCashier: Boolean(p.show_cashier),
+    showNotes: Boolean(p.show_notes),
+    showDiscountBreakdown: Boolean(p.show_discount_breakdown),
+    showCreditBalance: Boolean(p.show_credit_balance),
+    showJournalRef: Boolean(p.show_journal_ref),
+    headerTitle: p.header_title || '',
+    headerAddress: p.header_address || '',
+    headerPhone: p.header_phone || '',
+    footerMessage: p.footer_message || DEFAULT_PRINTER_CONFIG.footerMessage,
+    pairedDevice: parseDeviceMeta(p.device_meta_json),
+  };
+}
+
+export function syncDefaultPrinterToLocal(printers: PrinterEntityDto[]): void {
+  const def = printers.find((p) => p.is_default && p.is_active) || printers.find((p) => p.is_active);
+  if (def && !isTcpConnectionType(def.connection_type)) {
+    savePrinterConfig(printerEntityToConfig(def));
+  }
+}
+
+export async function pairDeviceForConnectionType(
+  ct: PrinterConnectionType,
+): Promise<PairedDeviceMeta> {
+  if (ct === 'webbluetooth') return pairWebBluetoothPrinter();
+  if (ct === 'webusb') return pairWebUsbPrinter();
+  if (ct === 'webserial') return pairWebSerialPrinter();
+  throw new Error('Tipe koneksi ini tidak memerlukan pairing perangkat browser.');
+}
+
+export async function collectBrowserPrinterReports(
+  printers: PrinterEntityDto[],
+): Promise<BrowserPrinterSyncReport[]> {
+  const reports: BrowserPrinterSyncReport[] = [];
+  const authCache: Partial<Record<PrinterMode, PairedDeviceMeta[]>> = {};
+
+  const getAuth = async (mode: PrinterMode): Promise<PairedDeviceMeta[]> => {
+    if (!authCache[mode]) {
+      try {
+        authCache[mode] = await listAuthorizedPrinters(mode);
+      } catch {
+        authCache[mode] = [];
+      }
+    }
+    return authCache[mode] || [];
+  };
+
+  for (const p of printers) {
+    if (isTcpConnectionType(p.connection_type)) continue;
+    if (p.connection_type === 'browser') {
+      reports.push({
+        printer_id: p.id,
+        last_status: 'online',
+        device_meta_json: p.device_meta_json,
+        last_error: null,
+      });
+      continue;
+    }
+    const mode: PrinterMode = p.connection_type as PrinterMode;
+    const saved = parseDeviceMeta(p.device_meta_json);
+    const list = await getAuth(mode);
+    const matched = list.find((d) => {
+      if (!saved) return false;
+      if (saved.bluetoothId && d.bluetoothId) return saved.bluetoothId === d.bluetoothId;
+      if (saved.vendorId != null && saved.productId != null) {
+        return d.vendorId === saved.vendorId && d.productId === saved.productId;
+      }
+      return d.name === saved.name;
+    });
+    if (matched) {
+      reports.push({
+        printer_id: p.id,
+        last_status: 'paired',
+        device_meta_json: JSON.stringify(matched),
+        last_error: null,
+      });
+    } else if (saved) {
+      reports.push({
+        printer_id: p.id,
+        last_status: 'paired',
+        device_meta_json: p.device_meta_json,
+        last_error: null,
+      });
+    } else {
+      reports.push({
+        printer_id: p.id,
+        last_status: 'unverified',
+        device_meta_json: null,
+        last_error: 'Perlu pairing perangkat di browser kasir ini',
+      });
+    }
+  }
+  return reports;
+}
+
+export function receiptDataToEscPosPayload(receipt: ReceiptData) {
+  return {
+    receipt_number: receipt.receiptNumber,
+    business_name: receipt.businessName,
+    customer_label: receipt.customerLabel,
+    customer_username: receipt.customerUsername || null,
+    package_name: receipt.packageName || null,
+    paid_at: formatDateId(receipt.paidAt),
+    payment_method: receipt.paymentMethod,
+    cashier_name: receipt.cashierName,
+    amount_paid: receipt.amountPaid,
+    gross_amount: receipt.grossAmount ?? null,
+    discount_amount: receipt.discountAmount ?? null,
+    credit_used: receipt.creditUsed ?? null,
+    credit_added: receipt.creditAdded ?? null,
+    new_credit_balance: receipt.newCreditBalance ?? null,
+    journal_entry_number: receipt.journalEntryNumber || null,
+    unisolated: receipt.unisolated ?? false,
+    notes: receipt.notes || null,
+    currency: receipt.currency || 'Rp',
+    is_test: receipt.isTest ?? false,
+  };
+}

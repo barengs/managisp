@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { KeyRound, RotateCcw, Save, ShieldCheck } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { KeyRound, Printer, RotateCcw, Save, ShieldCheck } from 'lucide-react';
 import { api, VoucherTemplate } from '../lib/api';
 import { VoucherCard } from '../components/VoucherRenderer';
 import { Modal } from '../components/Modal';
@@ -172,7 +173,25 @@ export const SettingsPage: React.FC = () => {
         </form>
       </Modal>
 
-      {/* Konfigurasi Printer Browser & Struk Pembayaran */}
+      {/* Pintasan Manajemen Printer Terpusat */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xs p-5 flex flex-wrap items-center justify-between gap-3 text-sm">
+        <div>
+          <h2 className="font-semibold flex items-center gap-2">
+            <Printer className="w-4 h-4 text-sky-400" /> Manajemen Printer Terpusat (Wireless &amp; Wired)
+          </h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Sinkronkan banyak printer lintas kasir/perangkat — mendukung WiFi TCP (9100), Bluetooth, LAN TCP (9100), WebUSB, WebSerial &amp; Browser OS.
+          </p>
+        </div>
+        <Link
+          to="/printers"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xs bg-sky-600 hover:bg-sky-500 text-white font-semibold"
+        >
+          <Printer className="w-4 h-4" /> Kelola &amp; Sinkronkan Printer
+        </Link>
+      </div>
+
+      {/* Konfigurasi Printer Browser Lokal & Struk Pembayaran */}
       <PrinterConfigPanel
         businessName={companyName}
         onMessage={(m) => setMsg(m)}
