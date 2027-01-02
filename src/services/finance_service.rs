@@ -1222,11 +1222,17 @@ pub async fn generate_invoices_for_router(
             auto_paid_from_credit_count += 1;
             total_credit_applied += used;
             if inv_after.status == "paid" {
-                settled_full_secrets.push((secret_after.clone(), inv_after.invoice_number.clone()));
+                settled_full_secrets.push((
+                    secret_after.clone(),
+                    format!("Lunas otomatis dari saldo ({})", inv_after.invoice_number),
+                ));
             }
         } else if net_billed == 0 && inv_after.status == "paid" {
             // 100% discounted invoice is immediately settled; keep customer active
-            settled_full_secrets.push((secret_after.clone(), inv_after.invoice_number.clone()));
+            settled_full_secrets.push((
+                secret_after.clone(),
+                format!("Lunas otomatis diskon 100% ({})", inv_after.invoice_number),
+            ));
         }
         notify_invoices.push((inv_after, secret_after));
 
@@ -1236,16 +1242,8 @@ pub async fn generate_invoices_for_router(
 
     txn.commit().await?;
 
-    for (sec, inv_num) in settled_full_secrets {
-        let _ = extend_paid_until_if_clear(
-            db,
-            router_id,
-            sec,
-            &settings,
-            1,
-            &format!("Lunas otomatis dari saldo ({inv_num})"),
-        )
-        .await;
+    for (sec, reason) in settled_full_secrets {
+        let _ = extend_paid_until_if_clear(db, router_id, sec, &settings, 1, &reason).await;
     }
 
     if !notify_invoices.is_empty() {
@@ -1277,7 +1275,11 @@ pub async fn generate_invoices_for_router(
                             .filter(|v| !v.trim().is_empty())
                             .unwrap_or(&sec.name);
                         let nominal_str = if inv.status == "paid" {
-                            format!("{} (Lunas via Saldo)", format_idr(inv.amount))
+                            if inv.amount == 0 && inv.discount_amount >= inv.gross_amount && inv.gross_amount > 0 {
+                                format!("{} (Lunas - Diskon 100%)", format_idr(inv.amount))
+                            } else {
+                                format!("{} (Lunas via Saldo)", format_idr(inv.amount))
+                            }
                         } else if inv.paid_amount > 0 {
                             format!(
                                 "{} (Sisa {})",
@@ -1508,6 +1510,16 @@ pub async fn create_single_invoice_for_customer(
             &format!("Lunas otomatis dari saldo ({})", inv_after.invoice_number),
         )
         .await;
+    } else if inv_after.amount == 0 && inv_after.status == "paid" {
+        let _ = extend_paid_until_if_clear(
+            db,
+            router_id,
+            secret_after,
+            &settings,
+            1,
+            &format!("Lunas otomatis diskon 100% ({})", inv_after.invoice_number),
+        )
+        .await;
     }
 
     {
@@ -1529,7 +1541,14 @@ pub async fn create_single_invoice_for_customer(
                     .filter(|v| !v.trim().is_empty())
                     .unwrap_or(&notify_sec.name);
                 let nominal_str = if notify_inv.status == "paid" {
-                    format!("{} (Lunas via Saldo)", format_idr(notify_inv.amount))
+                    if notify_inv.amount == 0
+                        && notify_inv.discount_amount >= notify_inv.gross_amount
+                        && notify_inv.gross_amount > 0
+                    {
+                        format!("{} (Lunas - Diskon 100%)", format_idr(notify_inv.amount))
+                    } else {
+                        format!("{} (Lunas via Saldo)", format_idr(notify_inv.amount))
+                    }
                 } else if notify_inv.paid_amount > 0 {
                     format!(
                         "{} (Sisa {})",
